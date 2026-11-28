@@ -46,6 +46,8 @@ const state: {
   redirect: { from: string; to: { owner: string; repo: string } } | null;
   // The owner/repo paths the routes asked the summary and storage for
   paths: string[];
+  // On-disk size the storage stub reports for the pushed repository
+  repoBytes: number;
 } = {
   repo: null,
   canRead: false,
@@ -57,6 +59,7 @@ const state: {
   headAfter: "head-sha",
   redirect: null,
   paths: [],
+  repoBytes: 0,
 };
 
 // getHead is called twice per receive-pack (before, then after); alternate
@@ -131,14 +134,16 @@ mock.module("lib/git", () => ({
 mock.module("lib/git/storage.config", () => ({
   gitStorageConfig: {
     repositoriesPath: "/var/lib/arbor/repos",
-    maxRepoSize: 0,
+    maxRepoSize: 1024 * 1024 * 1024,
+    maxPushSize: 256 * 1024 * 1024,
+    maxUploadRequestSize: 16 * 1024 * 1024,
     defaultBranch: "master",
   },
   getRepositoryPath: (owner: string, repo: string) =>
     `/var/lib/arbor/repos/${owner}/${repo}.git`,
   ensureReposDirectory: async () => {},
   ensureOwnerDirectory: async () => {},
-  getRepositorySize: async () => 0,
+  getRepositorySize: async () => state.repoBytes,
   getOrganizationStorageBytes: async () => 0,
   invalidateRepositorySizeCache: () => {},
 }));
@@ -219,6 +224,7 @@ const reset = () => {
   headCall = 0;
   state.redirect = null;
   state.paths = [];
+  state.repoBytes = 0;
   discoverCalls.length = 0;
   reconcileCalls.length = 0;
   emittedEvents.length = 0;
@@ -495,6 +501,49 @@ describe("git routes write authorization", () => {
       }),
     );
     expect(res.status).toBe(200);
+  });
+
+  test("a personal repository at the size limit refuses the push (403)", async () => {
+    state.repo = {
+      id: "r1",
+      visibility: "public",
+      ownerId: "o1",
+      organizationId: null,
+    };
+    state.authedUser = { id: "o1" };
+    state.canWrite = true;
+    state.repoBytes = 1024 * 1024 * 1024;
+
+    const res = await makeApp().handle(
+      new Request("http://localhost/git/alice/repo/git-receive-pack", {
+        method: "POST",
+        body: new Uint8Array([0]),
+        headers: { authorization: "Bearer tok" },
+      }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  test("a push declaring more than the room left is refused before reading (413)", async () => {
+    state.repo = {
+      id: "r1",
+      visibility: "public",
+      ownerId: "o1",
+      organizationId: null,
+    };
+    state.authedUser = { id: "o1" };
+    state.canWrite = true;
+    // 10 bytes of room left under the repository size limit
+    state.repoBytes = 1024 * 1024 * 1024 - 10;
+
+    const res = await makeApp().handle(
+      new Request("http://localhost/git/alice/repo/git-receive-pack", {
+        method: "POST",
+        body: new Uint8Array(11),
+        headers: { authorization: "Bearer tok", "content-length": "11" },
+      }),
+    );
+    expect(res.status).toBe(413);
   });
 
   test("closed-beta gate: a non-whitelisted writer push is 404 (no info leak)", async () => {

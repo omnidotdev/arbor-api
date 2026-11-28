@@ -581,7 +581,7 @@ export const receivePackViaBackend = (
   owner: string,
   repo: string,
   userId: string,
-  input: Buffer,
+  input: Buffer | AsyncIterable<Buffer>,
   bounds: ScopeBounds | null = null,
   protectedRefPatterns: string[] = [],
 ): Promise<{ data: Buffer; success: boolean }> =>
@@ -589,9 +589,11 @@ export const receivePackViaBackend = (
     const call = (
       client as unknown as {
         receivePack: () => {
-          write: (message: unknown) => void;
+          write: (message: unknown) => boolean;
           end: () => void;
+          cancel: () => void;
           on: (event: string, handler: (arg: unknown) => void) => void;
+          once: (event: string, handler: () => void) => void;
         };
       }
     ).receivePack();
@@ -604,7 +606,10 @@ export const receivePackViaBackend = (
     call.on("end", () =>
       resolve({ data: Buffer.concat(chunks), success: true }),
     );
+    // Set once the backend fails, so the forwarding loop stops writing
+    let failed = false;
     call.on("error", (error: unknown) => {
+      failed = true;
       console.error("[arbor-git] receive_pack stream failed:", error);
       resolve({ data: Buffer.concat(chunks), success: false });
     });
@@ -620,8 +625,33 @@ export const receivePackViaBackend = (
         protectedRefPatterns,
       },
     });
-    call.write({ data: input });
-    call.end();
+
+    if (Buffer.isBuffer(input)) {
+      call.write({ data: input });
+      call.end();
+      return;
+    }
+
+    // Forward the push as it arrives, one data message per chunk, waiting for
+    // the stream to drain so a fast client never piles the pack up in memory.
+    // A body that fails mid-way (over the size cap, or the client went away)
+    // cancels the call, so receive-pack sees a truncated pack and updates no ref
+    void (async () => {
+      try {
+        for await (const chunk of input) {
+          if (failed) break;
+          if (!call.write({ data: chunk }))
+            await new Promise<void>((done) => {
+              call.once("drain", done);
+              call.once("error", done);
+            });
+        }
+        if (!failed) call.end();
+      } catch {
+        call.cancel();
+        resolve({ data: Buffer.alloc(0), success: false });
+      }
+    })();
   });
 
 /**

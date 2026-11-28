@@ -27,7 +27,15 @@ import {
   uploadPack,
 } from "lib/git";
 import {
+  BodyTooLargeError,
+  cappedBody,
+  declaresOverLimit,
+  readCappedBuffer,
+} from "lib/git/cappedBody";
+import {
   getOrganizationStorageBytes,
+  getRepositorySize,
+  gitStorageConfig,
   invalidateRepositorySizeCache,
 } from "lib/git/storage.config";
 import {
@@ -584,7 +592,21 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       });
       if (!gate.authorized) return gate.body;
 
-      const body = Buffer.from(await request.arrayBuffer());
+      // A fetch negotiation is small; refuse an oversized one before or while
+      // reading it rather than buffering whatever the client sends
+      const maxRequest = gitStorageConfig.maxUploadRequestSize;
+      if (declaresOverLimit(request, maxRequest)) {
+        set.status = 413;
+        return { error: "Request too large" };
+      }
+      let body: Buffer;
+      try {
+        body = await readCappedBuffer(request, maxRequest);
+      } catch (error) {
+        if (!(error instanceof BodyTooLargeError)) throw error;
+        set.status = 413;
+        return { error: "Request too large" };
+      }
       const result = await uploadPack(owner, repo, body);
 
       if (!result.success) {
@@ -610,8 +632,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
    * git-receive-pack - used by git push.
    * POST /:owner/:repo/git-receive-pack
    *
-   * Enforces `max_storage_bytes` entitlement for organization repos
-   * before accepting the push.
+   * Enforces the repository size limit and a per-push size limit on every
+   * repository (personal ones included), plus the `max_storage_bytes`
+   * entitlement for organization repos, before accepting the push. The push is
+   * streamed to git with a byte cap, never buffered whole in memory.
    */
   .post(
     "/:owner/:repo/git-receive-pack",
@@ -624,6 +648,35 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       if (!gate.authorized) return gate.body;
 
       const repository = gate.repository;
+
+      // Repository size limit for every repository, personal ones included.
+      // Measured where the repositories live; if that cannot be measured the
+      // push is refused rather than let through unchecked
+      let repoBytes: number;
+      try {
+        repoBytes = await getRepositorySize(owner, repo);
+      } catch (error) {
+        console.error("[git] repository size check failed:", error);
+        set.status = 503;
+        return {
+          error: "Push is temporarily unavailable, try again shortly",
+        };
+      }
+      if (repoBytes >= gitStorageConfig.maxRepoSize) {
+        set.status = 403;
+        return { error: "Repository size limit reached" };
+      }
+
+      // A push may add at most the per-push limit, and never more than the
+      // room left under the repository size limit
+      const maxPushBytes = Math.min(
+        gitStorageConfig.maxPushSize,
+        gitStorageConfig.maxRepoSize - repoBytes,
+      );
+      if (declaresOverLimit(request, maxPushBytes)) {
+        set.status = 413;
+        return { error: "Push is too large" };
+      }
 
       // Check storage limits for organization repos
       if (repository.organizationId) {
@@ -682,15 +735,22 @@ const gitRoutes = new Elysia({ prefix: "/git" })
         .getHead(owner, repo)
         .catch(() => null);
 
-      const body = Buffer.from(await request.arrayBuffer());
+      const body = cappedBody(request, maxPushBytes);
       const result = await receivePack(
         owner,
         repo,
-        body,
+        body.chunks,
         bounds,
         gate.caller.user.id,
         protectedRefPatterns,
       );
+
+      if (body.exceeded) {
+        // A refused push still may have left a partial (quarantined) write
+        invalidateRepositorySizeCache(owner, repo);
+        set.status = 413;
+        return { error: "Push is too large" };
+      }
 
       if (!result.success) {
         set.status = 500;
