@@ -156,10 +156,14 @@ export const syncOrganizationMemberships = async (
       const claim = claimByIdpId.get(organization.idpOrganizationId);
       if (!claim) continue;
 
-      // Refresh the cached display fields the IDP owns
+      // Refresh the cached fields the IDP owns
       await db
         .update(organizationTable)
-        .set({ name: claim.name, slug: claim.slug })
+        .set({
+          name: claim.name,
+          slug: claim.slug,
+          isPersonal: claim.type === "personal",
+        })
         .where(eq(organizationTable.id, organization.id));
 
       await db

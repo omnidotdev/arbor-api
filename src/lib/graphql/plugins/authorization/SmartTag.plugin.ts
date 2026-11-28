@@ -106,6 +106,14 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-insert -update",
             },
           },
+          // Mirrored from the identity provider's claims; it decides which
+          // plan a personal repository's paid graph features resolve against,
+          // so it is server-managed and kept out of the API entirely
+          is_personal: {
+            tags: {
+              behavior: "-*",
+            },
+          },
         },
       },
       // Server-written tables. The merge queue service creates and advances

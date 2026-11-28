@@ -156,6 +156,7 @@ const run = (
     observer?: typeof product | null;
     dryRun?: boolean;
     relocate?: (o: string, s: string, n: string) => Promise<boolean>;
+    checkStorage?: () => Promise<boolean>;
   } = {},
 ) => {
   const moves: string[] = [];
@@ -173,6 +174,7 @@ const run = (
         return true;
       }),
     checkLimit: async () => true,
+    checkStorage: opts.checkStorage ?? (async () => true),
   });
   return { result, moves };
 };
@@ -315,5 +317,16 @@ describe("transferWorkspaceRepository", () => {
       "alice/site-x -> bob/site-x",
       "bob/site-x -> alice/site-x",
     ]);
+  });
+
+  test("a target over its storage limit refuses the move and changes nothing", async () => {
+    const w = world();
+    const { result, moves } = run(w, { checkStorage: async () => false });
+
+    expect((await result).error).toBe(
+      "The target workspace has reached its plan's storage limit",
+    );
+    expect(moves).toEqual([]);
+    expect(w.writes.filter((x) => x.op === "update")).toEqual([]);
   });
 });

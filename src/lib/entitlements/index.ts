@@ -101,12 +101,65 @@ export class EntitlementsUnavailableError extends Error {
 }
 
 /**
- * Fetch entitlements for an organization from the billing provider.
+ * Maps an Arbor organization row id to the identity provider's organization id
+ * (the id Aether keys billing accounts on), or null when it is not an Arbor
+ * organization row
+ */
+type BillingEntityResolver = (organizationId: string) => Promise<string | null>;
+
+let resolveBillingEntity: BillingEntityResolver = async () => null;
+
+/** Arbor organization id -> identity provider organization id (never changes) */
+const billingEntityCache = new Map<string, string>();
+
+/**
+ * Install the lookup from an Arbor organization row id to its identity
+ * provider id. Aether keys billing on the identity provider id, while every
+ * caller holds Arbor's own row id, so without this no plan would ever resolve
+ * and every workspace would read as the free tier. Called once at boot
+ */
+export const configureBillingEntityResolver = (
+  resolver: BillingEntityResolver,
+): void => {
+  resolveBillingEntity = resolver;
+  billingEntityCache.clear();
+};
+
+/**
+ * The id to look an organization up by in billing: its identity provider id
+ * when the given id is an Arbor organization row, else the id as given
+ */
+async function billingEntityId(organizationId: string): Promise<string> {
+  const cached = billingEntityCache.get(organizationId);
+  if (cached) return cached;
+
+  let resolved: string | null;
+  try {
+    resolved = await resolveBillingEntity(organizationId);
+  } catch (error) {
+    // Unresolvable now: the lookup by the raw id finds no plan, so the
+    // organization reads as the free tier (never a paid one) until it resolves
+    console.error("[entitlements] billing entity lookup failed:", error);
+    return organizationId;
+  }
+  if (!resolved) return organizationId;
+
+  billingEntityCache.set(organizationId, resolved);
+  return resolved;
+}
+
+/**
+ * Fetch entitlements for an organization from the billing provider, keyed on
+ * the identity provider id Aether bills
  */
 async function getOrganizationEntitlements(
   organizationId: string,
 ): Promise<EntitlementsResponse | null> {
-  return billing.getEntitlements("organization", organizationId, APP_ID);
+  return billing.getEntitlements(
+    "organization",
+    await billingEntityId(organizationId),
+    APP_ID,
+  );
 }
 
 /**
@@ -202,10 +255,9 @@ export async function hasGraphLevel(
  *
  * graph_level is an ORGANIZATION entitlement because billing is per-organization,
  * so this gates ORGANIZATION-owned surfaces. A null organizationId resolves to
- * the free tier (level 0). Surfaces with no owning organization (a personal
- * repository, or the user-scoped org-wide graph) gate on the user's capability
- * via requireUserGraphLevel instead, so a paying customer keeps paid graph
- * features there rather than being denied outright.
+ * the free tier (level 0). A personal repository gates on its owner's personal
+ * workspace plan via requirePersonalGraphLevel, and the user-scoped org-wide
+ * graph on the viewer's capability via requireUserGraphLevel.
  *
  * Falls back to the free tier when Aether is unavailable (see
  * getOrganizationGraphLevel), so self-hosted deployments without billing keep
@@ -251,7 +303,7 @@ interface GraphMembershipDb {
     organizationMemberTable: {
       findMany: (args: {
         columns: { organizationId: true };
-        where: (table: any, ops: { eq: (a: any, b: any) => any }) => unknown;
+        where: (table: any, ops: { eq: (a: any, b: any) => any }) => any;
       }) => Promise<Array<{ organizationId: string }>>;
     };
   };
@@ -262,13 +314,13 @@ interface GraphMembershipDb {
  * organization they belong to.
  *
  * graph_level is an organization entitlement because billing is per-organization,
- * which leaves two surfaces with no single organization to gate on: a PERSONAL
- * repository (no owning org) and the user-scoped org-wide polyrepo graph (which
- * spans a user's repos across many orgs). Both resolve their tier from the
- * user's paid memberships instead, so a paying Pro/Team customer keeps the
- * capability there while a user in only free organizations (or none) stays on
- * the free tier. Nothing is given away, and the paid feature stays reachable
- * without per-personal-account billing.
+ * which leaves the user-scoped org-wide polyrepo graph (which spans a user's
+ * repos across many orgs) with no single organization to gate on. It resolves
+ * its tier from the viewer's paid memberships instead, so a viewer paying for
+ * any workspace gets the aggregated view. A PERSONAL repository does not use
+ * this: it resolves against its owner's personal workspace plan (see
+ * getPersonalWorkspaceGraphLevel), so a team membership never unlocks paid
+ * features on personal repositories.
  *
  * Falls back to the free level (0) for a user in no organizations.
  * @knipignore Exported for unit tests; wrapped by requireUserGraphLevel
@@ -298,8 +350,7 @@ export async function getUserMaxGraphLevel(
  * Enforce that a USER's graph capability (max across their organizations) meets
  * a minimum level, throwing a client-visible GRAPH_TIER_REQUIRED GraphQLError
  * when it does not. The user-scoped counterpart to requireGraphLevel, for the
- * surfaces with no single organization to bill (personal repositories and the
- * org-wide polyrepo graph).
+ * org-wide polyrepo graph, which has no single organization to bill.
  */
 export async function requireUserGraphLevel(
   userId: string,
@@ -308,6 +359,77 @@ export async function requireUserGraphLevel(
   billingBypassOrgIds: string[] = DEFAULT_BYPASS_ORG_IDS,
 ): Promise<void> {
   const level = await getUserMaxGraphLevel(userId, db, billingBypassOrgIds);
+  if (level < requiredLevel) throw graphTierRequiredError(requiredLevel);
+}
+
+/**
+ * The subset of the db resolving a personal workspace needs: the user's
+ * mirrored memberships with each organization's personal flag. Structurally
+ * typed so the resolution can be unit tested with a fake db.
+ */
+interface PersonalWorkspaceDb {
+  query: {
+    organizationMemberTable: {
+      findMany: (args: {
+        columns: { organizationId: true };
+        where: (table: any, ops: { eq: (a: any, b: any) => any }) => any;
+        with: { organization: { columns: { isPersonal: true } } };
+      }) => Promise<
+        Array<{
+          organizationId: string;
+          organization: { isPersonal: boolean } | null;
+        }>
+      >;
+    };
+  };
+}
+
+/**
+ * The graph capability of a user's PERSONAL workspace: the plan a personal
+ * repository (one with no owning organization) is billed under.
+ *
+ * Resolved against the personal workspace's own plan only, never the user's
+ * other memberships, so paying for a team workspace does not also unlock paid
+ * graph features on the member's personal repositories. Falls back to the free
+ * level (0) when the personal workspace is unknown to Arbor.
+ * @knipignore Exported for unit tests; wrapped by requirePersonalGraphLevel
+ */
+export async function getPersonalWorkspaceGraphLevel(
+  userId: string,
+  db: PersonalWorkspaceDb,
+  billingBypassOrgIds: string[] = DEFAULT_BYPASS_ORG_IDS,
+): Promise<number> {
+  const memberships = await db.query.organizationMemberTable.findMany({
+    columns: { organizationId: true },
+    where: (table, { eq }) => eq(table.userId, userId),
+    with: { organization: { columns: { isPersonal: true } } },
+  });
+
+  const personal = memberships.find(
+    (membership) => membership.organization?.isPersonal,
+  );
+  if (!personal) return GRAPH_LEVEL.BASIC;
+
+  return getOrganizationGraphLevel(
+    personal.organizationId,
+    billingBypassOrgIds,
+  );
+}
+
+/**
+ * Enforce that a user's personal workspace plan meets a graph capability
+ * level, throwing a client-visible GRAPH_TIER_REQUIRED GraphQLError when it
+ * does not. The gate for paid graph features on a personal repository.
+ */
+export async function requirePersonalGraphLevel(
+  userId: string,
+  db: PersonalWorkspaceDb,
+  requiredLevel: number,
+  billingBypassOrgIds: string[] = DEFAULT_BYPASS_ORG_IDS,
+): Promise<void> {
+  const level = userId
+    ? await getPersonalWorkspaceGraphLevel(userId, db, billingBypassOrgIds)
+    : GRAPH_LEVEL.BASIC;
   if (level < requiredLevel) throw graphTierRequiredError(requiredLevel);
 }
 

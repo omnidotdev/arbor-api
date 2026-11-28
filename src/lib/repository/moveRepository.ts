@@ -5,7 +5,16 @@ import {
   repositoryRedirectTable,
   repositoryTable,
 } from "lib/db/schema";
-import { invalidateRepositorySizeCache } from "lib/git";
+import { isWithinLimit } from "lib/entitlements";
+import {
+  getOrganizationStorageBytes,
+  getRepositorySize,
+  invalidateRepositorySizeCache,
+} from "lib/git";
+import {
+  FEATURE_KEYS,
+  billingBypassOrgIds,
+} from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
 
 import type { dbPool } from "lib/db/db";
@@ -57,6 +66,15 @@ export interface MoveRepositoryIntoArgs {
     organizationId: string,
     currentCount: number,
   ) => Promise<boolean>;
+  /**
+   * Whether the target can take the repository's bytes on top of what it
+   * already stores (its plan's `max_storage_bytes`). Throws when the usage
+   * cannot be measured, which refuses the move rather than skip the check
+   */
+  checkStorage: (
+    organizationId: string,
+    repository: { ownerUsername: string; slug: string },
+  ) => Promise<boolean>;
 }
 
 /**
@@ -81,6 +99,7 @@ export const moveRepositoryInto = async ({
   dryRun,
   relocate,
   checkLimit,
+  checkStorage,
 }: MoveRepositoryIntoArgs): Promise<MoveRepositoryResult> => {
   const previousOwner = repository.ownerUsername;
   const newOwner = member.username;
@@ -135,6 +154,28 @@ export const moveRepositoryInto = async ({
     if (!(await checkLimit(target.id, privateCount))) {
       return moveFailure(
         "The target workspace has reached its plan's private repository limit",
+      );
+    }
+  }
+
+  // The target's storage limit governs the move like a push into it: the
+  // repository's bytes count on top of what the target already stores
+  if (target) {
+    let fits: boolean;
+    try {
+      fits = await checkStorage(target.id, {
+        ownerUsername: previousOwner,
+        slug: repository.slug,
+      });
+    } catch (error) {
+      console.error("[arbor] transfer storage check failed", error);
+      return moveFailure(
+        "The move is temporarily unavailable, try again shortly",
+      );
+    }
+    if (!fits) {
+      return moveFailure(
+        "The target workspace has reached its plan's storage limit",
       );
     }
   }
@@ -242,4 +283,27 @@ export const moveRepositoryInto = async ({
     .catch((err) => console.warn("[arbor] Event emit failed", err));
 
   return outcome;
+};
+
+/**
+ * Default storage check for a move: the target's stored bytes plus the
+ * repository's, against the target plan's `max_storage_bytes` (the same limit
+ * a push into the target is held to)
+ */
+export const targetStorageFits = async (
+  db: typeof dbPool,
+  organizationId: string,
+  repository: { ownerUsername: string; slug: string },
+): Promise<boolean> => {
+  const [stored, incoming] = await Promise.all([
+    getOrganizationStorageBytes(organizationId, db),
+    getRepositorySize(repository.ownerUsername, repository.slug),
+  ]);
+
+  return isWithinLimit(
+    { organizationId },
+    FEATURE_KEYS.MAX_STORAGE_BYTES,
+    stored + incoming,
+    billingBypassOrgIds,
+  );
 };

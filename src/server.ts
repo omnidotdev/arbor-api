@@ -26,9 +26,10 @@ import {
   isProdEnv,
 } from "lib/config/env.config";
 import graphilePreset from "lib/config/graphile.config";
-import { graphqlPgPool } from "lib/db/db";
+import { dbPool, graphqlPgPool } from "lib/db/db";
 import { pgSubscriber } from "lib/db/pubsub";
 import { warnIfRowLevelSecurityIsBypassed } from "lib/db/rowLevelSecurity";
+import { configureBillingEntityResolver } from "lib/entitlements";
 import {
   ensureReposDirectory,
   initArborGitBackend,
@@ -39,6 +40,7 @@ import {
   armorPlugin,
   authenticationPlugin,
   betaGatePlugin,
+  polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
 import { rateLimit } from "lib/middleware/rateLimit";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
@@ -149,6 +151,16 @@ const { mcpRoutes, mcpEnabled } = await (async () => {
   }
 })();
 
+// Billing is keyed on the identity provider's organization id, while Arbor
+// code holds its own organization row id, so plan lookups translate first
+configureBillingEntityResolver(async (organizationId) => {
+  const organization = await dbPool.query.organizationTable.findFirst({
+    where: (table, { eq }) => eq(table.id, organizationId),
+    columns: { idpOrganizationId: true },
+  });
+  return organization?.idpOrganizationId ?? null;
+});
+
 /**
  * Elysia server.
  */
@@ -207,6 +219,9 @@ const app = new Elysia({
         // enforce the closed-beta whitelist AFTER authentication, so the
         // observer, org claims, and db are resolved on the context
         betaGatePlugin,
+        // enforce the polyrepo graph tier on the reads it is built from (edges
+        // across a repository list), not only on the client's opt-in field
+        polyrepoGraphGatePlugin,
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
         isProdEnv &&
