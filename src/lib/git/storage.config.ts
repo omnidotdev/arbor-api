@@ -17,8 +17,18 @@ export const gitStorageConfig = {
   /** Base path for all git repositories */
   repositoriesPath: process.env.GIT_REPOS_PATH || "/var/lib/arbor/repos",
 
-  /** Maximum repository size in bytes (default: 1GB) */
+  /**
+   * Maximum repository size in bytes (default: 1GB). Enforced on every push,
+   * personal and workspace repositories alike
+   */
   maxRepoSize: Number(process.env.GIT_MAX_REPO_SIZE) || 1024 * 1024 * 1024,
+
+  /** Maximum size in bytes of a single push (default: 256MB) */
+  maxPushSize: Number(process.env.GIT_MAX_PUSH_SIZE) || 256 * 1024 * 1024,
+
+  /** Maximum size in bytes of a fetch negotiation request (default: 16MB) */
+  maxUploadRequestSize:
+    Number(process.env.GIT_MAX_UPLOAD_REQUEST_SIZE) || 16 * 1024 * 1024,
 
   /** Default branch name for new repositories */
   defaultBranch: process.env.GIT_DEFAULT_BRANCH || "master",

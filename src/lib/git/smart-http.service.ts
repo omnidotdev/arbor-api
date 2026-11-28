@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -10,7 +11,6 @@ import {
 } from "./grpcClient";
 import { getRepositoryPath } from "./storage.config";
 
-import type { Readable } from "node:stream";
 import type { Client } from "@grpc/grpc-js";
 import type { ScopeBounds } from "./receivePackGuard";
 
@@ -221,7 +221,7 @@ export async function uploadPack(
 export async function receivePack(
   owner: string,
   repo: string,
-  input: Buffer | Readable,
+  input: Buffer | Readable | AsyncIterable<Buffer>,
   bounds: ScopeBounds | null = null,
   userId = "",
   protectedRefPatterns: string[] = [],
@@ -238,7 +238,7 @@ export async function receivePack(
       owner,
       repo,
       userId,
-      await toBuffer(input),
+      input,
       bounds,
       protectedRefPatterns,
     );
@@ -247,7 +247,9 @@ export async function receivePack(
     owner,
     repo,
     "git-receive-pack",
-    input,
+    Buffer.isBuffer(input) || input instanceof Readable
+      ? input
+      : Readable.from(input),
     bounds,
     protectedRefPatterns,
   );
@@ -329,6 +331,9 @@ async function executeGitService(
     if (Buffer.isBuffer(input)) {
       gitProcess.stdin.end(input);
     } else {
+      // A body that fails mid-way (over the size cap, or the client went away)
+      // kills the process so it never waits on a stdin that will not end
+      input.on("error", () => gitProcess.kill());
       input.pipe(gitProcess.stdin);
     }
   });
