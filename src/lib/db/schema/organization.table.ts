@@ -1,5 +1,6 @@
 import { relations } from "drizzle-orm";
 import {
+  boolean,
   index,
   jsonb,
   pgTable,
@@ -42,6 +43,10 @@ export const organizationTable = pgTable(
     avatarUrl: text(),
     // Cached from Aether, synced via webhook
     billingAccountId: text(),
+    // Whether this is a user's personal workspace (mirrored from the IDP's
+    // claim type). A personal repository's paid graph features resolve
+    // against its owner's personal workspace plan
+    isPersonal: boolean().notNull().default(false),
     createdAt: generateDefaultDate(),
     updatedAt: generateDefaultDate(),
     // Soft delete fields - set when IDP organization is deleted

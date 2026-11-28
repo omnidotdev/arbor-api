@@ -99,7 +99,12 @@ const ensureOrganization = async (
 
   const [created] = await db
     .insert(organizationTable)
-    .values({ idpOrganizationId: claim.id, name: claim.name, slug: claim.slug })
+    .values({
+      idpOrganizationId: claim.id,
+      name: claim.name,
+      slug: claim.slug,
+      isPersonal: claim.type === "personal",
+    })
     .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
     .returning({ id: organizationTable.id, slug: organizationTable.slug });
   if (created) return created;

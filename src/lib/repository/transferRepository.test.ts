@@ -81,7 +81,11 @@ const orgRepo = (overrides: Row = {}): Row => ({
 const run = (
   repository: Row | null,
   organizations: OrganizationClaim[],
-  opts: { dryRun?: boolean; who?: { id: string; username: string } } = {},
+  opts: {
+    dryRun?: boolean;
+    who?: { id: string; username: string };
+    checkStorage?: Parameters<typeof transferRepository>[0]["checkStorage"];
+  } = {},
 ) => {
   const writes: Array<{ op: string; table: string; values?: Row }> = [];
   const moves: string[] = [];
@@ -99,6 +103,7 @@ const run = (
       return true;
     },
     checkLimit: async () => true,
+    checkStorage: opts.checkStorage ?? (async () => true),
   });
   return { result, writes, moves };
 };
@@ -188,5 +193,70 @@ describe("transferRepository", () => {
     expect((await result).error).toBe(
       "The repository is already in that workspace",
     );
+  });
+
+  test("checks the target's storage limit with the repository's bytes", async () => {
+    const checked: Array<{ organizationId: string; repo: unknown }> = [];
+    const { result } = run(orgRepo(), [claim("idp-a"), claim("idp-b")], {
+      checkStorage: async (organizationId, repo) => {
+        checked.push({ organizationId, repo });
+        return true;
+      },
+    });
+
+    expect((await result).error).toBeNull();
+    expect(checked).toEqual([
+      {
+        organizationId: "org-b",
+        repo: { ownerUsername: "alice", slug: "site-x" },
+      },
+    ]);
+  });
+
+  test("a target over its storage limit refuses the move and changes nothing", async () => {
+    const { result, writes, moves } = run(
+      orgRepo(),
+      [claim("idp-a"), claim("idp-b")],
+      { checkStorage: async () => false },
+    );
+
+    expect((await result).error).toBe(
+      "The target workspace has reached its plan's storage limit",
+    );
+    // Only the target workspace mirror (an idempotent upsert) may be written;
+    // the repository itself is untouched
+    expect(writes.filter((w) => w.table !== "organization")).toEqual([]);
+    expect(moves).toEqual([]);
+  });
+
+  test("a dry run reports a target over its storage limit", async () => {
+    const { result } = run(orgRepo(), [claim("idp-a"), claim("idp-b")], {
+      dryRun: true,
+      checkStorage: async () => false,
+    });
+
+    expect((await result).error).toBe(
+      "The target workspace has reached its plan's storage limit",
+    );
+  });
+
+  test("storage that cannot be measured refuses the move", async () => {
+    const { result, writes, moves } = run(
+      orgRepo(),
+      [claim("idp-a"), claim("idp-b")],
+      {
+        checkStorage: async () => {
+          throw new Error("backend down");
+        },
+      },
+    );
+
+    expect((await result).error).toBe(
+      "The move is temporarily unavailable, try again shortly",
+    );
+    // Only the target workspace mirror (an idempotent upsert) may be written;
+    // the repository itself is untouched
+    expect(writes.filter((w) => w.table !== "organization")).toEqual([]);
+    expect(moves).toEqual([]);
   });
 });

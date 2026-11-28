@@ -29,6 +29,13 @@
       "when": 1795199628501,
       "tag": "0003_great_sister_grimm",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795909434950,
+      "tag": "0004_organic_chat",
+      "breakpoints": true
     }
   ]
 }

@@ -6,7 +6,7 @@ import { repositoryBlastRadius } from "lib/dependencies";
 import {
   GRAPH_LEVEL,
   requireGraphLevel,
-  requireUserGraphLevel,
+  requirePersonalGraphLevel,
 } from "lib/entitlements";
 
 import type { FieldArgs } from "postgraphile/grafast";
@@ -114,7 +114,7 @@ const RepositoryBlastRadiusPlugin = extendSchema(() => {
               context,
               repositoryBlastRadius,
               requireGraphLevel,
-              requireUserGraphLevel,
+              requirePersonalGraphLevel,
               GRAPH_LEVEL,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
@@ -132,11 +132,10 @@ const RepositoryBlastRadiusPlugin = extendSchema(() => {
                     // Blast radius is a paid graph capability (Team, level 2).
                     // graph_level is an ORGANIZATION entitlement (billing is
                     // per-org), so an ORGANIZATION repository gates on its owning
-                    // org's tier. A PERSONAL repository has no org to bill, so it
-                    // gates on its OWNER's capability (the highest graph_level
-                    // across the orgs they belong to) instead: a paying Team
-                    // customer keeps blast radius on their personal repos, while
-                    // an owner on only free orgs stays denied. A GraphQLError
+                    // org's tier. A PERSONAL repository gates on its OWNER's
+                    // personal workspace plan, never their other memberships, so
+                    // a paid team workspace does not unlock blast radius on its
+                    // members' personal repos. A GraphQLError
                     // with extensions.code GRAPH_TIER_REQUIRED is thrown when
                     // below the tier so the UI can prompt an upgrade (a plain
                     // Error would be masked by graphql-yoga)
@@ -152,9 +151,10 @@ const RepositoryBlastRadiusPlugin = extendSchema(() => {
                         GRAPH_LEVEL.BLAST_RADIUS,
                       );
                     } else {
-                      // Personal repo (or missing row): gate on the owner's plan.
-                      // A missing ownerId cannot be entitled, so it is denied
-                      await requireUserGraphLevel(
+                      // Personal repo (or missing row): gate on the owner's
+                      // personal workspace plan. A missing ownerId cannot be
+                      // entitled, so it is denied
+                      await requirePersonalGraphLevel(
                         repo?.ownerId ?? "",
                         args.db,
                         GRAPH_LEVEL.BLAST_RADIUS,
@@ -175,7 +175,7 @@ const RepositoryBlastRadiusPlugin = extendSchema(() => {
               context,
               repositoryBlastRadius,
               requireGraphLevel,
-              requireUserGraphLevel,
+              requirePersonalGraphLevel,
               GRAPH_LEVEL,
             ],
           ),

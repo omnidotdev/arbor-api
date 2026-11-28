@@ -7,7 +7,7 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
-import { moveRepositoryInto } from "./moveRepository";
+import { moveRepositoryInto, targetStorageFits } from "./moveRepository";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -80,6 +80,11 @@ export interface TransferWorkspaceRepositoryArgs {
     organizationId: string,
     currentCount: number,
   ) => Promise<boolean>;
+  /** Seam for tests; defaults to the target plan's storage limit */
+  checkStorage?: (
+    organizationId: string,
+    repository: { ownerUsername: string; slug: string },
+  ) => Promise<boolean>;
 }
 
 /** Shown to a member who is not an owner or admin of both workspaces */
@@ -102,7 +107,12 @@ export const ensureOrganization = async (
 ): Promise<{ id: string; slug: string | null }> => {
   const [created] = await db
     .insert(organizationTable)
-    .values({ idpOrganizationId: claim.id, name: claim.name, slug: claim.slug })
+    .values({
+      idpOrganizationId: claim.id,
+      name: claim.name,
+      slug: claim.slug,
+      isPersonal: claim.type === "personal",
+    })
     .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
     .returning({ id: organizationTable.id, slug: organizationTable.slug });
   if (created) return created;
@@ -138,6 +148,8 @@ export const transferWorkspaceRepository = async ({
       currentCount,
       billingBypassOrgIds,
     ),
+  checkStorage = (organizationId, repository) =>
+    targetStorageFits(db, organizationId, repository),
 }: TransferWorkspaceRepositoryArgs): Promise<TransferWorkspaceRepositoryResult> => {
   if (!observer || !isFirstPartyServiceUser(observer)) {
     return failure("Unauthorized");
@@ -252,5 +264,6 @@ export const transferWorkspaceRepository = async ({
     dryRun: !!input.dryRun,
     relocate,
     checkLimit,
+    checkStorage,
   });
 };

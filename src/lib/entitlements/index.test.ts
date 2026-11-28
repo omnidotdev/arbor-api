@@ -264,6 +264,109 @@ describe("requireUserGraphLevel", () => {
   });
 });
 
+/** Fake db whose user belongs to these organizations, flagged personal or not */
+const dbWithWorkspaces = (
+  workspaces: Array<{ organizationId: string; isPersonal: boolean }>,
+) =>
+  ({
+    query: {
+      organizationMemberTable: {
+        findMany: async () =>
+          workspaces.map(({ organizationId, isPersonal }) => ({
+            organizationId,
+            organization: { isPersonal },
+          })),
+      },
+    },
+  }) as never;
+
+/**
+ * A personal repository resolves its paid graph features against its owner's
+ * PERSONAL workspace plan only. Regression: it took the max across every
+ * membership, so one paid team workspace unlocked blast radius on all of its
+ * members' personal repositories
+ */
+describe("getPersonalWorkspaceGraphLevel", () => {
+  test("ignores a paid team membership", async () => {
+    const { getPersonalWorkspaceGraphLevel } = await importEntitlements();
+    entitlementsByEntity = {
+      "org-personal": null, // free
+      "org-team": withTier("team"), // level 2
+    };
+    expect(
+      await getPersonalWorkspaceGraphLevel(
+        "user-1",
+        dbWithWorkspaces([
+          { organizationId: "org-personal", isPersonal: true },
+          { organizationId: "org-team", isPersonal: false },
+        ]),
+      ),
+    ).toBe(0);
+  });
+
+  test("uses the personal workspace's own plan", async () => {
+    const { getPersonalWorkspaceGraphLevel } = await importEntitlements();
+    entitlementsByEntity = { "org-personal": withTier("team") };
+    expect(
+      await getPersonalWorkspaceGraphLevel(
+        "user-1",
+        dbWithWorkspaces([
+          { organizationId: "org-personal", isPersonal: true },
+        ]),
+      ),
+    ).toBe(2);
+  });
+
+  test("resolves to the free level when the personal workspace is unknown", async () => {
+    const { getPersonalWorkspaceGraphLevel } = await importEntitlements();
+    entitlementsByEntity = { "org-team": withTier("team") };
+    expect(
+      await getPersonalWorkspaceGraphLevel(
+        "user-1",
+        dbWithWorkspaces([{ organizationId: "org-team", isPersonal: false }]),
+      ),
+    ).toBe(0);
+  });
+});
+
+describe("requirePersonalGraphLevel", () => {
+  test("denies blast radius on a personal repo whose owner only pays for a team", async () => {
+    const { requirePersonalGraphLevel } = await importEntitlements();
+    entitlementsByEntity = { "org-team": withTier("team") };
+    await expect(
+      requirePersonalGraphLevel(
+        "user-1",
+        dbWithWorkspaces([
+          { organizationId: "org-personal", isPersonal: true },
+          { organizationId: "org-team", isPersonal: false },
+        ]),
+        2,
+      ),
+    ).rejects.toThrow("This feature is available on the Team plan");
+  });
+
+  test("passes when the personal workspace plan meets the level", async () => {
+    const { requirePersonalGraphLevel } = await importEntitlements();
+    entitlementsByEntity = { "org-personal": withTier("team") };
+    await expect(
+      requirePersonalGraphLevel(
+        "user-1",
+        dbWithWorkspaces([
+          { organizationId: "org-personal", isPersonal: true },
+        ]),
+        2,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  test("denies a missing owner", async () => {
+    const { requirePersonalGraphLevel } = await importEntitlements();
+    await expect(
+      requirePersonalGraphLevel("", dbWithWorkspaces([]), 1),
+    ).rejects.toThrow("This feature is available on the Pro plan");
+  });
+});
+
 describe("max_collaborators", () => {
   test("is unlimited on every tier, with or without a billing account", async () => {
     const { isWithinLimit } = await importEntitlements();
@@ -279,5 +382,35 @@ describe("max_collaborators", () => {
         ),
       ).toBe(true);
     }
+  });
+});
+
+describe("billing entity resolution", () => {
+  beforeEach(() => {
+    entitlementsResponse = null;
+    entitlementsByEntity = {};
+  });
+
+  test("looks plans up by the identity provider id, not Arbor's row id", async () => {
+    const { configureBillingEntityResolver, getOrganizationGraphLevel } =
+      await importEntitlements();
+    // Aether only knows the identity provider id
+    entitlementsByEntity = { "idp-org-1": withGraphLevel(2) };
+    configureBillingEntityResolver(async (id: string) =>
+      id === "arbor-org-1" ? "idp-org-1" : null,
+    );
+
+    expect(await getOrganizationGraphLevel("arbor-org-1", [])).toBe(2);
+  });
+
+  test("a failed lookup reads as the free tier, never a paid one", async () => {
+    const { configureBillingEntityResolver, getOrganizationGraphLevel } =
+      await importEntitlements();
+    entitlementsByEntity = { "idp-org-1": withGraphLevel(2) };
+    configureBillingEntityResolver(async () => {
+      throw new Error("db down");
+    });
+
+    expect(await getOrganizationGraphLevel("arbor-org-1", [])).toBe(0);
   });
 });

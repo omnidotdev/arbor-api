@@ -5,7 +5,11 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
-import { moveFailure, moveRepositoryInto } from "./moveRepository";
+import {
+  moveFailure,
+  moveRepositoryInto,
+  targetStorageFits,
+} from "./moveRepository";
 import {
   TRANSFER_ROLE_MESSAGE,
   ensureOrganization,
@@ -48,6 +52,11 @@ export interface TransferRepositoryArgs {
     organizationId: string,
     currentCount: number,
   ) => Promise<boolean>;
+  /** Seam for tests; defaults to the target plan's storage limit */
+  checkStorage?: (
+    organizationId: string,
+    repository: { ownerUsername: string; slug: string },
+  ) => Promise<boolean>;
 }
 
 export const transferRepository = async ({
@@ -64,6 +73,8 @@ export const transferRepository = async ({
       currentCount,
       billingBypassOrgIds,
     ),
+  checkStorage = (organizationId, repository) =>
+    targetStorageFits(db, organizationId, repository),
 }: TransferRepositoryArgs): Promise<MoveRepositoryResult> => {
   if (!observer) return moveFailure("Unauthorized");
 
@@ -141,5 +152,6 @@ export const transferRepository = async ({
     dryRun: !!input.dryRun,
     relocate,
     checkLimit,
+    checkStorage,
   });
 };
