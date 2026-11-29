@@ -1,6 +1,6 @@
 import { createStaffGate, staffGateModeFromEnv } from "@omnidotdev/providers";
-import { submitApplication } from "@omnidotdev/providers/events";
 
+import { submitBetaApplication } from "lib/beta/submitBetaApplication";
 import {
   AUTHZ_API_URL,
   AUTHZ_SERVICE_KEY,
@@ -176,11 +176,13 @@ export const ensureStaffEnrollment = async ({
 
     // fire-and-forget with a catch, mirroring SubmitTesterApplication.plugin:
     // the emit must not fail enrollment, and the provider no-ops when Vortex is
-    // unconfigured. submitApplication owns the shared contract Bifrost ingests
-    submitApplication(emit, {
+    // unconfigured. submitBetaApplication owns the contract Bifrost ingests
+    submitBetaApplication(emit, {
       product: "arbor",
       applicationId: application.id,
       userId: observer.id,
+      // the verified caller's Gatekeeper id (token sub), never request input
+      identityProviderId: observer.identityProviderId,
       handle: observer.username,
       email: observer.email,
       answers: application.answers,

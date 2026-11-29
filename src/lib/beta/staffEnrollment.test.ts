@@ -248,6 +248,7 @@ describe("ensureStaffEnrollment", () => {
     expect(event.data).toEqual({
       applicationId: "app1",
       userId: "u1",
+      identityProviderId: "gk-u1",
       handle: "staffer",
       email: "staffer@omni.dev",
       product: "arbor",
