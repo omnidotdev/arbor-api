@@ -50,7 +50,7 @@ export const composeAcceptanceEmail = ({
   appUrl,
 }: Recipient): EmailParams => ({
   to,
-  subject: `You're in — welcome to the ${APP_NAME} closed beta`,
+  subject: `You're in: welcome to the ${APP_NAME} closed beta`,
   html: true,
   body: htmlEmail({
     heading: "You're approved for the closed beta",
@@ -70,9 +70,9 @@ export const composeApplicationReceivedEmail = ({
   html: true,
   body: htmlEmail({
     heading: "Thanks for applying",
-    paragraph: `We've received your application to the ${APP_NAME} closed beta and we're reviewing it. We'll email you as soon as there's a decision.`,
-    ctaLabel: `Visit ${APP_NAME}`,
-    ctaHref: appUrl,
+    paragraph: `We've received your application to the ${APP_NAME} closed beta and we're reviewing it. We'll email you as soon as there's a decision, and you can check your application's status any time.`,
+    ctaLabel: "Check your application",
+    ctaHref: `${appUrl.replace(/\/+$/, "")}/apply`,
   }),
 });
 

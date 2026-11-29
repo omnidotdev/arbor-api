@@ -20,7 +20,8 @@ describe("composeAcceptanceEmail", () => {
     expect(email.to).toBe("dev@example.com");
     expect(email.subject).toMatch(/beta/i);
     expect(email.html).toBe(true);
-    expect(email.body).toContain(APP_URL);
+    expect(email.body).toContain(`href="${APP_URL}"`);
+    expect(email.subject).not.toContain("\u2014");
   });
 });
 
@@ -34,6 +35,15 @@ describe("composeApplicationReceivedEmail", () => {
     expect(email.to).toBe("dev@example.com");
     expect(email.subject).toMatch(/received|application/i);
     expect(email.html).toBe(true);
+  });
+
+  test("links the application status page", () => {
+    const email = composeApplicationReceivedEmail({
+      to: "dev@example.com",
+      appUrl: `${APP_URL}/`,
+    });
+
+    expect(email.body).toContain(`href="${APP_URL}/apply"`);
   });
 });
 
