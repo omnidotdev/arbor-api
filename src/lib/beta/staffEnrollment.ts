@@ -1,20 +1,27 @@
+import { createStaffGate, staffGateModeFromEnv } from "@omnidotdev/providers";
 import { submitApplication } from "@omnidotdev/providers/events";
 
-import { staffEmailDomains } from "lib/config/env.config";
+import {
+  AUTHZ_API_URL,
+  AUTHZ_SERVICE_KEY,
+  STAFF_LIST_MODE,
+  staffEmailDomains,
+} from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
 
+import type { StaffGate } from "@omnidotdev/providers";
 import type { SelectTesterApplication, SelectUser } from "lib/db/schema";
 
 /**
  * Staff auto-approval into the arbor closed beta.
  *
- * An authenticated caller whose email domain is an Omni staff domain
- * (STAFF_EMAIL_DOMAINS, default "omni.dev") is idempotently given an approved
- * tester_application row, so staff reach the beta without hand-filling the apply
- * form. The row is created at most once (a cheap existence check runs per
- * request, the write only when absent) and an arbor.application.submitted event
- * is emitted exactly once, on creation, so Bifrost ingests it and independently
- * labels the staff email. An existing row of any status is never overridden.
+ * An authenticated caller who is Omni staff (see isOmniStaff) is idempotently
+ * given an approved tester_application row, so staff reach the beta without
+ * hand-filling the apply form. The row is created at most once (a cheap
+ * existence check runs per request, the write only when absent) and an
+ * arbor.application.submitted event is emitted exactly once, on creation, so
+ * Bifrost ingests it and independently labels the staff email. An existing row
+ * of any status is never overridden.
  *
  * Mirrors SubmitTesterApplication.plugin: a dependency-injected, unit-testable
  * core with a structurally typed db seam, kept db-module-free.
@@ -52,21 +59,39 @@ interface EmittableEvent {
 }
 
 interface EnsureStaffEnrollmentArgs {
-  observer: Pick<SelectUser, "id" | "username" | "email"> | null | undefined;
+  observer:
+    | Pick<SelectUser, "id" | "identityProviderId" | "username" | "email">
+    | null
+    | undefined;
   db: StaffEnrollmentDb;
   emit: (event: EmittableEvent) => Promise<unknown>;
   /** Injectable staff domains so the check is unit-testable, defaults to config. */
   domains?: string[];
+  /** Injectable staff gate so the check is unit-testable, defaults to config. */
+  gate?: StaffGate;
 }
 
 /**
- * Whether an email address belongs to an Omni staff domain.
+ * Gate backed by the Omni staff list in Warden (`platform:omni#staff`). In shadow
+ * mode (the default) the legacy email domain rule still decides and the list is
+ * only compared and logged; STAFF_LIST_MODE=enforce lets the list alone decide
+ */
+const staffGate: StaffGate = createStaffGate({
+  gate: "arbor.beta-staff",
+  mode: staffGateModeFromEnv(STAFF_LIST_MODE),
+  apiUrl: AUTHZ_API_URL,
+  serviceKey: AUTHZ_SERVICE_KEY,
+});
+
+/**
+ * Legacy staff rule: whether an email address belongs to an Omni staff domain.
  *
  * Normalizes to lowercase and matches the part after the last "@" against the
  * configured domains (themselves lowercased in env.config). An empty or
- * malformed address is not staff.
+ * malformed address is not staff. Only feeds the staff gate as its legacy
+ * decision; call isOmniStaff for the real answer.
  */
-export const isStaffEmail = (
+export const isLegacyDomainStaff = (
   email: string | null | undefined,
   domains: string[] = staffEmailDomains,
 ): boolean => {
@@ -82,6 +107,33 @@ export const isStaffEmail = (
 };
 
 /**
+ * Whether a caller is Omni staff.
+ *
+ * Routed through the staff gate: the legacy email domain rule is its legacy
+ * decision, and the caller's Gatekeeper id (`identityProviderId`, the OIDC
+ * `sub` stamped from the verified token) is the Warden subject checked against
+ * the staff list. An anonymous caller is never staff.
+ */
+export const isOmniStaff = (
+  caller:
+    | {
+        identityProviderId?: string | null;
+        email?: string | null;
+      }
+    | null
+    | undefined,
+  {
+    domains = staffEmailDomains,
+    gate = staffGate,
+  }: { domains?: string[]; gate?: StaffGate } = {},
+): Promise<boolean> =>
+  gate.isStaff({
+    userId: caller?.identityProviderId,
+    legacyAllowed: isLegacyDomainStaff(caller?.email, domains),
+    level: "staff",
+  });
+
+/**
  * Idempotently ensure a staff caller holds an approved tester application.
  *
  * A no-op for a non-staff or anonymous caller, and for a staff caller who
@@ -95,9 +147,10 @@ export const ensureStaffEnrollment = async ({
   db,
   emit,
   domains = staffEmailDomains,
+  gate = staffGate,
 }: EnsureStaffEnrollmentArgs): Promise<void> => {
   try {
-    if (!observer || !isStaffEmail(observer.email, domains)) return;
+    if (!observer || !(await isOmniStaff(observer, { domains, gate }))) return;
 
     // cheap existence check: only write when the caller has no row yet
     const existing = await db.query.testerApplicationTable.findFirst({
