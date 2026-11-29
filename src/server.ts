@@ -6,15 +6,13 @@ import { useOpenTelemetry } from "@envelop/opentelemetry";
 import { useParserCache } from "@envelop/parser-cache";
 import { useValidationCache } from "@envelop/validation-cache";
 import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspection";
-import {
-  applicationSubmittedSchemaRegistration,
-  registerSchemas,
-} from "@omnidotdev/providers/events";
+import { registerSchemas } from "@omnidotdev/providers/events";
 import { Elysia } from "elysia";
 import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import { betaApplicationSchemaRegistrations } from "lib/beta/submitBetaApplication";
 import appConfig from "lib/config/app.config";
 import {
   ALLOW_RLS_BYPASS,
@@ -107,8 +105,9 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
         "A change landed, carrying linked issue/task references for Backfeed/Runa",
     },
     // shared cross-product contract: registers the validated payload schema
-    // (required identity, non-empty handle) Bifrost ingests, not a bare name
-    applicationSubmittedSchemaRegistration("arbor", "omni.arbor"),
+    // (required identity, non-empty handle) Bifrost ingests, not a bare name,
+    // plus version 2 carrying the applicant's Gatekeeper id
+    ...betaApplicationSchemaRegistrations("arbor", "omni.arbor"),
   ]).catch((err) => {
     console.warn("[Events] Schema registration failed:", err);
   });

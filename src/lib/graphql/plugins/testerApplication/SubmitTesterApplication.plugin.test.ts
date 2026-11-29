@@ -9,6 +9,7 @@ import type { SelectTesterApplication } from "lib/db/schema";
 
 const observer = {
   id: "u1",
+  identityProviderId: "gk-u1",
   username: "octocat",
   email: "octocat@example.com",
 };
@@ -210,6 +211,7 @@ describe("submitTesterApplication", () => {
     expect(event.data).toEqual({
       applicationId: "app1",
       userId: "u1",
+      identityProviderId: "gk-u1",
       handle: "octocat",
       email: "octocat@example.com",
       product: "arbor",

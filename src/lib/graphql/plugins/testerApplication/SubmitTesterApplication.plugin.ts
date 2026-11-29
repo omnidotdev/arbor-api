@@ -1,4 +1,3 @@
-import { submitApplication } from "@omnidotdev/providers/events";
 import { eq } from "drizzle-orm";
 import { EXPORTABLE } from "graphile-export";
 import { GraphQLError } from "graphql";
@@ -6,6 +5,7 @@ import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
 import { composeApplicationReceivedEmail } from "lib/beta/betaEmails";
+import { submitBetaApplication } from "lib/beta/submitBetaApplication";
 import { appBaseUrl } from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
 import events, { notifications } from "lib/providers";
@@ -63,7 +63,10 @@ interface EmittableEvent {
 }
 
 interface SubmitTesterApplicationArgs {
-  observer: Pick<SelectUser, "id" | "username" | "email"> | null | undefined;
+  observer:
+    | Pick<SelectUser, "id" | "identityProviderId" | "username" | "email">
+    | null
+    | undefined;
   input: SubmitTesterApplicationInput;
   db: SubmitTesterApplicationDb;
   emit: (event: EmittableEvent) => Promise<unknown>;
@@ -167,11 +170,13 @@ export const submitTesterApplication = async ({
 
   // fire-and-forget with a catch, mirroring OpenPullRequest.plugin.ts: the emit
   // must not fail the mutation, and the provider no-ops when Vortex is
-  // unconfigured. submitApplication owns the shared contract Bifrost ingests
-  submitApplication(emit, {
+  // unconfigured. submitBetaApplication owns the contract Bifrost ingests
+  submitBetaApplication(emit, {
     product: "arbor",
     applicationId: application.id,
     userId: observer.id,
+    // the verified caller's Gatekeeper id (token sub), never request input
+    identityProviderId: observer.identityProviderId,
     handle: observer.username,
     email: observer.email,
     answers: application.answers,

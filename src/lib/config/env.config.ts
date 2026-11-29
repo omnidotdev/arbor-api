@@ -27,6 +27,8 @@ export const {
   // PDP authorization
 
   AUTHZ_API_URL,
+  // Optional Warden service key, sent with Omni staff list checks
+  AUTHZ_SERVICE_KEY,
   // IDP webhooks
   IDP_WEBHOOK_SECRET,
   // Vortex event emission
@@ -57,8 +59,14 @@ export const {
   ARBOR_BETA_WHITELIST_USER_IDS,
   // Comma-separated email domains treated as Omni staff. An authenticated
   // caller whose email domain matches is auto-approved into the closed beta.
-  // Defaults to "omni.dev" when unset
+  // Defaults to "omni.dev" when unset. Legacy: the Omni staff list in Warden
+  // replaces this, see STAFF_LIST_MODE
   STAFF_EMAIL_DOMAINS,
+  // How the Omni staff list in Warden (platform:omni#staff) decides who is
+  // staff. Unset or any value but "enforce" is shadow: the email domain rule
+  // still decides and the staff list is only compared and logged. "enforce"
+  // makes the staff list alone decide, failing closed when Warden is unreachable
+  STAFF_LIST_MODE,
   // Pre-launch "coming soon" switch. When "false", arbor is not open yet: only
   // the founder whitelist (ARBOR_BETA_WHITELIST_USER_IDS) may reach the app or
   // git; approved testers and Omni staff wait. Any other value (or unset) means

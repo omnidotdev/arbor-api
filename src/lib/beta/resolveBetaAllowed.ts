@@ -1,5 +1,5 @@
 import { getApplicationStatus } from "lib/beta/applicationStatus";
-import { isStaffEmail } from "lib/beta/staffEnrollment";
+import { isOmniStaff } from "lib/beta/staffEnrollment";
 import { isWhitelisted } from "lib/beta/whitelist";
 import { arborLaunched, betaWhitelistUserIds } from "lib/config/env.config";
 import { billingBypassOrgIds } from "lib/graphql/plugins/authorization/constants";
@@ -26,19 +26,31 @@ export const resolveBetaAllowed = async (
     organizations,
     db,
   }: {
-    observer: { id: string; email?: string | null } | null | undefined;
+    observer:
+      | {
+          id: string;
+          identityProviderId?: string | null;
+          email?: string | null;
+        }
+      | null
+      | undefined;
     organizations: ReadonlyArray<{ id: string }>;
     db: Parameters<typeof getApplicationStatus>[0];
   },
   {
     envIds = betaWhitelistUserIds,
     bypassOrgIds = billingBypassOrgIds,
-    isStaff = isStaffEmail,
+    isStaff = isOmniStaff,
     launched = arborLaunched,
   }: {
     envIds?: string[];
     bypassOrgIds?: string[];
-    isStaff?: (email: string | null | undefined) => boolean;
+    isStaff?: (
+      caller:
+        | { identityProviderId?: string | null; email?: string | null }
+        | null
+        | undefined,
+    ) => Promise<boolean>;
     launched?: boolean;
   } = {},
 ): Promise<boolean> => {
@@ -50,10 +62,11 @@ export const resolveBetaAllowed = async (
   // cheap in-memory check: an env-whitelisted user id
   if (observer?.id && envIds.includes(observer.id)) return true;
 
-  // cheap in-memory check: an Omni staff email domain always passes, regardless
-  // of the tester_application row state, so staff access survives a bad bifrost
-  // decision later flipping their row
-  if (isStaff(observer?.email)) return true;
+  // Omni staff always pass, regardless of the tester_application row state, so
+  // staff access survives a bad bifrost decision later flipping their row. In
+  // shadow mode this is the in-memory email domain check; in enforce mode it is
+  // a cached staff list lookup
+  if (await isStaff(observer)) return true;
 
   // cheap in-memory check: the internal-org escape hatch, a member of a
   // billing-bypass org is allowed through regardless of application status
