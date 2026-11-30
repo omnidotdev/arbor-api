@@ -115,9 +115,16 @@ async function handleOrganizationDeleted(
       .where(eq(organizationTable.idpOrganizationId, organizationId))
       .returning({ id: organizationTable.id });
 
-    if (result.length > 0) {
-    } else {
-    }
+    // Receipt line: proves the event arrived and the handler ran
+    console.info(
+      JSON.stringify({
+        type: "idp_webhook_processed",
+        event: "organization.deleted",
+        organizationId,
+        organizationsDeleted: result.length,
+        timestamp: new Date().toISOString(),
+      }),
+    );
   } catch (err) {
     console.error(
       `[IDP Webhook] Failed to soft-delete organization ${organizationId}:`,
@@ -142,9 +149,17 @@ async function handleUserDeleted(payload: UserDeletedPayload): Promise<void> {
       .where(eq(userTable.identityProviderId, userId))
       .returning({ id: userTable.id });
 
-    if (result.length > 0) {
-    } else {
-    }
+    // Receipt line: proves the event arrived and the handler ran (idempotent,
+    // so a redelivery for an already-deleted user logs `usersDeleted: 0`)
+    console.info(
+      JSON.stringify({
+        type: "idp_webhook_processed",
+        event: "user.deleted",
+        userId,
+        usersDeleted: result.length,
+        timestamp: new Date().toISOString(),
+      }),
+    );
   } catch (err) {
     console.error(
       `[IDP Webhook] Failed to delete user for IDP user ${userId}:`,

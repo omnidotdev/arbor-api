@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 
 // Captured before any mock.module call below (so it is always the real,
@@ -161,5 +161,45 @@ describe("idp webhook", () => {
 
     expect(res.status).toBe(200);
     expect(dbCalls.update).toHaveLength(1);
+  });
+
+  test("logs a receipt line when a user.deleted event is processed", async () => {
+    mock.module("lib/config/env.config", () => ({
+      ...realEnvConfig,
+      IDP_WEBHOOK_SECRET: SECRET,
+    }));
+    const { default: idpWebhook } = await importWebhooks("user-deleted");
+    const info = spyOn(console, "info").mockImplementation(() => {});
+
+    try {
+      const body = JSON.stringify({
+        eventType: "user.deleted",
+        userId: "idp_user_1",
+        timestamp: new Date().toISOString(),
+      });
+      const res = await idpWebhook.handle(
+        new Request("http://localhost/idp", {
+          method: "POST",
+          headers: {
+            "x-idp-signature": sign(body),
+            "content-type": "application/json",
+          },
+          body,
+        }),
+      );
+
+      expect(res.status).toBe(200);
+      expect(dbCalls.delete).toHaveLength(1);
+      const receipt = info.mock.calls
+        .map(([line]) => JSON.parse(String(line)))
+        .find((entry) => entry.type === "idp_webhook_processed");
+      expect(receipt).toMatchObject({
+        event: "user.deleted",
+        userId: "idp_user_1",
+        usersDeleted: 1,
+      });
+    } finally {
+      info.mockRestore();
+    }
   });
 });
