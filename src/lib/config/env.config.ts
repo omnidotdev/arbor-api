@@ -126,7 +126,9 @@ export const appBaseUrl = APP_BASE_URL || "https://arbor.omni.dev";
 if (!BILLING_BASE_URL)
   console.warn("BILLING_BASE_URL not set, billing disabled");
 if (!AUTHZ_API_URL)
-  console.warn("AUTHZ_API_URL not set, authorization disabled");
+  console.warn(
+    "AUTHZ_API_URL not set, authorization and the staff list disabled",
+  );
 if (!VORTEX_API_URL)
   console.warn("VORTEX_API_URL not set, event streaming disabled");
 if (!MEILISEARCH_URL) console.warn("MEILISEARCH_URL not set, search disabled");

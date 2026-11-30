@@ -58,7 +58,8 @@ const commit = (() => {
 })();
 
 // Build the beta staff gate now, so a missing staff list config fails boot
-// instead of denying every staff check at request time
+// instead of denying every staff check at request time. Keep this call: the
+// gate is otherwise built lazily on the first request
 betaStaffGate();
 
 // Register event schemas with Vortex

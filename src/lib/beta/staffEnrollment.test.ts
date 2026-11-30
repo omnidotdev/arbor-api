@@ -2,7 +2,11 @@ import { describe, expect, mock, test } from "bun:test";
 
 import { createStaffGate } from "@omnidotdev/providers";
 
-import { ensureStaffEnrollment, isOmniStaff } from "./staffEnrollment";
+import {
+  betaStaffGate,
+  ensureStaffEnrollment,
+  isOmniStaff,
+} from "./staffEnrollment";
 
 const observer = {
   id: "u1",
@@ -87,6 +91,13 @@ const makeDb = (existing?: { id: string }) => {
   };
   return db;
 };
+
+describe("betaStaffGate", () => {
+  test("refuses to build without a configured staff list", () => {
+    // the test env sets neither AUTHZ_API_URL nor AUTHZ_SERVICE_KEY
+    expect(() => betaStaffGate()).toThrow("staff list is not configured");
+  });
+});
 
 describe("isOmniStaff", () => {
   test("admits a caller on the staff list, checked by Gatekeeper id", async () => {
