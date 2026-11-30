@@ -121,7 +121,7 @@ async function handleOrganizationDeleted(
         type: "idp_webhook_processed",
         event: "organization.deleted",
         organizationId,
-        organizationsDeleted: result.length,
+        organizationsMatched: result.length,
         timestamp: new Date().toISOString(),
       }),
     );

@@ -191,13 +191,23 @@ describe("idp webhook", () => {
       expect(res.status).toBe(200);
       expect(dbCalls.delete).toHaveLength(1);
       const receipt = info.mock.calls
-        .map(([line]) => JSON.parse(String(line)))
-        .find((entry) => entry.type === "idp_webhook_processed");
+        .map(([line]) => {
+          try {
+            return JSON.parse(String(line));
+          } catch {
+            return null;
+          }
+        })
+        .find((entry) => entry?.type === "idp_webhook_processed");
       expect(receipt).toMatchObject({
         event: "user.deleted",
         userId: "idp_user_1",
         usersDeleted: 1,
       });
+      // Only opaque ids and counts, never PII
+      expect(Object.keys(receipt).sort()).toEqual(
+        ["event", "timestamp", "type", "userId", "usersDeleted"].sort(),
+      );
     } finally {
       info.mockRestore();
     }
