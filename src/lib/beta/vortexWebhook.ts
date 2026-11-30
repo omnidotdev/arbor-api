@@ -1,10 +1,9 @@
 import { Elysia } from "elysia";
 
-import { processApplicationDecision } from "lib/beta/processDecision";
-import { VORTEX_WEBHOOK_SECRET, appBaseUrl } from "lib/config/env.config";
+import { applyDecision } from "lib/beta/decisionConsumer";
+import { VORTEX_WEBHOOK_SECRET } from "lib/config/env.config";
 import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
-import { notifications } from "lib/providers";
 
 import type { DecisionResult } from "lib/beta/decisionConsumer";
 
@@ -128,13 +127,9 @@ const vortexWebhook = new Elysia().post(
       rawBody,
       signature: headers["x-vortex-signature"],
       secret: VORTEX_WEBHOOK_SECRET,
-      apply: (payload) =>
-        processApplicationDecision({
-          db: dbPool,
-          payload,
-          notify: (params) => notifications.sendEmail(params),
-          appUrl: appBaseUrl,
-        }),
+      // the applicant hears the decision from Bifrost's decision email, so
+      // only the row flips here
+      apply: (payload) => applyDecision({ db: dbPool, payload }),
     });
 
     return status(code, body);
