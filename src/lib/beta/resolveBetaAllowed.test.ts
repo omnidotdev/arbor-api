@@ -32,10 +32,19 @@ const throwingDb = {
   },
 } as never;
 
+/** Not staff, so a test that does not exercise the staff list never reaches Warden */
+const notStaff = async () => false;
+
+/** resolveBetaAllowed with no staff unless a test injects its own check */
+const resolve = (
+  args: Parameters<typeof resolveBetaAllowed>[0],
+  options: Parameters<typeof resolveBetaAllowed>[1] = {},
+) => resolveBetaAllowed(args, { isStaff: notStaff, ...options });
+
 describe("resolveBetaAllowed", () => {
   test("allows an observer with an approved application", async () => {
     expect(
-      await resolveBetaAllowed({
+      await resolve({
         observer: { id: "u1" },
         organizations: [],
         db: fakeDb("approved"),
@@ -45,7 +54,7 @@ describe("resolveBetaAllowed", () => {
 
   test("denies an observer with a pending application", async () => {
     expect(
-      await resolveBetaAllowed({
+      await resolve({
         observer: { id: "u1" },
         organizations: [],
         db: fakeDb("pending"),
@@ -55,7 +64,7 @@ describe("resolveBetaAllowed", () => {
 
   test("denies an anonymous caller", async () => {
     expect(
-      await resolveBetaAllowed({
+      await resolve({
         observer: null,
         organizations: [],
         db: fakeDb(undefined),
@@ -65,7 +74,7 @@ describe("resolveBetaAllowed", () => {
 
   test("allows an env-whitelisted user id", async () => {
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         { observer: { id: "u1" }, organizations: [], db: fakeDb(undefined) },
         { envIds: ["u1"] },
       ),
@@ -76,7 +85,7 @@ describe("resolveBetaAllowed", () => {
     // throwingDb rejects if queried, so passing proves the in-memory check
     // short-circuited before getApplicationStatus
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         { observer: { id: "u1" }, organizations: [], db: throwingDb },
         { envIds: ["u1"] },
       ),
@@ -85,7 +94,7 @@ describe("resolveBetaAllowed", () => {
 
   test("allows a bypass-org member without a DB lookup", async () => {
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
           observer: { id: "u1" },
           organizations: [{ id: "org1" }],
@@ -98,7 +107,7 @@ describe("resolveBetaAllowed", () => {
 
   test("allows a member of a billing-bypass org", async () => {
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
           observer: { id: "u1" },
           organizations: [{ id: "org1" }],
@@ -109,24 +118,24 @@ describe("resolveBetaAllowed", () => {
     ).toBe(true);
   });
 
-  test("allows a staff-domain email without an approved application", async () => {
+  test("allows Omni staff without an approved application", async () => {
     // throwingDb rejects if queried, so passing proves the staff fast-path
     // short-circuited before getApplicationStatus even with no approved row
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
-          observer: { id: "u1", email: "person@omni.dev" },
+          observer: { id: "u1", identityProviderId: "gk-u1" },
           organizations: [],
           db: throwingDb,
         },
-        { isStaff: async (caller) => caller?.email === "person@omni.dev" },
+        { isStaff: async (caller) => caller?.identityProviderId === "gk-u1" },
       ),
     ).toBe(true);
   });
 
   test("denies a member of an unrelated org", async () => {
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
           observer: { id: "u1" },
           organizations: [{ id: "org2" }],
@@ -136,34 +145,7 @@ describe("resolveBetaAllowed", () => {
       ),
     ).toBe(false);
   });
-  test("shadow mode keeps the email domain decision", async () => {
-    // the list admits no one, but shadow mode never lets it decide
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "shadow",
-      authz: { checkPermission: async () => false },
-    });
-    expect(
-      await resolveBetaAllowed(
-        {
-          observer: {
-            id: "u1",
-            identityProviderId: "gk-u1",
-            email: "person@omni.dev",
-          },
-          organizations: [],
-          db: throwingDb,
-        },
-        {
-          launched: true,
-          isStaff: (caller) =>
-            isOmniStaff(caller, { domains: ["omni.dev"], gate }),
-        },
-      ),
-    ).toBe(true);
-  });
-
-  test("enforce mode admits a listed caller and ignores the email domain", async () => {
+  test("admits a caller on the staff list and ignores an omni.dev email", async () => {
     const gate = createStaffGate({
       gate: "test.beta-staff",
       mode: "enforce",
@@ -172,10 +154,16 @@ describe("resolveBetaAllowed", () => {
       },
     });
     const isStaff = (caller: Parameters<typeof isOmniStaff>[0]) =>
-      isOmniStaff(caller, { domains: ["omni.dev"], gate });
+      isOmniStaff(caller, { gate });
+    // an omni.dev email the caller carries is not a staff signal
+    const former = {
+      id: "u2",
+      identityProviderId: "gk-former",
+      email: "former@omni.dev",
+    };
 
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
           observer: { id: "u1", identityProviderId: "gk-listed" },
           organizations: [],
@@ -184,16 +172,12 @@ describe("resolveBetaAllowed", () => {
         { launched: true, isStaff },
       ),
     ).toBe(true);
-    // a staff-domain email missing from the list falls through to the
+    // an omni.dev caller missing from the list falls through to the
     // application lookup
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
-          observer: {
-            id: "u2",
-            identityProviderId: "gk-former",
-            email: "former@omni.dev",
-          },
+          observer: former,
           organizations: [],
           db: fakeDb("pending"),
         },
@@ -202,7 +186,7 @@ describe("resolveBetaAllowed", () => {
     ).toBe(false);
   });
 
-  test("enforce mode falls through to the application when the list fails", async () => {
+  test("falls through to the application when the staff list fails", async () => {
     const gate = createStaffGate({
       gate: "test.beta-staff",
       mode: "enforce",
@@ -213,20 +197,15 @@ describe("resolveBetaAllowed", () => {
       },
     });
     expect(
-      await resolveBetaAllowed(
+      await resolve(
         {
-          observer: {
-            id: "u1",
-            identityProviderId: "gk-u1",
-            email: "person@omni.dev",
-          },
+          observer: { id: "u1", identityProviderId: "gk-u1" },
           organizations: [],
           db: fakeDb(undefined),
         },
         {
           launched: true,
-          isStaff: (caller) =>
-            isOmniStaff(caller, { domains: ["omni.dev"], gate }),
+          isStaff: (caller) => isOmniStaff(caller, { gate }),
         },
       ),
     ).toBe(false);

@@ -37,8 +37,8 @@ export const getOmniUserbase = async (
 
     if (!response.ok) throw new Error(`Gatekeeper stats ${response.status}`);
 
-    // omniAccounts is the count of @omni.dev accounts (the auto-applied Omni
-    // cohort), not the full userbase, so the waitlist count reflects those
+    // omniAccounts is Gatekeeper's count of @omni.dev accounts, not the full
+    // userbase, so the waitlist count reflects those
     const body = (await response.json()) as { omniAccounts?: number };
     const value =
       typeof body.omniAccounts === "number" ? body.omniAccounts : null;

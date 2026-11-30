@@ -1,12 +1,7 @@
-import { createStaffGate, staffGateModeFromEnv } from "@omnidotdev/providers";
+import { createStaffGate } from "@omnidotdev/providers";
+import { submitApplication } from "@omnidotdev/providers/events";
 
-import { submitBetaApplication } from "lib/beta/submitBetaApplication";
-import {
-  AUTHZ_API_URL,
-  AUTHZ_SERVICE_KEY,
-  STAFF_LIST_MODE,
-  staffEmailDomains,
-} from "lib/config/env.config";
+import { AUTHZ_API_URL, AUTHZ_SERVICE_KEY } from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
 
 import type { StaffGate } from "@omnidotdev/providers";
@@ -15,13 +10,13 @@ import type { SelectTesterApplication, SelectUser } from "lib/db/schema";
 /**
  * Staff auto-approval into the arbor closed beta.
  *
- * An authenticated caller who is Omni staff (see isOmniStaff) is idempotently
- * given an approved tester_application row, so staff reach the beta without
- * hand-filling the apply form. The row is created at most once (a cheap
- * existence check runs per request, the write only when absent) and an
+ * An authenticated caller on the Omni staff list (see isOmniStaff) is
+ * idempotently given an approved tester_application row, so staff reach the
+ * beta without hand-filling the apply form. The row is created at most once (a
+ * cheap existence check runs per request, the write only when absent) and an
  * arbor.application.submitted event is emitted exactly once, on creation, so
- * Bifrost ingests it and independently labels the staff email. An existing row
- * of any status is never overridden.
+ * Bifrost ingests it and decides it independently. An existing row of any
+ * status is never overridden.
  *
  * Mirrors SubmitTesterApplication.plugin: a dependency-injected, unit-testable
  * core with a structurally typed db seam, kept db-module-free.
@@ -65,73 +60,41 @@ interface EnsureStaffEnrollmentArgs {
     | undefined;
   db: StaffEnrollmentDb;
   emit: (event: EmittableEvent) => Promise<unknown>;
-  /** Injectable staff domains so the check is unit-testable, defaults to config. */
-  domains?: string[];
   /** Injectable staff gate so the check is unit-testable, defaults to config. */
   gate?: StaffGate;
 }
 
-/**
- * Gate backed by the Omni staff list in Warden (`platform:omni#staff`). In shadow
- * mode (the default) the legacy email domain rule still decides and the list is
- * only compared and logged; STAFF_LIST_MODE=enforce lets the list alone decide
- */
-const staffGate: StaffGate = createStaffGate({
-  gate: "arbor.beta-staff",
-  mode: staffGateModeFromEnv(STAFF_LIST_MODE),
-  apiUrl: AUTHZ_API_URL,
-  serviceKey: AUTHZ_SERVICE_KEY,
-});
+let staffGate: StaffGate | undefined;
 
 /**
- * Legacy staff rule: whether an email address belongs to an Omni staff domain.
+ * Gate backed by the Omni staff list in Warden (`platform:omni#staff`), which
+ * alone decides who is staff. Fails closed when Warden is unreachable.
  *
- * Normalizes to lowercase and matches the part after the last "@" against the
- * configured domains (themselves lowercased in env.config). An empty or
- * malformed address is not staff. Only feeds the staff gate as its legacy
- * decision; call isOmniStaff for the real answer.
+ * Created on first use so tests can inject their own gate without the staff
+ * list configured; server boot calls this, so an unconfigured staff list
+ * (no AUTHZ_API_URL or AUTHZ_SERVICE_KEY) still refuses to start the service
+ * @throws When the staff list is not configured
  */
-export const isLegacyDomainStaff = (
-  email: string | null | undefined,
-  domains: string[] = staffEmailDomains,
-): boolean => {
-  if (!email) return false;
-  const at = email.lastIndexOf("@");
-  if (at === -1) return false;
-  const domain = email
-    .slice(at + 1)
-    .trim()
-    .toLowerCase();
-  if (!domain) return false;
-  return domains.includes(domain);
-};
+export const betaStaffGate = (): StaffGate =>
+  (staffGate ??= createStaffGate({
+    gate: "arbor.beta-staff",
+    mode: "enforce",
+    apiUrl: AUTHZ_API_URL,
+    serviceKey: AUTHZ_SERVICE_KEY,
+  }));
 
 /**
  * Whether a caller is Omni staff.
  *
- * Routed through the staff gate: the legacy email domain rule is its legacy
- * decision, and the caller's Gatekeeper id (`identityProviderId`, the OIDC
- * `sub` stamped from the verified token) is the Warden subject checked against
- * the staff list. An anonymous caller is never staff.
+ * Checks the caller's Gatekeeper id (`identityProviderId`, the OIDC `sub`
+ * stamped from the verified token) against the staff list. An anonymous caller
+ * or one without a Gatekeeper id is never staff.
  */
 export const isOmniStaff = (
-  caller:
-    | {
-        identityProviderId?: string | null;
-        email?: string | null;
-      }
-    | null
-    | undefined,
-  {
-    domains = staffEmailDomains,
-    gate = staffGate,
-  }: { domains?: string[]; gate?: StaffGate } = {},
+  caller: { identityProviderId?: string | null } | null | undefined,
+  { gate = betaStaffGate() }: { gate?: StaffGate } = {},
 ): Promise<boolean> =>
-  gate.isStaff({
-    userId: caller?.identityProviderId,
-    legacyAllowed: isLegacyDomainStaff(caller?.email, domains),
-    level: "staff",
-  });
+  gate.isStaff({ userId: caller?.identityProviderId, level: "staff" });
 
 /**
  * Idempotently ensure a staff caller holds an approved tester application.
@@ -146,11 +109,10 @@ export const ensureStaffEnrollment = async ({
   observer,
   db,
   emit,
-  domains = staffEmailDomains,
-  gate = staffGate,
+  gate,
 }: EnsureStaffEnrollmentArgs): Promise<void> => {
   try {
-    if (!observer || !(await isOmniStaff(observer, { domains, gate }))) return;
+    if (!observer || !(await isOmniStaff(observer, { gate }))) return;
 
     // cheap existence check: only write when the caller has no row yet
     const existing = await db.query.testerApplicationTable.findFirst({
@@ -176,8 +138,8 @@ export const ensureStaffEnrollment = async ({
 
     // fire-and-forget with a catch, mirroring SubmitTesterApplication.plugin:
     // the emit must not fail enrollment, and the provider no-ops when Vortex is
-    // unconfigured. submitBetaApplication owns the contract Bifrost ingests
-    submitBetaApplication(emit, {
+    // unconfigured. submitApplication owns the contract Bifrost ingests
+    submitApplication(emit, {
       product: "arbor",
       applicationId: application.id,
       userId: observer.id,

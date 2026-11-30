@@ -27,7 +27,8 @@ export const {
   // PDP authorization
 
   AUTHZ_API_URL,
-  // Optional Warden service key, sent with Omni staff list checks
+  // Warden service key, sent with Omni staff list checks (required with
+  // AUTHZ_API_URL: the staff gate refuses to boot without both)
   AUTHZ_SERVICE_KEY,
   // IDP webhooks
   IDP_WEBHOOK_SECRET,
@@ -57,16 +58,6 @@ export const {
   // Comma-separated user IDs allowed through the closed-beta gate without an
   // approved application (env bypass alongside the billing-bypass admins)
   ARBOR_BETA_WHITELIST_USER_IDS,
-  // Comma-separated email domains treated as Omni staff. An authenticated
-  // caller whose email domain matches is auto-approved into the closed beta.
-  // Defaults to "omni.dev" when unset. Legacy: the Omni staff list in Warden
-  // replaces this, see STAFF_LIST_MODE
-  STAFF_EMAIL_DOMAINS,
-  // How the Omni staff list in Warden (platform:omni#staff) decides who is
-  // staff. Unset or any value but "enforce" is shadow: the email domain rule
-  // still decides and the staff list is only compared and logged. "enforce"
-  // makes the staff list alone decide, failing closed when Warden is unreachable
-  STAFF_LIST_MODE,
   // Pre-launch "coming soon" switch. When "false", arbor is not open yet: only
   // the founder whitelist (ARBOR_BETA_WHITELIST_USER_IDS) may reach the app or
   // git; approved testers and Omni staff wait. Any other value (or unset) means
@@ -104,17 +95,6 @@ export const betaWhitelistUserIds: string[] =
     .map((id) => id.trim())
     .filter(Boolean) ?? [];
 
-/**
- * Email domains treated as Omni staff, derived once from the comma-separated
- * STAFF_EMAIL_DOMAINS env var. Falls back to "omni.dev" so staff auto-approval
- * works out of the box without extra configuration. Normalized to lowercase so
- * the domain match is case-insensitive
- */
-export const staffEmailDomains: string[] = (STAFF_EMAIL_DOMAINS ?? "omni.dev")
-  .split(",")
-  .map((domain) => domain.trim().toLowerCase())
-  .filter(Boolean);
-
 /** Whether search indexing is enabled */
 export const isSearchEnabled = !!MEILISEARCH_URL && !!MEILISEARCH_MASTER_KEY;
 
@@ -146,11 +126,11 @@ export const appBaseUrl = APP_BASE_URL || "https://arbor.omni.dev";
 if (!BILLING_BASE_URL)
   console.warn("BILLING_BASE_URL not set, billing disabled");
 if (!AUTHZ_API_URL)
-  console.warn("AUTHZ_API_URL not set, authorization disabled");
+  console.warn(
+    "AUTHZ_API_URL not set, authorization and the staff list disabled",
+  );
 if (!VORTEX_API_URL)
   console.warn("VORTEX_API_URL not set, event streaming disabled");
 if (!MEILISEARCH_URL) console.warn("MEILISEARCH_URL not set, search disabled");
-if (!staffEmailDomains.length)
-  console.warn("STAFF_EMAIL_DOMAINS empty, staff auto-approval disabled");
 if (!(HERALD_API_URL && HERALD_API_KEY))
   console.warn("HERALD_API_URL/HERALD_API_KEY not set, beta emails disabled");
