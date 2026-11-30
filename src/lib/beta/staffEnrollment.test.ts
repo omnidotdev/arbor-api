@@ -2,11 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 
 import { createStaffGate } from "@omnidotdev/providers";
 
-import {
-  ensureStaffEnrollment,
-  isLegacyDomainStaff,
-  isOmniStaff,
-} from "./staffEnrollment";
+import { ensureStaffEnrollment, isOmniStaff } from "./staffEnrollment";
 
 const observer = {
   id: "u1",
@@ -42,12 +38,16 @@ const fakeStaffList = (staffIds: string[], { fail = false } = {}) => {
   };
 };
 
-/** Shadow gate with no staff list, so the legacy domain rule alone decides */
-const legacyGate = createStaffGate({
-  gate: "test.beta-staff",
-  mode: "shadow",
-  authz: null,
-});
+/** An enforce gate backed by a fake staff list holding the given Gatekeeper ids */
+const listGate = (staffIds: string[], { fail = false } = {}) =>
+  createStaffGate({
+    gate: "test.beta-staff",
+    mode: "enforce",
+    authz: fakeStaffList(staffIds, { fail }).authz,
+  });
+
+/** The staff list holds the test observer */
+const staffGate = listGate(["gk-u1"]);
 
 /**
  * A fake db recording the values passed to insert, returning an approved row
@@ -88,80 +88,8 @@ const makeDb = (existing?: { id: string }) => {
   return db;
 };
 
-describe("isLegacyDomainStaff", () => {
-  test("matches a configured staff domain, case-insensitively", () => {
-    expect(isLegacyDomainStaff("Alice@Omni.Dev", ["omni.dev"])).toBe(true);
-    expect(isLegacyDomainStaff("bob@omni.dev", ["omni.dev"])).toBe(true);
-  });
-
-  test("does not match a non-staff domain", () => {
-    expect(isLegacyDomainStaff("carol@example.com", ["omni.dev"])).toBe(false);
-  });
-
-  test("does not partial-match a lookalike domain", () => {
-    expect(isLegacyDomainStaff("mallory@notomni.dev", ["omni.dev"])).toBe(
-      false,
-    );
-    expect(isLegacyDomainStaff("mallory@omni.dev.evil.com", ["omni.dev"])).toBe(
-      false,
-    );
-  });
-
-  test("is false for empty or malformed addresses", () => {
-    expect(isLegacyDomainStaff(null, ["omni.dev"])).toBe(false);
-    expect(isLegacyDomainStaff(undefined, ["omni.dev"])).toBe(false);
-    expect(isLegacyDomainStaff("", ["omni.dev"])).toBe(false);
-    expect(isLegacyDomainStaff("no-at-sign", ["omni.dev"])).toBe(false);
-    expect(isLegacyDomainStaff("trailing@", ["omni.dev"])).toBe(false);
-  });
-});
-
 describe("isOmniStaff", () => {
-  test("shadow mode returns the legacy domain decision, whatever the list says", async () => {
-    const list = fakeStaffList(["gk-other"]);
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "shadow",
-      authz: list.authz,
-    });
-
-    // domain staff, but not on the list: still staff
-    expect(
-      await isOmniStaff(
-        { identityProviderId: "gk-u1", email: "staffer@omni.dev" },
-        { domains: ["omni.dev"], gate },
-      ),
-    ).toBe(true);
-    // on the list, but not domain staff: still not staff
-    expect(
-      await isOmniStaff(
-        { identityProviderId: "gk-other", email: "other@example.com" },
-        { domains: ["omni.dev"], gate },
-      ),
-    ).toBe(false);
-  });
-
-  test("shadow mode compares against the list by Gatekeeper id", async () => {
-    const list = fakeStaffList([]);
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "shadow",
-      authz: list.authz,
-    });
-
-    await isOmniStaff(
-      { identityProviderId: "gk-u1", email: "staffer@omni.dev" },
-      { domains: ["omni.dev"], gate },
-    );
-    // the compare runs in the background, let it settle
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(list.checks).toEqual([
-      { userId: "gk-u1", object: "platform:omni", level: "staff" },
-    ]);
-  });
-
-  test("enforce mode uses the staff list, not the email domain", async () => {
+  test("admits a caller on the staff list, checked by Gatekeeper id", async () => {
     const list = fakeStaffList(["gk-listed"]);
     const gate = createStaffGate({
       gate: "test.beta-staff",
@@ -170,37 +98,34 @@ describe("isOmniStaff", () => {
     });
 
     expect(
-      await isOmniStaff(
-        { identityProviderId: "gk-listed", email: "listed@example.com" },
-        { domains: ["omni.dev"], gate },
-      ),
+      await isOmniStaff({ identityProviderId: "gk-listed" }, { gate }),
     ).toBe(true);
-    // a domain email alone no longer makes someone staff
+    expect(list.checks).toEqual([
+      { userId: "gk-listed", object: "platform:omni", level: "staff" },
+    ]);
+  });
+
+  test("denies a caller missing from the list, even with an omni.dev email", async () => {
+    const caller = {
+      identityProviderId: "gk-former",
+      email: "former@omni.dev",
+    };
+
+    expect(await isOmniStaff(caller, { gate: listGate(["gk-listed"]) })).toBe(
+      false,
+    );
+  });
+
+  test("denies when the staff list is unreachable", async () => {
     expect(
       await isOmniStaff(
-        { identityProviderId: "gk-former", email: "former@omni.dev" },
-        { domains: ["omni.dev"], gate },
+        { identityProviderId: "gk-u1" },
+        { gate: listGate(["gk-u1"], { fail: true }) },
       ),
     ).toBe(false);
   });
 
-  test("enforce mode denies when the staff list is unreachable", async () => {
-    const list = fakeStaffList(["gk-u1"], { fail: true });
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "enforce",
-      authz: list.authz,
-    });
-
-    expect(
-      await isOmniStaff(
-        { identityProviderId: "gk-u1", email: "staffer@omni.dev" },
-        { domains: ["omni.dev"], gate },
-      ),
-    ).toBe(false);
-  });
-
-  test("enforce mode denies an anonymous caller without a lookup", async () => {
+  test("denies an anonymous caller or one without a Gatekeeper id, without a lookup", async () => {
     const list = fakeStaffList(["gk-u1"]);
     const gate = createStaffGate({
       gate: "test.beta-staff",
@@ -209,6 +134,9 @@ describe("isOmniStaff", () => {
     });
 
     expect(await isOmniStaff(null, { gate })).toBe(false);
+    expect(await isOmniStaff({ identityProviderId: null }, { gate })).toBe(
+      false,
+    );
     expect(list.checks).toEqual([]);
   });
 });
@@ -228,8 +156,7 @@ describe("ensureStaffEnrollment", () => {
       observer,
       db: db as never,
       emit,
-      domains: ["omni.dev"],
-      gate: legacyGate,
+      gate: staffGate,
     });
 
     expect(db.calls.inserted).toMatchObject({
@@ -265,24 +192,22 @@ describe("ensureStaffEnrollment", () => {
       observer,
       db: db as never,
       emit,
-      domains: ["omni.dev"],
-      gate: legacyGate,
+      gate: staffGate,
     });
 
     expect(db.calls.inserted).toBeUndefined();
     expect(emit).not.toHaveBeenCalled();
   });
 
-  test("is a no-op for a non-staff caller", async () => {
+  test("is a no-op for a caller missing from the staff list", async () => {
     const emit = mock(async () => ({}));
     const db = makeDb();
 
     await ensureStaffEnrollment({
-      observer: { ...observer, email: "outsider@example.com" },
+      observer: { ...observer, identityProviderId: "gk-outsider" },
       db: db as never,
       emit,
-      domains: ["omni.dev"],
-      gate: legacyGate,
+      gate: staffGate,
     });
 
     expect(db.calls.inserted).toBeUndefined();
@@ -297,8 +222,7 @@ describe("ensureStaffEnrollment", () => {
       observer: null,
       db: db as never,
       emit,
-      domains: ["omni.dev"],
-      gate: legacyGate,
+      gate: staffGate,
     });
 
     expect(db.calls.inserted).toBeUndefined();
@@ -325,26 +249,20 @@ describe("ensureStaffEnrollment", () => {
         observer,
         db: db as never,
         emit,
-        domains: ["omni.dev"],
-        gate: legacyGate,
+        gate: staffGate,
       }),
     ).resolves.toBeUndefined();
     expect(emit).not.toHaveBeenCalled();
   });
-  test("enforce mode enrolls a listed caller without a staff email", async () => {
+  test("enrolls a listed caller without an omni.dev email", async () => {
     const emit = mock(async () => ({}));
     const db = makeDb();
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "enforce",
-      authz: fakeStaffList(["gk-u1"]).authz,
-    });
+    const gate = listGate(["gk-u1"]);
 
     await ensureStaffEnrollment({
       observer: { ...observer, email: "staffer@example.com" },
       db: db as never,
       emit,
-      domains: ["omni.dev"],
       gate,
     });
 
@@ -355,21 +273,31 @@ describe("ensureStaffEnrollment", () => {
     expect(emit).toHaveBeenCalledTimes(1);
   });
 
-  test("enforce mode skips a staff-domain caller missing from the list", async () => {
+  test("skips an omni.dev caller missing from the list", async () => {
     const emit = mock(async () => ({}));
     const db = makeDb();
-    const gate = createStaffGate({
-      gate: "test.beta-staff",
-      mode: "enforce",
-      authz: fakeStaffList([]).authz,
-    });
+    const gate = listGate([]);
 
     await ensureStaffEnrollment({
       observer,
       db: db as never,
       emit,
-      domains: ["omni.dev"],
       gate,
+    });
+
+    expect(db.calls.inserted).toBeUndefined();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  test("skips enrollment when the staff list is unreachable", async () => {
+    const emit = mock(async () => ({}));
+    const db = makeDb();
+
+    await ensureStaffEnrollment({
+      observer,
+      db: db as never,
+      emit,
+      gate: listGate(["gk-u1"], { fail: true }),
     });
 
     expect(db.calls.inserted).toBeUndefined();

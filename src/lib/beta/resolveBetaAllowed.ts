@@ -30,7 +30,6 @@ export const resolveBetaAllowed = async (
       | {
           id: string;
           identityProviderId?: string | null;
-          email?: string | null;
         }
       | null
       | undefined;
@@ -46,10 +45,7 @@ export const resolveBetaAllowed = async (
     envIds?: string[];
     bypassOrgIds?: string[];
     isStaff?: (
-      caller:
-        | { identityProviderId?: string | null; email?: string | null }
-        | null
-        | undefined,
+      caller: { identityProviderId?: string | null } | null | undefined,
     ) => Promise<boolean>;
     launched?: boolean;
   } = {},
@@ -63,9 +59,8 @@ export const resolveBetaAllowed = async (
   if (observer?.id && envIds.includes(observer.id)) return true;
 
   // Omni staff always pass, regardless of the tester_application row state, so
-  // staff access survives a bad bifrost decision later flipping their row. In
-  // shadow mode this is the in-memory email domain check; in enforce mode it is
-  // a cached staff list lookup
+  // staff access survives a bad bifrost decision later flipping their row. A
+  // cached staff list lookup by Gatekeeper id
   if (await isStaff(observer)) return true;
 
   // cheap in-memory check: the internal-org escape hatch, a member of a

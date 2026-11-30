@@ -6,13 +6,16 @@ import { useOpenTelemetry } from "@envelop/opentelemetry";
 import { useParserCache } from "@envelop/parser-cache";
 import { useValidationCache } from "@envelop/validation-cache";
 import { useDisableIntrospection } from "@graphql-yoga/plugin-disable-introspection";
-import { registerSchemas } from "@omnidotdev/providers/events";
+import {
+  applicationSubmittedSchemaRegistrations,
+  registerSchemas,
+} from "@omnidotdev/providers/events";
 import { Elysia } from "elysia";
 import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
-import { betaApplicationSchemaRegistrations } from "lib/beta/submitBetaApplication";
+import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
   ALLOW_RLS_BYPASS,
@@ -53,6 +56,10 @@ const commit = (() => {
     return "unknown";
   }
 })();
+
+// Build the beta staff gate now, so a missing staff list config fails boot
+// instead of denying every staff check at request time
+betaStaffGate();
 
 // Register event schemas with Vortex
 if (VORTEX_API_URL && VORTEX_API_KEY) {
@@ -107,7 +114,7 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
     // shared cross-product contract: registers the validated payload schema
     // (required identity, non-empty handle) Bifrost ingests, not a bare name,
     // plus version 2 carrying the applicant's Gatekeeper id
-    ...betaApplicationSchemaRegistrations("arbor", "omni.arbor"),
+    ...applicationSubmittedSchemaRegistrations("arbor", "omni.arbor"),
   ]).catch((err) => {
     console.warn("[Events] Schema registration failed:", err);
   });
