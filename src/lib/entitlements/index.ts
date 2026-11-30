@@ -11,8 +11,10 @@ import { GraphQLError } from "graphql";
 
 import { BILLING_BYPASS_ORG_IDS } from "lib/config/env.config";
 import { billing } from "lib/providers";
+import { graphLevelValue, tierValue } from "./values";
 
 import type { EntitlementsResponse } from "@omnidotdev/providers/billing";
+import type { Tier } from "./values";
 
 /** Arbor app ID for entitlements */
 const APP_ID = "arbor";
@@ -84,9 +86,6 @@ const DEFAULT_LIMITS: Record<string, Record<string, number>> = {
   // the org's graph_level to meet a minimum via requireGraphLevel below
   graph_level: { free: 0, pro: 1, team: 2 },
 };
-
-/** Tier type */
-type Tier = "free" | "pro" | "team" | "enterprise";
 
 /**
  * Error thrown when entitlements service is unavailable.
@@ -215,10 +214,8 @@ export async function getOrganizationGraphLevel(
       e.featureKey === `${APP_ID}:graph_level` ||
       e.featureKey === "graph_level",
   );
-  if (explicit?.value != null) {
-    const level = Number(explicit.value);
-    if (!Number.isNaN(level)) return level;
-  }
+  const level = graphLevelValue(explicit?.value);
+  if (level !== null) return level;
 
   // Fall back to the tier -> level map (mirrors the SSOT operationalLimits),
   // so self-hosted deployments without Aether resolve to the free-tier graph
@@ -457,7 +454,7 @@ function tierFromEntitlements(entitlements: EntitlementsResponse | null): Tier {
     (e) => e.featureKey === `${APP_ID}:tier` || e.featureKey === "tier",
   );
 
-  return (tierEntitlement?.value as Tier) ?? "free";
+  return tierValue(tierEntitlement?.value);
 }
 
 /**

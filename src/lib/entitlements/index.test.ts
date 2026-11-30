@@ -98,6 +98,25 @@ describe("getOrganizationGraphLevel", () => {
     expect(await getOrganizationGraphLevel("org-1")).toBe(2);
   });
 
+  test("reads the numeric graph_level Aether sends", async () => {
+    const { getOrganizationGraphLevel } = await importEntitlements();
+    entitlementsResponse = {
+      entitlements: [{ featureKey: "graph_level", value: 1 }],
+    } as never;
+    expect(await getOrganizationGraphLevel("org-1")).toBe(1);
+  });
+
+  test("falls back to the tier level on an unusable graph_level", async () => {
+    const { getOrganizationGraphLevel } = await importEntitlements();
+    entitlementsResponse = {
+      entitlements: [
+        { featureKey: "tier", value: "pro" },
+        { featureKey: "graph_level", value: "" },
+      ],
+    } as never;
+    expect(await getOrganizationGraphLevel("org-1")).toBe(1);
+  });
+
   test("falls back to the free level (0) when Aether is unavailable", async () => {
     const { getOrganizationGraphLevel } = await importEntitlements();
     entitlementsResponse = null;
