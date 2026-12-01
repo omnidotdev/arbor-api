@@ -5,6 +5,7 @@ import ms from "ms";
 
 import { syncOrganizationMemberships } from "lib/auth/organizationMembership";
 import { UNRESTRICTED_SCOPE } from "lib/auth/tokenScope";
+import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
@@ -50,11 +51,17 @@ export interface ResolvedUser {
   scope: TokenScope;
 }
 
+/**
+ * Userinfo claims are cached per token for 30 seconds and dropped a minute
+ * after their last fetch, so a token the IDP stops honoring (expired, or
+ * revoked at sign-out) stops authenticating within 30 seconds
+ */
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
-      staleTime: ms("2m"),
+      staleTime: ms("30s"),
+      gcTime: ms("1m"),
     },
   },
 });
@@ -153,8 +160,11 @@ const fetchUserInfoClaims = async (
   }
 
   // Fetch user claims from userinfo endpoint - this validates the access token
-  // and provides the authoritative user identity claims
-  const claims = await queryClient.ensureQueryData({
+  // and provides the authoritative user identity claims. fetchQuery honors
+  // staleTime; ensureQueryData would serve the cached claims for the life of
+  // the process (queries are never garbage collected on a server by default),
+  // so an expired or revoked token would keep authenticating
+  const claims = await fetchWithOutageGrace(queryClient, {
     queryKey: ["UserInfo", { accessToken }],
     queryFn: async () => {
       const response = await fetch(`${AUTH_BASE_URL}/oauth2/userinfo`, {
@@ -165,7 +175,7 @@ const fetchUserInfoClaims = async (
 
       if (!response.ok) {
         throw new AuthenticationError(
-          "Invalid access token or request failed",
+          `Userinfo request failed (${response.status})`,
           "USERINFO_FAILED",
         );
       }

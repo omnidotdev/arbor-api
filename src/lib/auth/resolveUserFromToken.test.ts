@@ -1,0 +1,64 @@
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+
+import { resolveUserFromToken } from "./resolveUserFromToken";
+
+import type { SelectUser } from "lib/db/schema";
+
+const user = {
+  id: "user-1",
+  identityProviderId: "idp-1",
+  name: "Test User",
+  username: "test",
+  email: "test@example.com",
+} as SelectUser;
+
+/** Stub db whose user upsert resolves to the test user */
+const db = {
+  insert: () => ({
+    values: () => ({
+      onConflictDoUpdate: () => ({ returning: async () => [user] }),
+    }),
+  }),
+} as unknown as Parameters<typeof resolveUserFromToken>[1];
+
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  setSystemTime();
+});
+
+describe("resolveUserFromToken", () => {
+  test("rechecks a cached token with the identity provider after 30 seconds", async () => {
+    let userinfoCalls = 0;
+    let revoked = false;
+
+    globalThis.fetch = (async () => {
+      userinfoCalls++;
+
+      if (revoked)
+        return Response.json({ error: "invalid_token" }, { status: 401 });
+
+      return Response.json({ sub: user.identityProviderId, email: user.email });
+    }) as unknown as typeof fetch;
+
+    // An opaque token unique to this test, so no other test's cached claims apply
+    const token = "opaque-revalidation-token";
+    const start = Date.now();
+
+    expect((await resolveUserFromToken(token, db))?.user.id).toBe(user.id);
+
+    // The token is revoked at the identity provider, e.g. by a sign-out
+    revoked = true;
+
+    // Within 30 seconds the cached claims still answer
+    expect((await resolveUserFromToken(token, db))?.user.id).toBe(user.id);
+    expect(userinfoCalls).toBe(1);
+
+    // Past 30 seconds the identity provider is asked again and refuses it
+    setSystemTime(new Date(start + 31_000));
+
+    expect(await resolveUserFromToken(token, db)).toBeNull();
+    expect(userinfoCalls).toBe(2);
+  });
+});
