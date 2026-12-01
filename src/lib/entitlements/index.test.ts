@@ -25,6 +25,9 @@ let entitlementsResponse: EntitlementsResponse | null = null;
 // getUserMaxGraphLevel takes the MAX across a user's orgs). Falls back to the
 // shared entitlementsResponse for any id not in the map.
 let entitlementsByEntity: Record<string, EntitlementsResponse | null> = {};
+// When set, every plan lookup fails with this reason (Aether unreachable,
+// erroring, or refusing the service key), whatever plan is configured above
+let lookupFailure: string | null = null;
 
 // Bun module mocks are process-wide and outlive this file, so every stub
 // carries the real module's other exports: a later file importing any of
@@ -38,10 +41,16 @@ mock.module("lib/providers", () => ({
   ...realProviders,
   default: { emit: async () => {} },
   billing: {
-    getEntitlements: async (_entityType: string, entityId: string) =>
-      entityId in entitlementsByEntity
-        ? entitlementsByEntity[entityId]
-        : entitlementsResponse,
+    getEntitlementsResult: async (_entityType: string, entityId: string) => {
+      if (lookupFailure) return { status: "unavailable", error: lookupFailure };
+
+      const data =
+        entityId in entitlementsByEntity
+          ? entitlementsByEntity[entityId]
+          : entitlementsResponse;
+
+      return data ? { status: "success", data } : { status: "not_found" };
+    },
   },
 }));
 
@@ -62,6 +71,7 @@ beforeEach(() => {
   // Default: no billing account / Aether unavailable -> free tier
   entitlementsResponse = null;
   entitlementsByEntity = {};
+  lookupFailure = null;
 });
 
 /**
@@ -431,5 +441,62 @@ describe("billing entity resolution", () => {
     });
 
     expect(await getOrganizationGraphLevel("arbor-org-1", [])).toBe(0);
+  });
+});
+
+describe("failed plan lookups", () => {
+  /** Run `fn`, returning the lines it logged as errors */
+  const loggedErrors = async (fn: () => Promise<unknown>) => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      await fn();
+    } finally {
+      console.error = original;
+    }
+    return lines;
+  };
+
+  test("enforce the free tier even for a paid organization", async () => {
+    const { getOrganizationGraphLevel, isWithinLimit } =
+      await importEntitlements();
+    entitlementsResponse = withTier("team");
+    lookupFailure = "status 401";
+
+    expect(await getOrganizationGraphLevel("org-1")).toBe(0);
+    // Past the 1 GB free storage cap, well inside the Team plan's
+    expect(
+      await isWithinLimit(
+        { organizationId: "org-1" },
+        "max_storage_bytes",
+        2_000_000_000,
+      ),
+    ).toBe(false);
+  });
+
+  test("log the failure reason without the organization id", async () => {
+    const { getOrganizationTier } = await importEntitlements();
+    lookupFailure = "status 401";
+
+    const lines = await loggedErrors(() => getOrganizationTier("org-secret"));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("plan lookup failed (status 401)");
+    expect(lines[0]).toContain("free-tier limits");
+    expect(lines[0]).not.toContain("org-secret");
+  });
+
+  test("treat a missing billing account as a free organization, not a failure", async () => {
+    const { getOrganizationTier } = await importEntitlements();
+    entitlementsResponse = null;
+
+    const lines = await loggedErrors(async () => {
+      expect(await getOrganizationTier("org-1")).toBe("free");
+    });
+
+    expect(lines).toHaveLength(0);
   });
 });

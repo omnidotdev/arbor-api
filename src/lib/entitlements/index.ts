@@ -2,8 +2,10 @@
  * Entitlements module for Arbor.
  *
  * Thin wrapper around @omnidotdev/providers BillingProvider.
- * When Aether is unavailable or no billing account exists,
- * defaults to free-tier limits instead of failing.
+ * When no billing account exists, or the plan lookup fails (Aether
+ * unreachable, erroring, or refusing the service key), defaults to the
+ * documented free-tier limits instead of failing: never a paid tier, and the
+ * failure is logged so it cannot pass silently.
  */
 
 import { isWithinLimit as checkLimit } from "@omnidotdev/providers/billing";
@@ -238,18 +240,33 @@ async function billingEntityId(organizationId: string): Promise<string> {
 
 /**
  * Fetch entitlements for an organization from the billing provider, keyed on
- * the identity provider id Aether bills
+ * the identity provider id Aether bills.
+ *
+ * Fails closed to the free tier: a missing billing account is a legitimate
+ * free organization, while a failed lookup (Aether unreachable, erroring, or
+ * refusing this service's key) also resolves to the free-tier limits, never a
+ * paid tier, and is logged so a misconfigured key cannot hide behind defaults
  */
 async function getOrganizationEntitlements(
   organizationId: string,
 ): Promise<EntitlementsResponse | null> {
   const entity = entitlementCacheTarget(await billingEntityId(organizationId));
 
-  const entitlements = await billing.getEntitlements(
+  const result = await billing.getEntitlementsResult(
     entity.entityType,
     entity.entityId,
     APP_ID,
   );
+
+  if (result.status === "unavailable") {
+    // Ids stay out of the log line: the reason is what an operator acts on
+    console.error(
+      `[entitlements] plan lookup failed (${result.error}), enforcing free-tier limits`,
+    );
+    return null;
+  }
+
+  const entitlements = result.status === "success" ? result.data : null;
 
   recordBillingAccount(entity, entitlements);
 

@@ -125,6 +125,12 @@ export const appBaseUrl = APP_BASE_URL || "https://arbor.omni.dev";
 // Startup warnings for optional integrations
 if (!BILLING_BASE_URL)
   console.warn("BILLING_BASE_URL not set, billing disabled");
+// Aether refuses every entitlement read without the service key, so each
+// organization, paid or comped, would silently run on free-tier limits
+else if (!BILLING_SERVICE_API_KEY)
+  console.warn(
+    "BILLING_SERVICE_API_KEY not set, plan lookups disabled and every organization gets free-tier limits",
+  );
 if (!AUTHZ_API_URL)
   console.warn(
     "AUTHZ_API_URL not set, authorization and the staff list disabled",
