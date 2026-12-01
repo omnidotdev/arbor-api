@@ -26,6 +26,18 @@ export interface BillingEntity {
 }
 
 /**
+ * The billing provider cache target for a workspace, keyed on the identity
+ * provider organization id Aether bills. The read path caches under it and an
+ * entitlement event clears it, so both derive it here and cannot drift apart
+ */
+export const entitlementCacheTarget = (
+  idpOrganizationId: string,
+): BillingEntity => ({
+  entityType: "organization",
+  entityId: idpOrganizationId,
+});
+
+/**
  * Billing entities seen per Aether billing account. An entitlement event names
  * only the billing account, while the billing provider caches by entity, so
  * this maps the event back to the workspace keys it must drop. Bounded, least
@@ -231,10 +243,7 @@ async function billingEntityId(organizationId: string): Promise<string> {
 async function getOrganizationEntitlements(
   organizationId: string,
 ): Promise<EntitlementsResponse | null> {
-  const entity: BillingEntity = {
-    entityType: "organization",
-    entityId: await billingEntityId(organizationId),
-  };
+  const entity = entitlementCacheTarget(await billingEntityId(organizationId));
 
   const entitlements = await billing.getEntitlements(
     entity.entityType,
