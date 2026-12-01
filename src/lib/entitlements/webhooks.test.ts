@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
+
+import { createBillingProvider } from "@omnidotdev/providers/billing";
 
 // Captured before any mock.module call below (so it is always the real,
 // unmocked module): every scenario spreads this and overrides only
@@ -10,63 +12,86 @@ import { createHmac } from "node:crypto";
 import * as realEnvConfig from "lib/config/env.config";
 
 /**
- * Entitlements webhook tests: the fail-closed signature-verification gate.
+ * Entitlements webhook tests: the fail-closed signature gate, and that an
+ * entitlement event drops exactly the cache entries the billing provider keeps
+ * for the affected workspace. The real Aether provider is used (only Aether's
+ * HTTP API is faked) so the test exercises the provider's own cache keys,
+ * which is where a mismatch would hide.
  *
- * These events drive the entitlement cache Aether's billing decisions read
- * from, so an unverifiable request must never be treated as consumed.
- *
- * Each scenario re-mocks lib/config/env.config immediately before a
- * cache-busted re-import of ./webhooks. Bun's module registry is process-wide:
- * once a module is evaluated, its top-level `import { BILLING_WEBHOOK_SECRET }`
- * binding is frozen for the rest of the process, so a second import of the
- * same specifier (even after reassigning process.env or re-mocking the config
- * module) would keep observing the first-evaluated value. The `?case=` query
- * suffix forces Bun to evaluate a genuinely fresh module instance per
- * scenario, so each one observes the mock.module value set just before it.
+ * Bun's module registry is process-wide, so ./webhooks and ./index are loaded
+ * cache-busted after the mocks they must observe, and every mock carries the
+ * real module's other exports so later files still link.
  */
 
 const SECRET = "test-billing-secret";
-const sign = (body: string) =>
-  createHmac("sha256", SECRET).update(body).digest("hex");
+const AETHER_URL = "http://aether.test";
 
-const invalidateCalls: string[] = [];
-// Bun module mocks are process-wide and outlive this file, so every stub
-// carries the real module's other exports: a later file importing any of
-// them still links. Loaded cache-busted so it is the real module even when
-// another file mocked the specifier first
-const realEntitlements: typeof import("lib/entitlements") = await import(
-  `./index.ts?real=${"webhooks"}`
-);
+const ORG_A = "idp-org-a";
+const ORG_B = "idp-org-b";
+const ACCOUNT_A = "billing-account-a";
+const ACCOUNT_B = "billing-account-b";
 
-mock.module("lib/entitlements", () => ({
-  ...realEntitlements,
-  invalidateCache: (pattern: string) => {
-    invalidateCalls.push(pattern);
-  },
-}));
-
-const changedEvent = {
-  eventType: "entitlement.updated",
-  entityType: "organization",
-  entityId: "org_1",
-  productId: "arbor",
-  version: 1,
-  timestamp: new Date().toISOString(),
+const billingAccounts: Record<string, string> = {
+  [ORG_A]: ACCOUNT_A,
+  [ORG_B]: ACCOUNT_B,
 };
 
-const request = (body: unknown, signature?: string) =>
-  new Request("http://localhost/entitlements", {
-    method: "POST",
-    headers: {
-      ...(signature !== undefined ? { "x-billing-signature": signature } : {}),
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+/** Tier Aether currently reports per workspace */
+const tiers: Record<string, string> = {};
 
-afterEach(() => {
-  invalidateCalls.length = 0;
+/** Aether entitlement fetches per workspace */
+const fetches: Record<string, number> = {};
+
+const realFetch = globalThis.fetch;
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin !== AETHER_URL) return realFetch(input, init);
+
+  // /entitlements/:appId/:entityType/:entityId
+  const [, , appId, entityType, entityId = ""] = url.pathname.split("/");
+  fetches[entityId] = (fetches[entityId] ?? 0) + 1;
+
+  return Response.json({
+    billingAccountId: billingAccounts[entityId],
+    entityType,
+    entityId,
+    appId,
+    entitlementVersion: 1,
+    entitlements: [{ featureKey: "tier", value: tiers[entityId] }],
+  });
+}) as typeof fetch;
+
+afterAll(() => {
+  globalThis.fetch = realFetch;
 });
+
+const realProviders: typeof import("lib/providers") = await import(
+  `../providers/index.ts?real=${"webhooks"}`
+);
+
+mock.module("lib/providers", () => ({
+  ...realProviders,
+  billing: createBillingProvider({
+    provider: "aether",
+    baseUrl: AETHER_URL,
+    serviceApiKey: "test-service-key",
+    appId: "arbor",
+  }),
+}));
+
+// A fresh entitlements instance bound to the provider above, which the
+// webhook (importing "lib/entitlements") must share
+const entitlements: typeof import("lib/entitlements") = await import(
+  `./index.ts?real=${"webhooks-cache"}`
+);
+
+mock.module("lib/entitlements", () => entitlements);
+
+mock.module("lib/config/env.config", () => ({
+  ...realEnvConfig,
+  BILLING_WEBHOOK_SECRET: SECRET,
+}));
 
 /**
  * Cache-busting re-import of ./webhooks. Interpolating into the template
@@ -77,77 +102,197 @@ afterEach(() => {
 const importWebhooks = (scenario: string) =>
   import(`./webhooks?case=${scenario}`);
 
-describe("entitlements webhook", () => {
-  test("rejects with 503 and does not invalidate the cache when the secret is not configured", async () => {
+const { default: entitlementsWebhook } = await importWebhooks("signed");
+
+const sign = (body: string) =>
+  createHmac("sha256", SECRET).update(body).digest("hex");
+
+const send = (body: unknown, signature?: string | null) => {
+  const raw = typeof body === "string" ? body : JSON.stringify(body);
+
+  return entitlementsWebhook.handle(
+    new Request("http://localhost/entitlements", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(signature === null
+          ? {}
+          : { "x-billing-signature": signature ?? sign(raw) }),
+      },
+      body: raw,
+    }),
+  );
+};
+
+/** A Vortex envelope delivery of an Aether entitlement event */
+const envelope = (data: Record<string, unknown>, type = "updated") => ({
+  specversion: "1.0",
+  id: crypto.randomUUID(),
+  type: `aether.entitlement.${type}`,
+  source: "omni.aether",
+  time: new Date().toISOString(),
+  // The platform org that emitted the event, never the customer workspace
+  organizationid: ORG_B,
+  data: { appId: "arbor", featureKey: "tier", version: 2, ...data },
+});
+
+/** The flat shape the envelope-mode subscription transform delivers */
+const transformed = (billingAccountId: string, type = "updated") => ({
+  eventType: `entitlement.${type}`,
+  entityType: "billingAccount",
+  entityId: billingAccountId,
+  productId: "arbor",
+  featureKey: "tier",
+  value: "team",
+  version: 2,
+  timestamp: new Date().toISOString(),
+  billingAccountId,
+});
+
+beforeEach(async () => {
+  tiers[ORG_A] = "pro";
+  tiers[ORG_B] = "pro";
+
+  // Warm both workspaces' caches
+  await entitlements.getOrganizationTier(ORG_A);
+  await entitlements.getOrganizationTier(ORG_B);
+
+  fetches[ORG_A] = 0;
+  fetches[ORG_B] = 0;
+});
+
+const expectNothingRefetched = async () => {
+  await entitlements.getOrganizationTier(ORG_A);
+  await entitlements.getOrganizationTier(ORG_B);
+  expect(fetches).toMatchObject({ [ORG_A]: 0, [ORG_B]: 0 });
+};
+
+describe("entitlements webhook signature gate", () => {
+  test("rejects with 503 and drops no cache when the secret is not configured", async () => {
     mock.module("lib/config/env.config", () => ({
       ...realEnvConfig,
       BILLING_WEBHOOK_SECRET: undefined,
     }));
-    const { default: entitlementsWebhook } =
-      await importWebhooks("unconfigured");
+    const { default: unconfigured } = await importWebhooks("unconfigured");
 
     // A well-formed signature header is present; without a configured secret
     // it still cannot be verified and must be rejected
-    const res = await entitlementsWebhook.handle(
-      request(changedEvent, "a".repeat(64)),
-    );
-
-    expect(res.status).toBe(503);
-    expect(invalidateCalls).toHaveLength(0);
-  });
-
-  test("rejects a missing signature with 401 when configured", async () => {
-    mock.module("lib/config/env.config", () => ({
-      ...realEnvConfig,
-      BILLING_WEBHOOK_SECRET: SECRET,
-    }));
-    const { default: entitlementsWebhook } =
-      await importWebhooks("missing-signature");
-
-    const res = await entitlementsWebhook.handle(
-      request(changedEvent, undefined),
-    );
-
-    expect(res.status).toBe(401);
-    expect(invalidateCalls).toHaveLength(0);
-  });
-
-  test("rejects a wrong signature with 401 and does not invalidate the cache when configured", async () => {
-    mock.module("lib/config/env.config", () => ({
-      ...realEnvConfig,
-      BILLING_WEBHOOK_SECRET: SECRET,
-    }));
-    const { default: entitlementsWebhook } =
-      await importWebhooks("wrong-signature");
-
-    const res = await entitlementsWebhook.handle(
-      request(changedEvent, "0".repeat(64)),
-    );
-
-    expect(res.status).toBe(401);
-    expect(invalidateCalls).toHaveLength(0);
-  });
-
-  test("accepts a validly-signed entitlement.updated event (200)", async () => {
-    mock.module("lib/config/env.config", () => ({
-      ...realEnvConfig,
-      BILLING_WEBHOOK_SECRET: SECRET,
-    }));
-    const { default: entitlementsWebhook } = await importWebhooks("valid");
-
-    const body = JSON.stringify(changedEvent);
-    const res = await entitlementsWebhook.handle(
+    const raw = JSON.stringify(envelope({ billingAccountId: ACCOUNT_A }));
+    const res = await unconfigured.handle(
       new Request("http://localhost/entitlements", {
         method: "POST",
-        headers: {
-          "x-billing-signature": sign(body),
-          "content-type": "application/json",
-        },
-        body,
+        headers: { "x-billing-signature": sign(raw) },
+        body: raw,
       }),
     );
 
+    // Mocks rebind live, so restore the secret for the other scenarios
+    mock.module("lib/config/env.config", () => ({
+      ...realEnvConfig,
+      BILLING_WEBHOOK_SECRET: SECRET,
+    }));
+
+    expect(res.status).toBe(503);
+    await expectNothingRefetched();
+  });
+
+  test("rejects a missing signature with 401", async () => {
+    const res = await send(envelope({ billingAccountId: ACCOUNT_A }), null);
+    expect(res.status).toBe(401);
+    await expectNothingRefetched();
+  });
+
+  test("rejects a wrong signature with 401", async () => {
+    const res = await send(
+      envelope({ billingAccountId: ACCOUNT_A }),
+      "0".repeat(64),
+    );
+    expect(res.status).toBe(401);
+    await expectNothingRefetched();
+  });
+});
+
+describe("entitlement events invalidate cached plan limits", () => {
+  test("serves repeat reads from the cache", async () => {
+    await expectNothingRefetched();
+  });
+
+  test("an envelope for a workspace's billing account refetches only that workspace", async () => {
+    tiers[ORG_A] = "team";
+    tiers[ORG_B] = "team";
+
+    const res = await send(envelope({ billingAccountId: ACCOUNT_A }));
     expect(res.status).toBe(200);
-    expect(invalidateCalls.length).toBeGreaterThan(0);
+
+    expect(await entitlements.getOrganizationTier(ORG_A)).toBe("team");
+    expect(fetches[ORG_A]).toBe(1);
+
+    // Unrelated workspace keeps its cached (old) plan
+    expect(await entitlements.getOrganizationTier(ORG_B)).toBe("pro");
+    expect(fetches[ORG_B]).toBe(0);
+  });
+
+  test("the envelope-mode transform shape refetches only that workspace", async () => {
+    tiers[ORG_B] = "team";
+
+    const res = await send(transformed(ACCOUNT_B, "deleted"));
+    expect(res.status).toBe(200);
+
+    expect(await entitlements.getOrganizationTier(ORG_B)).toBe("team");
+    await entitlements.getOrganizationTier(ORG_A);
+    expect(fetches).toMatchObject({ [ORG_A]: 0, [ORG_B]: 1 });
+  });
+
+  test("the data-mode transform shape (no eventType) still refetches", async () => {
+    // The data-mode transform has no CloudEvent type to copy into `eventType`
+    const { eventType: _untyped, ...flat } = transformed(ACCOUNT_A);
+    const res = await send(flat);
+    expect(res.status).toBe(200);
+
+    await entitlements.getOrganizationTier(ORG_A);
+    await entitlements.getOrganizationTier(ORG_B);
+    expect(fetches).toMatchObject({ [ORG_A]: 1, [ORG_B]: 0 });
+  });
+
+  test("an event naming the workspace invalidates it directly", async () => {
+    await send(envelope({ billingAccountId: "unseen", organizationId: ORG_B }));
+
+    await entitlements.getOrganizationTier(ORG_A);
+    await entitlements.getOrganizationTier(ORG_B);
+    expect(fetches).toMatchObject({ [ORG_A]: 0, [ORG_B]: 1 });
+  });
+});
+
+describe("ignored entitlement events keep every cache", () => {
+  test("rejects a body that is not JSON", async () => {
+    const res = await send("{not json");
+    expect(res.status).toBe(400);
+    await expectNothingRefetched();
+  });
+
+  test.each([
+    ["an array", [ACCOUNT_A]],
+    ["a JSON string", JSON.stringify(ACCOUNT_A)],
+    ["an empty object", {}],
+    ["no ids", envelope({ billingAccountId: undefined })],
+    ["blank ids", envelope({ billingAccountId: "", organizationId: "" })],
+    ["a non-string id", envelope({ billingAccountId: { id: ACCOUNT_A } })],
+  ])("ignores %s", async (_label, body) => {
+    const res = await send(body);
+    expect(res.status).toBe(200);
+    await expectNothingRefetched();
+  });
+
+  test("ignores another product's entitlements", async () => {
+    await send(envelope({ billingAccountId: ACCOUNT_A, appId: "runa" }));
+    await expectNothingRefetched();
+  });
+
+  test("ignores events that are not entitlement changes", async () => {
+    await send({
+      ...envelope({ billingAccountId: ACCOUNT_A }),
+      type: "aether.subscription.changed",
+    });
+    await expectNothingRefetched();
   });
 });

@@ -17,7 +17,53 @@ import type { EntitlementsResponse } from "@omnidotdev/providers/billing";
 import type { Tier } from "./values";
 
 /** Arbor app ID for entitlements */
-const APP_ID = "arbor";
+export const APP_ID = "arbor";
+
+/** An entity Aether bills and the billing provider caches entitlements by */
+export interface BillingEntity {
+  entityType: "organization" | "user";
+  entityId: string;
+}
+
+/**
+ * Billing entities seen per Aether billing account. An entitlement event names
+ * only the billing account, while the billing provider caches by entity, so
+ * this maps the event back to the workspace keys it must drop. Bounded, least
+ * recently read account evicted first: an evicted account only waits out the
+ * provider's cache TTL for its next plan change
+ */
+const entitiesByBillingAccount = new Map<string, Map<string, BillingEntity>>();
+
+/** Most billing accounts remembered at once */
+const MAX_BILLING_ACCOUNTS = 10_000;
+
+const entityKey = (entity: BillingEntity) =>
+  `${entity.entityType}:${entity.entityId}`;
+
+/**
+ * Remember which billing account an entity's entitlements came from, so an
+ * entitlement event naming that account can drop the entity's cache
+ */
+function recordBillingAccount(
+  entity: BillingEntity,
+  entitlements: EntitlementsResponse | null,
+): void {
+  const billingAccountId = entitlements?.billingAccountId;
+  if (!billingAccountId) return;
+
+  const entities = entitiesByBillingAccount.get(billingAccountId) ?? new Map();
+
+  entities.set(entityKey(entity), entity);
+
+  // Reinsert so map order tracks recency, then evict the stalest account
+  entitiesByBillingAccount.delete(billingAccountId);
+  entitiesByBillingAccount.set(billingAccountId, entities);
+
+  if (entitiesByBillingAccount.size > MAX_BILLING_ACCOUNTS) {
+    const stalest = entitiesByBillingAccount.keys().next().value;
+    if (stalest !== undefined) entitiesByBillingAccount.delete(stalest);
+  }
+}
 
 /**
  * Organization IDs exempt from billing/tier limits (Omni internal orgs),
@@ -154,11 +200,20 @@ async function billingEntityId(organizationId: string): Promise<string> {
 async function getOrganizationEntitlements(
   organizationId: string,
 ): Promise<EntitlementsResponse | null> {
-  return billing.getEntitlements(
-    "organization",
-    await billingEntityId(organizationId),
+  const entity: BillingEntity = {
+    entityType: "organization",
+    entityId: await billingEntityId(organizationId),
+  };
+
+  const entitlements = await billing.getEntitlements(
+    entity.entityType,
+    entity.entityId,
     APP_ID,
   );
+
+  recordBillingAccount(entity, entitlements);
+
+  return entitlements;
 }
 
 /**
@@ -471,19 +526,31 @@ export async function getOrganizationTier(
 }
 
 /**
- * Invalidate cached entitlements for an organization.
- * Called from webhook handlers when entitlements change.
+ * Drop the cached entitlements of the workspaces an entitlement change names:
+ * the entity itself, and every entity read under its billing account, so the
+ * next limit check refetches them from Aether. An account never read here has
+ * nothing cached to drop.
+ * @returns The entities whose cache was dropped.
  */
-export function invalidateCache(pattern: string): void {
-  // Extract entity info from pattern for provider cache invalidation
-  // Patterns: "organization:orgId:*" or "organization:orgId"
-  // Destructured rather than length-checked so the compiler can see both parts
-  // are present. Checking `undefined` rather than truthiness keeps the previous
-  // behaviour for an empty segment, e.g. "organization:"
-  const [entityType, entityId] = pattern.replace(/:\*$/, "").split(":");
-  if (entityType !== undefined && entityId !== undefined) {
+export function invalidateEntitlements({
+  entity,
+  billingAccountId,
+}: {
+  entity?: BillingEntity;
+  billingAccountId?: string;
+}): BillingEntity[] {
+  const dropped = new Map<string, BillingEntity>();
+
+  if (entity) dropped.set(entityKey(entity), entity);
+
+  if (billingAccountId)
+    for (const [key, billed] of entitiesByBillingAccount.get(
+      billingAccountId,
+    ) ?? [])
+      dropped.set(key, billed);
+
+  for (const { entityType, entityId } of dropped.values())
     billing.invalidateCache?.(entityType, entityId);
-  } else {
-    billing.clearCache?.();
-  }
+
+  return [...dropped.values()];
 }
