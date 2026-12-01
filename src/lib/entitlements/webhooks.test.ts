@@ -372,7 +372,7 @@ describe("the read path and the entitlement handler share one cache key", () => 
     // Start cold so the first read writes the provider cache entry
     billing.clearCache?.();
 
-    const read = spyOn(billing, "getEntitlements");
+    const read = spyOn(billing, "getEntitlementsResult");
     const invalidate = spyOn(billing, "invalidateCache");
 
     try {
