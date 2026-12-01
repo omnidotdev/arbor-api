@@ -132,11 +132,11 @@ const entitlementsWebhook = new Elysia().post(
       } else if (!change.productId || change.productId === APP_ID) {
         // Another product's entitlements leave Arbor limits untouched, so
         // only an Arbor (or unnamed) product drops the cache
-        const dropped = invalidateEntitlements(change);
+        const { entities, cleared } = invalidateEntitlements(change);
 
         // biome-ignore lint/suspicious/noConsole: webhook logging
         console.log(
-          `Entitlement ${change.eventType} dropped the cached limits of ${dropped.length} workspace(s)`,
+          `Entitlement ${change.eventType} cleared ${cleared} cached limit entries for ${entities.length} workspace(s)`,
         );
       }
 
