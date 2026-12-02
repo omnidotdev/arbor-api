@@ -31,6 +31,11 @@ const armor = new EnvelopArmor({
   maxDepth: {
     enabled: true,
     n: 10,
+    // Measure depth by fields, not fragment spreads. Unflattened, every spread
+    // counts as one extra nesting level, so a shallow selection written with
+    // fragments (the codegen norm) can read as deeper than the limit while the
+    // same fields inlined pass. Inlining sidesteps that, so it protects nothing
+    flattenFragments: true,
   },
   // https://escape.tech/graphql-armor/docs/plugins/cost-limit
   costLimit: {
@@ -39,6 +44,12 @@ const armor = new EnvelopArmor({
     objectCost: 2,
     scalarCost: 1,
     depthCostFactor: 1.5,
+    // Price a fragment spread as the fields it selects, at the depth they sit.
+    // Unflattened, every spread counts as one extra nesting level, so a
+    // selection written with fragments (the codegen norm) costs 1.5x per spread
+    // more than the identical selection inlined. That surcharge protects
+    // nothing, since inlining sidesteps it
+    flattenFragments: true,
     ignoreIntrospection: true,
     // Armor otherwise throws a bare GraphQLError that yoga masks into a retried
     // HTTP 500. Re-throw a coded 400 so an over-cost query fails cleanly and
