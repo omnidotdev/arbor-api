@@ -62,9 +62,9 @@ describe("armor cost limit", () => {
   });
 
   it("still rejects a query whose real cost is over the limit", async () => {
-    // ~9750, inlined
+    // three nested lists of 100 rows, ~22M, inlined
     const errors = await errorsFor(
-      "{ node { children(first: 1000) { a b c } } }",
+      "{ node { children(first: 100) { a b c children(first: 100) { a b c children(first: 100) { a b c } } } } }",
     );
 
     expect(errors.some((m) => /cost limit/i.test(m))).toBe(true);

@@ -1,17 +1,19 @@
 import { EnvelopArmor } from "@escape.tech/graphql-armor";
+import { createQueryLimitsPlugin } from "@omnidotdev/providers/graphql";
 
 import { GRAPHQL_MAX_COMPLEXITY_COST, isProdEnv } from "lib/config/env.config";
-import { costLimitError } from "./costLimitError";
 
 /**
- * Floor for the query-cost ceiling. The app's own list surfaces (stacks, pull
- * requests) run first:100 queries that cost ~5000, so the ceiling must never
- * drop below what those legitimate pages need, or Armor 500s the app against
- * itself. This guards against a stale or misconfigured per-deployment value
- * (production shipped 400, which rejected every list query); a higher env value
- * is still honored.
+ * Floor for the query-cost ceiling. Lists are priced at the rows they read
+ * (`first`/`last`, or the default page size of 100 when left out), so this
+ * sits 25% over the costliest operation arbor-app sends at full pages
+ * (ProjectBySlug, a project's repositories with their relationships, ~10.6M).
+ * The ceiling must never drop below what those legitimate pages need, so this
+ * guards against a stale or misconfigured per-deployment value (production
+ * shipped 400); a higher env value is still honored. Three nested lists of 100
+ * are refused
  */
-const MIN_COMPLEXITY_COST = 8000;
+const MIN_COMPLEXITY_COST = 14_000_000;
 
 const maxCost = Math.max(
   Number(GRAPHQL_MAX_COMPLEXITY_COST) || MIN_COMPLEXITY_COST,
@@ -37,31 +39,27 @@ const armor = new EnvelopArmor({
     // same fields inlined pass. Inlining sidesteps that, so it protects nothing
     flattenFragments: true,
   },
-  // https://escape.tech/graphql-armor/docs/plugins/cost-limit
+  // priced by the query limits plugin below instead, which reads `first`
+  // from the variables; armor's own cost limit counts a variable or omitted
+  // `first` as one row
   costLimit: {
-    enabled: true,
-    maxCost,
-    objectCost: 2,
-    scalarCost: 1,
-    depthCostFactor: 1.5,
-    // Price a fragment spread as the fields it selects, at the depth they sit.
-    // Unflattened, every spread counts as one extra nesting level, so a
-    // selection written with fragments (the codegen norm) costs 1.5x per spread
-    // more than the identical selection inlined. That surcharge protects
-    // nothing, since inlining sidesteps it
-    flattenFragments: true,
-    ignoreIntrospection: true,
-    // Armor otherwise throws a bare GraphQLError that yoga masks into a retried
-    // HTTP 500. Re-throw a coded 400 so an over-cost query fails cleanly and
-    // non-retryably (runs before Armor's own throw)
-    onReject: [
-      (_ctx, error) => {
-        throw costLimitError(error.message);
-      },
-    ],
+    enabled: false,
   },
 });
 
-const { plugins: armorPlugin } = armor.protect();
+/**
+ * Armor plus the query limits: `first`/`last` over 100 is refused, a list
+ * queried with neither gets 100 rows, and an operation costing more than the
+ * cost limit (lists priced at the rows they read) is refused
+ */
+const armorPlugin = [
+  ...armor.protect().plugins,
+  createQueryLimitsPlugin({
+    maxCost: maxCost,
+    objectCost: 2,
+    scalarCost: 1,
+    depthCostFactor: 1.5,
+  }),
+];
 
 export default armorPlugin;
