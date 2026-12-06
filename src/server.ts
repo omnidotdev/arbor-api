@@ -23,6 +23,8 @@ import {
   PORT,
   VORTEX_API_KEY,
   VORTEX_API_URL,
+  accountExportServiceKey,
+  gitBaseUrl,
   isDevEnv,
   isProdEnv,
 } from "lib/config/env.config";
@@ -33,6 +35,7 @@ import { warnIfRowLevelSecurityIsBypassed } from "lib/db/rowLevelSecurity";
 import { configureBillingEntityResolver } from "lib/entitlements";
 import {
   ensureReposDirectory,
+  gitService,
   initArborGitBackend,
   isArborGitEnabled,
 } from "lib/git";
@@ -46,6 +49,7 @@ import {
 import { rateLimit } from "lib/middleware/rateLimit";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
 import { initializeSearchIndexes, search } from "lib/search";
+import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
 
@@ -211,6 +215,21 @@ const app = new Elysia({
     }),
   )
   .use(webhooks)
+  // "Download your data": Gatekeeper's service key only, never a user token
+  .use(
+    createAccountExportRoutes({
+      serviceKey: accountExportServiceKey,
+      db: dbPool,
+      gitBaseUrl,
+      listRefs: async (owner, slug) => {
+        const [branches, tags] = await Promise.all([
+          gitService.listBranches(owner, slug),
+          gitService.listTags(owner, slug),
+        ]);
+        return { branches, tags };
+      },
+    }),
+  )
   // public applicant counter (unauthenticated, outside the GraphQL beta gate)
   .use(applyRoutes)
   .use(gitRoutes)

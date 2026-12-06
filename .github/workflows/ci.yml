@@ -111,3 +111,11 @@ jobs:
 
       - name: Verify read authorization
         run: bun run src/scripts/verifyReadAuthorization.ts
+
+      # Last: it truncates every table. Exercises the "Download your data"
+      # export against real rows (workspace scoping, paging, secrets kept out),
+      # which the unit suite skips without a database
+      - name: Account export against Postgres
+        run: bun test src/routes/accountExport.routes.test.ts
+        env:
+          ACCOUNT_EXPORT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
