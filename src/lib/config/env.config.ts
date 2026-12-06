@@ -75,6 +75,10 @@ export const {
   // delegated to arbor-git; otherwise the in-process path is used
   USE_ARBOR_GIT,
   GIT_SERVICE_URL,
+  // Public base URL repositories are cloned from, as `{GIT_BASE_URL}/{owner}/
+  // {slug}.git`. Listed in "Download your data" archives. Defaults to
+  // https://git.arbor.omni.dev
+  GIT_BASE_URL,
 } = process.env;
 
 export const isDevEnv = NODE_ENV === "development",
@@ -122,6 +126,22 @@ export const graphqlDatabaseUrl = GRAPHQL_DATABASE_URL || DATABASE_URL;
  */
 export const appBaseUrl = APP_BASE_URL || "https://arbor.omni.dev";
 
+/**
+ * Public base URL repositories are cloned from. Defaults to the production
+ * clone host when unset.
+ */
+export const gitBaseUrl = (
+  GIT_BASE_URL || "https://git.arbor.omni.dev"
+).replace(/\/+$/, "");
+
+/**
+ * Bearer key Gatekeeper presents to `GET /account-export/:userId` when it
+ * builds a person's "Download your data" archive. Read at request time, so a
+ * rotation needs no code path to re-read it; unset refuses every export.
+ */
+export const accountExportServiceKey = (): string | undefined =>
+  process.env.ACCOUNT_EXPORT_SERVICE_KEY;
+
 // Startup warnings for optional integrations
 if (!BILLING_BASE_URL)
   console.warn("BILLING_BASE_URL not set, billing disabled");
@@ -137,6 +157,10 @@ if (!AUTHZ_API_URL)
   );
 if (!VORTEX_API_URL)
   console.warn("VORTEX_API_URL not set, event streaming disabled");
+if (!process.env.ACCOUNT_EXPORT_SERVICE_KEY?.trim())
+  console.warn(
+    "ACCOUNT_EXPORT_SERVICE_KEY not set, account data exports disabled",
+  );
 if (!MEILISEARCH_URL) console.warn("MEILISEARCH_URL not set, search disabled");
 if (!(HERALD_API_URL && HERALD_API_KEY))
   console.warn("HERALD_API_URL/HERALD_API_KEY not set, beta emails disabled");
