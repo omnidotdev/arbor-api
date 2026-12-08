@@ -77,6 +77,12 @@ jobs:
       # would reject the anonymous caller these checks depend on
       NODE_ENV: test
       GRAPHILE_ENV: development
+      # Warden is required config: the beta staff gate refuses to boot without
+      # it. No Warden runs here, so point at a closed port with a placeholder
+      # key. Every check against it fails closed, and the anonymous caller these
+      # checks use never reaches Warden anyway
+      AUTHZ_API_URL: http://127.0.0.1:9
+      AUTHZ_SERVICE_KEY: ci-placeholder
 
     steps:
       - uses: actions/checkout@v4
