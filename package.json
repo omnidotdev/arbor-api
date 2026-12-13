@@ -34,6 +34,9 @@
     "prepare": "husky",
     "tls:generate": "bun src/scripts/generateTlsCert.ts"
   },
+  "overrides": {
+    "graphql-yoga": "^5.24.6"
+  },
   "dependencies": {
     "@elysiajs/cors": "^1.4.2",
     "@elysiajs/graphql-yoga": "^1.4.1",
