@@ -90,6 +90,11 @@ export interface CreatePersonalAccessTokenArgs {
    * unconfined within the repository.
    */
   repositoryScopes?: RepositoryScopeInput[] | null;
+  /**
+   * Scope of the credential making the request. A repository-confined token
+   * may not mint tokens: the new token would carry its owner's full reach
+   */
+  callerScope?: TokenScope | null;
   /** Database surface used for the insert */
   db: Pick<typeof dbPool, "insert">;
 }
@@ -127,10 +132,16 @@ export const createPersonalAccessTokenRecord = async ({
   permission = "write",
   repositoryIds,
   repositoryScopes,
+  callerScope,
   db,
 }: CreatePersonalAccessTokenArgs): Promise<CreatedPersonalAccessTokenPayload> => {
   // Must be authenticated; never trust a client-supplied owner
   if (!observer) throw new Error("Unauthorized");
+
+  // A confined token minting a token would escape its own confinement, the
+  // same reason a confined token cannot create a repository (gateCreate)
+  if (callerScope && callerScope.repositories !== null)
+    throw new Error("A repository-confined token cannot create tokens");
 
   // Reject anything outside the supported set rather than storing it: an
   // unrecognized value would read as "not read" downstream and so would

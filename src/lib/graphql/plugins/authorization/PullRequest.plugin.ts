@@ -2,9 +2,14 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
+import {
+  authorizePullRequestDelete,
+  authorizePullRequestUpdate,
+} from "./generatedMutationAuthorization";
+import { guardMutation } from "./guardMutation";
+
 import type { InsertPullRequest } from "lib/db/schema";
 import type { PlanWrapperFn } from "postgraphile/utils";
-import type { MutationScope } from "./types";
 
 /**
  * Check if user has write access to a repository.
@@ -35,84 +40,50 @@ const hasWriteAccess = async (
 };
 
 /**
- * Validate pull request permissions.
- *
- * - Create: Any user with write access to the repository
- * - Update: PR author or repo admin
- * - Delete: PR author or repo owner
+ * Validate pull request creation: any user with write access to the repository
  */
-const validatePullRequestPermissions = (
-  propName: string,
-  scope: MutationScope,
-) =>
-  EXPORTABLE(
-    (context, sideEffect, propName, scope, hasWriteAccess): PlanWrapperFn =>
-      (plan, _, fieldArgs) => {
-        const $input = fieldArgs.getRaw(["input", propName]);
-        const $observer = context().get("observer");
-        const $db = context().get("db");
+const validatePullRequestCreate = EXPORTABLE(
+  (context, sideEffect, hasWriteAccess): PlanWrapperFn =>
+    (plan, _, fieldArgs) => {
+      const $input = fieldArgs.getRaw(["input", "pullRequest"]);
+      const $observer = context().get("observer");
+      const $db = context().get("db");
 
-        sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-          if (!observer) throw new Error("Unauthorized");
+      sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
+        if (!observer) throw new Error("Unauthorized");
 
-          if (scope === "create") {
-            const repositoryId = (input as InsertPullRequest).repositoryId;
+        const repositoryId = (input as InsertPullRequest).repositoryId;
 
-            const canWrite = await hasWriteAccess(
-              db,
-              repositoryId,
-              observer.id,
-            );
-            if (!canWrite) throw new Error("Unauthorized");
-          } else {
-            // Update or delete - get the PR first
-            const pullRequest = await db.query.pullRequestTable.findFirst({
-              where: (table, { eq }) => eq(table.id, input),
-              with: {
-                repository: {
-                  with: {
-                    collaborators: {
-                      where: (table, { eq }) => eq(table.userId, observer.id),
-                    },
-                  },
-                },
-              },
-            });
+        const canWrite = await hasWriteAccess(db, repositoryId, observer.id);
+        if (!canWrite) throw new Error("Unauthorized");
+      });
 
-            if (!pullRequest) throw new Error("Unauthorized");
-
-            const isAuthor = pullRequest.authorId === observer.id;
-            const isOwner = pullRequest.repository.ownerId === observer.id;
-            const collaborator = pullRequest.repository.collaborators[0];
-            const isAdmin = collaborator?.permission === "admin";
-
-            if (scope === "delete") {
-              // Only author or owner can delete
-              if (!isAuthor && !isOwner) throw new Error("Unauthorized");
-            } else if (scope === "update") {
-              // Author or admin can update
-              if (!isAuthor && !isOwner && !isAdmin)
-                throw new Error("Unauthorized");
-            }
-          }
-        });
-
-        return plan();
-      },
-    [context, sideEffect, propName, scope, hasWriteAccess],
-  );
+      return plan();
+    },
+  [context, sideEffect, hasWriteAccess],
+);
 
 /**
  * Authorization plugin for pull requests.
+ *
+ * - Create: any user with write access to the repository
+ * - Update: a repository admin, or the author while they can still write
+ * - Delete: the repository owner, or the author while they can still write
  *
  * Review and comment authorization live in their own plugins
  * (PullRequestReview.plugin.ts / PullRequestComment.plugin.ts).
  */
 const PullRequestPlugin = wrapPlans({
   Mutation: {
-    createPullRequest: validatePullRequestPermissions("pullRequest", "create"),
-    updatePullRequest: validatePullRequestPermissions("rowId", "update"),
-    deletePullRequest: validatePullRequestPermissions("rowId", "delete"),
+    createPullRequest: validatePullRequestCreate,
+    updatePullRequest: guardMutation(
+      [["input", "rowId"]],
+      authorizePullRequestUpdate,
+    ),
+    deletePullRequest: guardMutation(
+      [["input", "rowId"]],
+      authorizePullRequestDelete,
+    ),
   },
 });
 

@@ -141,3 +141,21 @@ export const scopeAllowsPath = (
   if (bound.pathPatterns === null) return true;
   return matchesAnyGlob(bound.pathPatterns, path);
 };
+
+/**
+ * Whether the scope reaches the whole of a repository: every ref and every path.
+ *
+ * Repository-wide operations (its settings, its collaborators, processing its
+ * merge queue across every branch) need this, so a token confined to some refs
+ * or paths of a repository cannot act on all of it. Unrestricted scope covers
+ * everything; an unlisted repository fails closed.
+ */
+export const scopeCoversRepository = (
+  scope: TokenScope,
+  repositoryId: string,
+): boolean => {
+  const { unrestricted, bound } = repositoryBound(scope, repositoryId);
+  if (unrestricted) return true;
+  if (!bound) return false;
+  return bound.refPatterns === null && bound.pathPatterns === null;
+};

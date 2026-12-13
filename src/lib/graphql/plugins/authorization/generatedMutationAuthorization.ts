@@ -440,6 +440,75 @@ export const authorizeVerificationCheckAdmin = async (
   await requireChangeWrite(lookup, subject, check.changeId);
 };
 
+/* Pull requests */
+
+/**
+ * `updatePullRequest`: a repository admin, or the pull request's author while
+ * they can still write the repository. Authorship alone used to be enough, so
+ * an author removed from the repository could keep editing their pull request
+ */
+export const authorizePullRequestUpdate = async (
+  lookup: AuthorizationLookup,
+  subject: AuthorizationSubject,
+  pullRequestId: string | null | undefined,
+): Promise<void> => {
+  const pullRequest = pullRequestId
+    ? await lookup.pullRequest(pullRequestId)
+    : null;
+  if (!pullRequest) return unauthorized();
+
+  const level = await accessTo(lookup, subject, pullRequest.repositoryId);
+  const isAuthor = pullRequest.authorId === subject.observerId;
+
+  if (meetsLevel(level, "admin")) return;
+  if (isAuthor && meetsLevel(level, "write")) return;
+
+  unauthorized();
+};
+
+/**
+ * `deletePullRequest`: the repository owner, or the pull request's author while
+ * they can still write the repository
+ */
+export const authorizePullRequestDelete = async (
+  lookup: AuthorizationLookup,
+  subject: AuthorizationSubject,
+  pullRequestId: string | null | undefined,
+): Promise<void> => {
+  const pullRequest = pullRequestId
+    ? await lookup.pullRequest(pullRequestId)
+    : null;
+  if (!pullRequest) return unauthorized();
+
+  const repository = await lookup.repository(pullRequest.repositoryId);
+  if (!repository) return unauthorized();
+  if (repository.ownerId === subject.observerId) return;
+
+  const level = await accessTo(lookup, subject, pullRequest.repositoryId);
+  if (pullRequest.authorId === subject.observerId && meetsLevel(level, "write"))
+    return;
+
+  unauthorized();
+};
+
+/**
+ * `closePullRequest` / `reopenPullRequest`: write access to the pull request's
+ * repository. The author no longer acts on authorship alone, so one who lost
+ * access cannot keep closing and reopening it
+ */
+export const authorizePullRequestStateChange = async (
+  lookup: AuthorizationLookup,
+  subject: AuthorizationSubject,
+  pullRequestId: string | null | undefined,
+): Promise<void> => {
+  const pullRequest = pullRequestId
+    ? await lookup.pullRequest(pullRequestId)
+    : null;
+  if (!pullRequest) return unauthorized();
+
+  await requireAccess(lookup, subject, pullRequest.repositoryId, "write");
+};
+
 /* Pull request reviews */
 
 /**

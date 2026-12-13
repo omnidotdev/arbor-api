@@ -146,6 +146,7 @@ const PersonalAccessTokenCreatePlugin = extendSchema(() => {
                 const $repositoryScopes = fieldArgs.getRaw("repositoryScopes");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $callerScope = context().get("tokenScope");
 
                 return lambda(
                   object({
@@ -156,6 +157,7 @@ const PersonalAccessTokenCreatePlugin = extendSchema(() => {
                     repositoryScopes: $repositoryScopes,
                     db: $db,
                     observer: $observer,
+                    callerScope: $callerScope,
                   }),
                   (args) =>
                     createPersonalAccessTokenRecord({
@@ -180,6 +182,7 @@ const PersonalAccessTokenCreatePlugin = extendSchema(() => {
                         | RepositoryScopeInput[]
                         | null
                         | undefined,
+                      callerScope: args.callerScope,
                       db: args.db,
                     }),
                 );

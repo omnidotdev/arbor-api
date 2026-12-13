@@ -4,6 +4,7 @@ import { dbPool, graphqlPgPool } from "lib/db/db";
 import { pgSubscriber } from "lib/db/pubsub";
 
 import type { YogaInitialContext } from "graphql-yoga";
+import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 import type { WithPgClient } from "postgraphile/@dataplan/pg";
 import type {
@@ -40,6 +41,13 @@ declare global {
       pgSubscriber: PgSubscriber | null;
       /** Network request, for headers a plan reads (never logged) */
       request: Request;
+      /** Scope of the presented credential, null when none was resolved */
+      tokenScope: TokenScope | null;
+      /**
+       * The credential's repositories as a Postgres array literal for the read
+       * filters, null when it is not confined to repositories
+       */
+      tokenRepositoryIds: string | null;
     }
   }
 }

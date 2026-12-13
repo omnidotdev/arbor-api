@@ -8,6 +8,7 @@ import {
   isPersonalAccessToken,
   resolveUserFromPat,
 } from "./personalAccessToken";
+import { UNRESTRICTED_SCOPE } from "./tokenScope";
 
 import type { SelectUser } from "lib/db/schema";
 
@@ -321,6 +322,42 @@ describe("createPersonalAccessTokenRecord", () => {
     // Plaintext returned once
     expect(payload.token.startsWith(PAT_PREFIX)).toBe(true);
     expect(payload.rowId).toBe("pat-1");
+  });
+
+  test("a repository-confined token cannot mint a token", async () => {
+    // the minted token would carry the owner's full reach, so confinement
+    // would no longer bound what the original credential can affect
+    const captured: { values?: Record<string, unknown> } = {};
+    const db = makeInsertDb(captured);
+
+    await expect(
+      createPersonalAccessTokenRecord({
+        observer: { id: "observer-1" },
+        name: "escape",
+        callerScope: {
+          permission: "write",
+          repositories: [
+            { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+          ],
+        },
+        db,
+      }),
+    ).rejects.toThrow("confined");
+    expect(captured.values).toBeUndefined();
+  });
+
+  test("an unconfined credential mints tokens", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+    const db = makeInsertDb(captured);
+
+    await createPersonalAccessTokenRecord({
+      observer: { id: "observer-1" },
+      name: "ci token",
+      callerScope: UNRESTRICTED_SCOPE,
+      db,
+    });
+
+    expect(captured.values?.userId).toBe("observer-1");
   });
 
   test("rejects an unauthenticated caller", async () => {
