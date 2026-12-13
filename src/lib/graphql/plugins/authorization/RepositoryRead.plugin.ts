@@ -35,12 +35,30 @@ import type { PlanWrapperFn } from "postgraphile/utils";
  * `canWriteRepository`, which uses the claims directly.
  */
 /**
+ * SQL narrowing a repository alias to a confined token's repositories.
+ *
+ * `tokenRepositories` is the `tokenRepositoryIds` context value: a Postgres
+ * array literal for a token confined to repositories, or null for every other
+ * credential (which leaves the visible set as it is). A token confined to no
+ * repository gives `{}`, which matches nothing. Without it a confined token's
+ * connections returned every repository its owner could see, so the confinement
+ * the git transport and MCP enforce did not hold over GraphQL.
+ */
+const withinToken = (alias: unknown, tokenRepositories: unknown) => sql`(
+  ${tokenRepositories as never}::text is null
+  or ${alias as never}.id = any((${tokenRepositories as never})::uuid[])
+)`;
+
+/**
  * SQL for the set of repository ids the caller may see.
  *
  * Shared by every wrapper below so the definition of "visible" cannot drift
  * between the repository connections and the rows that hang off a repository.
  */
-const visibleRepositoryIds = (userId: unknown) => sql`
+const visibleRepositoryIds = (
+  userId: unknown,
+  tokenRepositories: unknown,
+) => sql`
   select r.id from repository r where (
     r.visibility = 'public'
     or r.owner_id = ${userId as never}
@@ -52,10 +70,10 @@ const visibleRepositoryIds = (userId: unknown) => sql`
       select 1 from organization_member om
       where om.organization_id = r.organization_id and om.user_id = ${userId as never}
     )
-  )`;
+  ) and ${withinToken(sql`r`, tokenRepositories)}`;
 
 const scopeToVisible = EXPORTABLE(
-  (context, lambda, sql, TYPES): PlanWrapperFn =>
+  (context, lambda, sql, TYPES, withinToken): PlanWrapperFn =>
     (plan) => {
       const $connection = plan();
       const $select = (
@@ -66,6 +84,10 @@ const scopeToVisible = EXPORTABLE(
       // null when unauthenticated, so every arm but `public` fails to match
       const $userId = lambda($observer, (observer) => observer?.id ?? null);
       const userId = $select.placeholder($userId, TYPES.uuid);
+      const tokenRepositories = $select.placeholder(
+        context().get("tokenRepositoryIds"),
+        TYPES.text,
+      );
       const alias = $select.alias;
 
       $select.where(
@@ -84,12 +106,12 @@ const scopeToVisible = EXPORTABLE(
             where om.organization_id = ${alias}.organization_id
               and om.user_id = ${userId}
           )
-        )`,
+        ) and ${withinToken(alias, tokenRepositories) as never}`,
       );
 
       return $connection;
     },
-  [context, lambda, sql, TYPES],
+  [context, lambda, sql, TYPES, withinToken],
 );
 
 /**
@@ -105,7 +127,10 @@ const scopeToVisible = EXPORTABLE(
  */
 const scopeByRepository = (
   buildRef: (alias: unknown) => unknown,
-  buildIdSet: (userId: unknown) => unknown = visibleRepositoryIds,
+  buildIdSet: (
+    userId: unknown,
+    tokenRepositories: unknown,
+  ) => unknown = visibleRepositoryIds,
 ) =>
   EXPORTABLE(
     (context, lambda, sql, TYPES, buildIdSet, buildRef): PlanWrapperFn =>
@@ -118,9 +143,13 @@ const scopeByRepository = (
         const $observer = context().get("observer");
         const $userId = lambda($observer, (observer) => observer?.id ?? null);
         const userId = $select.placeholder($userId, TYPES.uuid);
+        const tokenRepositories = $select.placeholder(
+          context().get("tokenRepositoryIds"),
+          TYPES.text,
+        );
 
         $select.where(
-          sql`${buildRef($select.alias) as never} in (${buildIdSet(userId) as never})`,
+          sql`${buildRef($select.alias) as never} in (${buildIdSet(userId, tokenRepositories) as never})`,
         );
 
         return $connection;
@@ -144,12 +173,12 @@ const viaPullRequest = (alias: unknown) =>
 const viaChange = (alias: unknown) => sql`${alias as never}.change_id`;
 
 /** Pull request ids belonging to repositories the caller may see */
-const visiblePullRequestIds = (userId: unknown) =>
-  sql`select pr.id from pull_request pr where pr.repository_id in (${visibleRepositoryIds(userId)})`;
+const visiblePullRequestIds = (userId: unknown, tokenRepositories: unknown) =>
+  sql`select pr.id from pull_request pr where pr.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
 
 /** Change ids belonging to repositories the caller may see */
-const visibleChangeIds = (userId: unknown) =>
-  sql`select c.id from change c where c.repository_id in (${visibleRepositoryIds(userId)})`;
+const visibleChangeIds = (userId: unknown, tokenRepositories: unknown) =>
+  sql`select c.id from change c where c.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
 
 /** The row's own primary key, for connections scoped by an id set over themselves */
 const own = (alias: unknown) => sql`${alias as never}.id`;
@@ -205,10 +234,13 @@ const visibleTopicIds = (userId: unknown) => sql`
  * private repository at either end and the id needed to try reaching it. An edge
  * from a public repository to a private one must not be readable.
  */
-const visibleRelationshipIds = (userId: unknown) => sql`
+const visibleRelationshipIds = (
+  userId: unknown,
+  tokenRepositories: unknown,
+) => sql`
   select rr.id from repository_relationship rr
-  where rr.source_repository_id in (${visibleRepositoryIds(userId)})
-    and rr.target_repository_id in (${visibleRepositoryIds(userId)})`;
+  where rr.source_repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})
+    and rr.target_repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
 
 /**
  * Membership ids where BOTH the project and the repository are visible.
@@ -219,10 +251,13 @@ const visibleRelationshipIds = (userId: unknown) => sql`
  * see would leak its existence and name through that relation. Requiring both
  * ends closes it, mirroring the both-ends rule the relationship graph uses.
  */
-const visibleMembershipIds = (userId: unknown) => sql`
+const visibleMembershipIds = (
+  userId: unknown,
+  tokenRepositories: unknown,
+) => sql`
   select pr.id from project_repository pr
   where pr.project_id in (${visibleProjectIds(userId)})
-    and pr.repository_id in (${visibleRepositoryIds(userId)})`;
+    and pr.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
 
 /**
  * Topic-membership ids where BOTH the topic and the pull request are visible.
@@ -231,10 +266,13 @@ const visibleMembershipIds = (userId: unknown) => sql`
  * in a repository the caller cannot see) must not leak through it, so both the
  * topic and the pull request's repository must be visible.
  */
-const visibleTopicMembershipIds = (userId: unknown) => sql`
+const visibleTopicMembershipIds = (
+  userId: unknown,
+  tokenRepositories: unknown,
+) => sql`
   select tpr.id from topic_pull_request tpr
   where tpr.topic_id in (${visibleTopicIds(userId)})
-    and tpr.pull_request_id in (${visiblePullRequestIds(userId)})`;
+    and tpr.pull_request_id in (${visiblePullRequestIds(userId, tokenRepositories)})`;
 
 /** Personal access token ids belonging to the caller */
 const visibleTokenIds = (userId: unknown) =>

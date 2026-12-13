@@ -10,11 +10,17 @@ import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
 import { scopeAllowsWrite } from "lib/auth/tokenScope";
 import { ensureStaffEnrollment } from "lib/beta/staffEnrollment";
 import { protectRoutes } from "lib/config/env.config";
+import {
+  confinementRefusal,
+  createConfinementLookup,
+  tokenRepositoryFilter,
+} from "lib/graphql/plugins/authorization/tokenConfinement";
 import events from "lib/providers";
 
 import type { Plugin } from "@envelop/core";
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { DocumentNode, GraphQLSchema } from "graphql";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
@@ -161,6 +167,24 @@ const pgSettingsContextPlugin = useExtendContext(
 );
 
 /**
+ * Context extension plugin carrying the credential's scope to plans.
+ *
+ * `tokenScope` lets a plan refuse what a confined token may not do (minting a
+ * token), and `tokenRepositoryIds` is what the read filters in
+ * `RepositoryRead.plugin.ts` narrow connections by. Both are null when no
+ * credential was resolved or it is not confined.
+ */
+const tokenScopeContextPlugin = useExtendContext(
+  ({ request }: { request: Request }) => {
+    const scope = requestScopeCache.get(request) ?? null;
+    return {
+      tokenScope: scope,
+      tokenRepositoryIds: tokenRepositoryFilter(scope),
+    };
+  },
+);
+
+/**
  * Operation guard enforcing a credential's write scope.
  *
  * Runs after useGenericAuth, so the scope resolved for the request is in the
@@ -185,6 +209,50 @@ const tokenScopeGuardPlugin: Plugin<GraphQLContext> = {
 };
 
 /**
+ * Refuse an operation that reaches outside a confined token's repositories.
+ *
+ * Throws the same FORBIDDEN error the read-only guard does. Only a token
+ * confined to repositories is checked, so an IDP session and an unconfined
+ * token never pay for the walk or the lookups
+ */
+const enforceConfinement = async (args: {
+  contextValue: GraphQLContext;
+  schema: GraphQLSchema;
+  document: DocumentNode;
+  operationName?: string | null;
+  variableValues?: Record<string, unknown> | null;
+}) => {
+  const scope = requestScopeCache.get(args.contextValue.request);
+  if (!scope || scope.repositories === null) return;
+
+  const refusal = await confinementRefusal({
+    scope,
+    schema: args.schema,
+    document: args.document,
+    operationName: args.operationName,
+    variableValues: args.variableValues,
+    lookup: createConfinementLookup(args.contextValue.db),
+  });
+
+  if (refusal)
+    throw new GraphQLError(refusal, { extensions: { code: "FORBIDDEN" } });
+};
+
+/**
+ * Operation guard enforcing a credential's repository confinement, the GraphQL
+ * counterpart of the git transport's and the MCP gates' checks. Runs for
+ * queries, mutations, and subscriptions alike
+ */
+const confinedTokenGuardPlugin: Plugin<GraphQLContext> = {
+  async onExecute({ args }) {
+    await enforceConfinement(args);
+  },
+  async onSubscribe({ args }) {
+    await enforceConfinement(args);
+  },
+};
+
+/**
  * Authentication plugin.
  * @see https://the-guild.dev/graphql/envelop/plugins/use-generic-auth
  */
@@ -196,7 +264,9 @@ const authenticationPlugin = [
   }),
   organizationsContextPlugin,
   pgSettingsContextPlugin,
+  tokenScopeContextPlugin,
   tokenScopeGuardPlugin,
+  confinedTokenGuardPlugin,
 ];
 
 export default authenticationPlugin;

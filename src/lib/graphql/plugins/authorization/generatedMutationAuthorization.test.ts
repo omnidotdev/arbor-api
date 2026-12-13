@@ -6,6 +6,9 @@ import {
   authorizeChangeCreate,
   authorizeChangeDelete,
   authorizeChangeUpdate,
+  authorizePullRequestDelete,
+  authorizePullRequestStateChange,
+  authorizePullRequestUpdate,
   authorizeRelationshipCreate,
   authorizeReviewCreate,
   authorizeReviewUpdate,
@@ -98,6 +101,12 @@ const pullRequests: Record<string, { repositoryId: string; authorId: string }> =
     "pr-a2": { repositoryId: "repo-a2", authorId: "carol" },
     "pr-b": { repositoryId: "repo-b", authorId: "mallory" },
     "pr-b-public": { repositoryId: "repo-b-public", authorId: "mallory" },
+    // authored by people who have since lost write access: dave was demoted to
+    // read, erin was removed from repo-a, and erin reads repo-b-public only
+    // because it is public
+    "pr-a-dave": { repositoryId: "repo-a", authorId: "dave" },
+    "pr-a-erin": { repositoryId: "repo-a", authorId: "erin" },
+    "pr-b-public-erin": { repositoryId: "repo-b-public", authorId: "erin" },
   };
 
 const checks: Record<string, { changeId: string }> = {
@@ -142,6 +151,7 @@ const subjects: Record<string, AuthorizationSubject> = {
   },
   carol: { observerId: "carol", organizations: [] },
   dave: { observerId: "dave", organizations: [] },
+  erin: { observerId: "erin", organizations: [] },
   mallory: {
     observerId: "mallory",
     organizations: [{ id: "idp-b", roles: ["owner"] }],
@@ -586,5 +596,60 @@ describe("repository relationships", () => {
     await refused(relationship("carol", "repo-a", "repo-a2", "type-b"));
     await refused(relationship("mallory", "repo-b", "repo-b-public", "type-a"));
     await refused(relationship("carol", "repo-a", "repo-a2", "type-missing"));
+  });
+});
+
+describe("pull requests", () => {
+  test("update: a repository admin, or the author while they can still write", async () => {
+    await allowed(authorizePullRequestUpdate(lookup, subjects.carol!, "pr-a"));
+    await allowed(authorizePullRequestUpdate(lookup, subjects.alice!, "pr-a"));
+    await refused(
+      authorizePullRequestUpdate(lookup, subjects.mallory!, "pr-a"),
+    );
+    await refused(
+      authorizePullRequestUpdate(lookup, subjects.carol!, "pr-missing"),
+    );
+  });
+
+  test("delete: the repository owner, or the author while they can still write", async () => {
+    await allowed(authorizePullRequestDelete(lookup, subjects.carol!, "pr-a"));
+    await allowed(authorizePullRequestDelete(lookup, subjects.alice!, "pr-a"));
+    await refused(authorizePullRequestDelete(lookup, subjects.dave!, "pr-a"));
+    await refused(
+      authorizePullRequestDelete(lookup, subjects.mallory!, "pr-a"),
+    );
+  });
+
+  test("close and reopen: anyone who can write the repository", async () => {
+    await allowed(
+      authorizePullRequestStateChange(lookup, subjects.carol!, "pr-a"),
+    );
+    await allowed(
+      authorizePullRequestStateChange(lookup, subjects.alice!, "pr-a"),
+    );
+    await refused(
+      authorizePullRequestStateChange(lookup, subjects.dave!, "pr-a"),
+    );
+    await refused(
+      authorizePullRequestStateChange(lookup, subjects.mallory!, "pr-a"),
+    );
+  });
+
+  test("an author who lost access keeps no rights over their pull request", async () => {
+    for (const [who, pullRequestId] of [
+      ["dave", "pr-a-dave"],
+      ["erin", "pr-a-erin"],
+      ["erin", "pr-b-public-erin"],
+    ] as const) {
+      await refused(
+        authorizePullRequestUpdate(lookup, subjects[who]!, pullRequestId),
+      );
+      await refused(
+        authorizePullRequestDelete(lookup, subjects[who]!, pullRequestId),
+      );
+      await refused(
+        authorizePullRequestStateChange(lookup, subjects[who]!, pullRequestId),
+      );
+    }
   });
 });

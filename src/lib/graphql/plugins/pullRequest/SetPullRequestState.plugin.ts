@@ -2,6 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  authorizePullRequestStateChange,
+  createAuthorizationLookup,
+} from "lib/graphql/plugins/authorization/generatedMutationAuthorization";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 
@@ -13,8 +17,9 @@ import type { FieldArgs } from "postgraphile/grafast";
  *
  * The generic updatePullRequest CRUD would let a client set arbitrary columns
  * (including state, mergedAt, author) with no transition rules. These mutations
- * take only the pull request id, authorize the caller (repository owner, a
- * write/admin collaborator, or the pull request's own author), apply the
+ * take only the pull request id, authorize the caller (anyone who can write the
+ * repository; authorship alone does not count, so an author who lost access
+ * cannot keep acting on the pull request), apply the
  * open/closed transition atomically through the service (which refuses to touch
  * a merged pull request), and emit the matching arbor.pull_request.* event.
  *
@@ -31,16 +36,32 @@ const setStatePlan = (
   eventType: `arbor.pull_request.${string}`,
 ) =>
   EXPORTABLE(
-    (lambda, object, context, pullRequestService, events, action, eventType) =>
+    (
+      lambda,
+      object,
+      context,
+      pullRequestService,
+      events,
+      authorizePullRequestStateChange,
+      createAuthorizationLookup,
+      action,
+      eventType,
+    ) =>
       (_$root: any, fieldArgs: FieldArgs) => {
         const $input = fieldArgs.getRaw("input");
         const $db = context().get("db");
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
 
         return lambda(
-          object({ input: $input, db: $db, observer: $observer }),
+          object({
+            input: $input,
+            db: $db,
+            observer: $observer,
+            organizations: $organizations,
+          }),
           async (args: any) => {
-            const { input, db, observer } = args;
+            const { input, db, observer, organizations } = args;
 
             // Must be authenticated
             if (!observer) {
@@ -54,20 +75,10 @@ const setStatePlan = (
 
             const { pullRequestId } = input;
 
-            // Load the pull request with its repository owner and the caller's
-            // collaborator row, to gate on write access
+            // Load the pull request with its repository, for the event
             const pullRequest = await db.query.pullRequestTable.findFirst({
               where: (table: any, { eq }: any) => eq(table.id, pullRequestId),
-              with: {
-                repository: {
-                  with: {
-                    collaborators: {
-                      where: (table: any, { eq }: any) =>
-                        eq(table.userId, observer.id),
-                    },
-                  },
-                },
-              },
+              with: { repository: true },
             });
 
             if (!pullRequest?.repository) {
@@ -79,16 +90,16 @@ const setStatePlan = (
               };
             }
 
-            // The repository owner, a write/admin collaborator, or the pull
-            // request's own author may change its open/closed state
-            const isOwner = pullRequest.repository.ownerId === observer.id;
-            const isAuthor = pullRequest.authorId === observer.id;
-            const collaborator = pullRequest.repository.collaborators?.[0];
-            const canAct =
-              isOwner ||
-              isAuthor ||
-              collaborator?.permission === "write" ||
-              collaborator?.permission === "admin";
+            // Anyone who can write the repository may change its open/closed
+            // state, with the same access rules as the generated mutations
+            const canAct = await authorizePullRequestStateChange(
+              createAuthorizationLookup(db),
+              { observerId: observer.id, organizations: organizations ?? [] },
+              pullRequestId,
+            ).then(
+              () => true,
+              () => false,
+            );
 
             if (!canAct) {
               return {
@@ -146,7 +157,17 @@ const setStatePlan = (
           },
         );
       },
-    [lambda, object, context, pullRequestService, events, action, eventType],
+    [
+      lambda,
+      object,
+      context,
+      pullRequestService,
+      events,
+      authorizePullRequestStateChange,
+      createAuthorizationLookup,
+      action,
+      eventType,
+    ],
   );
 
 const SetPullRequestStatePlugin = extendSchema(() => {

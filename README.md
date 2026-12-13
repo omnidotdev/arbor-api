@@ -37,6 +37,8 @@ bun start
 
 The GraphQL endpoint and GraphiQL playground are served at `/graphql`. In development the server listens over HTTPS (e.g. `https://localhost:4000`).
 
+A personal access token works on GraphQL with the same limits as over git and MCP. A read-only token cannot run mutations. A token confined to named repositories reaches only those: its list queries return only rows from its repositories, moving a ref or merging needs that ref in the token's ref patterns, and repository-wide changes (settings, collaborators, branch protection, the merge queue) need the whole repository. Anything that would reach another repository or the wider workspace (people's other work, projects, topics, relationship edges, tokens) is refused with `FORBIDDEN`, and a confined token cannot create tokens.
+
 ## MCP server
 
 Arbor exposes its own forge operations to agents over [MCP](https://modelcontextprotocol.io) at `/mcp`, so an agent drives repositories, pull requests, stacks and verification checks through a first-party surface rather than by scraping.

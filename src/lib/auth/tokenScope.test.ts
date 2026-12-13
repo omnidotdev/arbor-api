@@ -7,6 +7,7 @@ import {
   scopeAllowsRepository,
   scopeAllowsWrite,
   scopeBoundsForRepository,
+  scopeCoversRepository,
 } from "./tokenScope";
 
 import type { RepositoryScope, TokenScope } from "./tokenScope";
@@ -181,5 +182,40 @@ describe("scopeAllowsPath", () => {
       repositories: [bound("repo-1", { pathPatterns: ["src/**"] })],
     };
     expect(scopeAllowsPath(scope, "repo-2", "src/index.ts")).toBe(false);
+  });
+});
+
+describe("scopeCoversRepository", () => {
+  test("unrestricted scope covers every repository", () => {
+    expect(scopeCoversRepository(UNRESTRICTED_SCOPE, "repo-1")).toBe(true);
+  });
+
+  test("a whole-repository bound covers it", () => {
+    const scope: TokenScope = {
+      permission: "write",
+      repositories: [bound("repo-1")],
+    };
+    expect(scopeCoversRepository(scope, "repo-1")).toBe(true);
+  });
+
+  test("a ref or path bound does not cover the repository", () => {
+    for (const extra of [
+      { refPatterns: ["refs/heads/agent/*"] },
+      { pathPatterns: ["src/**"] },
+    ]) {
+      const scope: TokenScope = {
+        permission: "write",
+        repositories: [bound("repo-1", extra)],
+      };
+      expect(scopeCoversRepository(scope, "repo-1")).toBe(false);
+    }
+  });
+
+  test("an unlisted repository fails closed", () => {
+    const scope: TokenScope = {
+      permission: "write",
+      repositories: [bound("repo-1")],
+    };
+    expect(scopeCoversRepository(scope, "repo-2")).toBe(false);
   });
 });
