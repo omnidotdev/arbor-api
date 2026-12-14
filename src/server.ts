@@ -47,6 +47,7 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
+import { safeYogaLogger } from "lib/logging/logSafeError";
 import { rateLimit } from "lib/middleware/rateLimit";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
 import { initializeSearchIndexes, search } from "lib/search";
@@ -240,6 +241,10 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // Yoga logs the original of every error it masks, and a failed query's
+      // carries its parameters (pull request and comment text, user details),
+      // so errors are logged safely
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         ...authenticationPlugin,

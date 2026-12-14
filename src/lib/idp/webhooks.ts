@@ -15,6 +15,7 @@ import { IDP_WEBHOOK_SECRET } from "lib/config/env.config";
 import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
 import { organizationTable, userTable } from "lib/db/schema";
+import { logSafeError } from "lib/logging/logSafeError";
 
 interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
@@ -81,7 +82,10 @@ const idpWebhook = new Elysia().post(
       set.status = 200;
       return { received: true };
     } catch (err) {
-      console.error("[IDP Webhook] Error processing webhook:", err);
+      console.error(
+        "[IDP Webhook] Error processing webhook:",
+        logSafeError(err),
+      );
       set.status = 500;
       return { error: "Internal Server Error" };
     }
@@ -128,7 +132,7 @@ async function handleOrganizationDeleted(
   } catch (err) {
     console.error(
       `[IDP Webhook] Failed to soft-delete organization ${organizationId}:`,
-      err,
+      logSafeError(err),
     );
     throw err;
   }
@@ -163,7 +167,7 @@ async function handleUserDeleted(payload: UserDeletedPayload): Promise<void> {
   } catch (err) {
     console.error(
       `[IDP Webhook] Failed to delete user for IDP user ${userId}:`,
-      err,
+      logSafeError(err),
     );
     throw err;
   }

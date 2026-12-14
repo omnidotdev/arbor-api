@@ -3,6 +3,7 @@ import { submitApplication } from "@omnidotdev/providers/events";
 
 import { AUTHZ_API_URL, AUTHZ_SERVICE_KEY } from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { StaffGate } from "@omnidotdev/providers";
 import type { SelectTesterApplication, SelectUser } from "lib/db/schema";
@@ -158,6 +159,6 @@ export const ensureStaffEnrollment = async ({
     );
   } catch (err) {
     // best-effort: staff auto-approval must never fail the request it runs in
-    console.warn("[arbor] Staff enrollment failed", err);
+    console.warn("[arbor] Staff enrollment failed", logSafeError(err));
   }
 };

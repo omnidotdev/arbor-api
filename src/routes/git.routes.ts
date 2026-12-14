@@ -42,6 +42,7 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import { logSafeError } from "lib/logging/logSafeError";
 import events from "lib/providers";
 
 import type { AuthenticatedGitCaller } from "lib/git";
@@ -689,7 +690,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
             dbPool,
           );
         } catch (error) {
-          console.error("[git] storage usage check failed:", error);
+          console.error(
+            "[git] storage usage check failed:",
+            logSafeError(error),
+          );
           set.status = 503;
           return {
             error: "Push is temporarily unavailable, try again shortly",
@@ -796,14 +800,20 @@ const gitRoutes = new Elysia({ prefix: "/git" })
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
-          console.error("[git] auto dependency discovery failed:", error),
+          console.error(
+            "[git] auto dependency discovery failed:",
+            logSafeError(error),
+          ),
         );
         void reconcileProjectMembership({
           observer: { id: gate.caller.user.id },
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
-          console.error("[git] auto project membership sync failed:", error),
+          console.error(
+            "[git] auto project membership sync failed:",
+            logSafeError(error),
+          ),
         );
       }
 

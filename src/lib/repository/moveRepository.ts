@@ -15,6 +15,7 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import { logSafeError } from "lib/logging/logSafeError";
 import events from "lib/providers";
 
 import type { dbPool } from "lib/db/db";
@@ -168,7 +169,10 @@ export const moveRepositoryInto = async ({
         slug: repository.slug,
       });
     } catch (error) {
-      console.error("[arbor] transfer storage check failed", error);
+      console.error(
+        "[arbor] transfer storage check failed",
+        logSafeError(error),
+      );
       return moveFailure(
         "The move is temporarily unavailable, try again shortly",
       );
@@ -259,7 +263,7 @@ export const moveRepositoryInto = async ({
   } catch (error) {
     // Put storage back where the unchanged row says it is
     if (ownerChanges) await relocate(newOwner, repository.slug, previousOwner);
-    console.error("[arbor] repository transfer failed", error);
+    console.error("[arbor] repository transfer failed", logSafeError(error));
     return moveFailure("Failed to move the repository");
   }
 

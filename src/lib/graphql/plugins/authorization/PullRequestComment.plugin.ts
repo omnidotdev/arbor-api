@@ -4,6 +4,7 @@ import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { InsertPullRequestComment } from "lib/db/schema";
 import type { PullRequestCommentAction } from "lib/graphql/plugins/subscriptions/topic";
@@ -147,7 +148,10 @@ const validateAndPublish = (
               )})`,
             )
             .catch((error) =>
-              console.error("[PullRequestComment] pg_notify failed:", error),
+              console.error(
+                "[PullRequestComment] pg_notify failed:",
+                logSafeError(error),
+              ),
             );
         });
 
