@@ -9,6 +9,7 @@ import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { JWTPayload } from "jose";
@@ -260,7 +261,7 @@ export const resolveUserFromToken = async (
     if (err instanceof AuthenticationError) {
       console.error(`[Auth] ${err.code}: ${err.message}`);
     } else {
-      console.error("[Auth] Unexpected error:", err);
+      console.error("[Auth] Unexpected error:", logSafeError(err));
     }
 
     return null;

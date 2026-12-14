@@ -19,6 +19,7 @@ import {
 } from "lib/dependencies";
 import { gitService } from "lib/git";
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
+import { logSafeError } from "lib/logging/logSafeError";
 import { pullRequestService } from "lib/pullRequest";
 import { createRepository } from "lib/repository";
 import { stackService } from "lib/stack";
@@ -663,7 +664,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           ownerUsername: result.ownerUsername,
         });
       } catch (err) {
-        console.error("[MCP] create_repository failed:", err);
+        console.error("[MCP] create_repository failed:", logSafeError(err));
         return errorResult("Failed to create repository");
       }
     },
@@ -697,7 +698,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           note: result.error,
         });
       } catch (err) {
-        console.error("[MCP] discover_dependencies failed:", err);
+        console.error("[MCP] discover_dependencies failed:", logSafeError(err));
         return errorResult("Failed to discover dependencies");
       }
     },
@@ -730,7 +731,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           note: result.error,
         });
       } catch (err) {
-        console.error("[MCP] reconcile_project_membership failed:", err);
+        console.error(
+          "[MCP] reconcile_project_membership failed:",
+          logSafeError(err),
+        );
         return errorResult("Failed to reconcile project membership");
       }
     },
@@ -760,7 +764,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         });
         return jsonResult({ affected });
       } catch (err) {
-        console.error("[MCP] repository_blast_radius failed:", err);
+        console.error(
+          "[MCP] repository_blast_radius failed:",
+          logSafeError(err),
+        );
         return errorResult("Failed to compute blast radius");
       }
     },
@@ -827,7 +834,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id, number: created.number });
       } catch (err) {
-        console.error("[MCP] create_pull_request failed:", err);
+        console.error("[MCP] create_pull_request failed:", logSafeError(err));
         return errorResult("Failed to create pull request");
       }
     },
@@ -881,12 +888,15 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             )}, ${JSON.stringify({ id: created.id, action: "CREATED" })})`,
           )
           .catch((error) =>
-            console.error("[MCP] comment notify failed:", error),
+            console.error("[MCP] comment notify failed:", logSafeError(error)),
           );
 
         return jsonResult({ id: created.id });
       } catch (err) {
-        console.error("[MCP] comment_on_pull_request failed:", err);
+        console.error(
+          "[MCP] comment_on_pull_request failed:",
+          logSafeError(err),
+        );
         return errorResult("Failed to add comment");
       }
     },
@@ -933,7 +943,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id });
       } catch (err) {
-        console.error("[MCP] create_stack failed:", err);
+        console.error("[MCP] create_stack failed:", logSafeError(err));
         return errorResult("Failed to create stack");
       }
     },
@@ -1022,7 +1032,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id });
       } catch (err) {
-        console.error("[MCP] create_change failed:", err);
+        console.error("[MCP] create_change failed:", logSafeError(err));
         return errorResult("Failed to create change");
       }
     },
@@ -1157,7 +1167,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: row.id });
       } catch (err) {
-        console.error("[MCP] report_verification_check failed:", err);
+        console.error(
+          "[MCP] report_verification_check failed:",
+          logSafeError(err),
+        );
         return errorResult("Failed to report verification check");
       }
     },

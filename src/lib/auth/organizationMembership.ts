@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 
 import { organizationMemberTable, organizationTable } from "lib/db/schema";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { dbPool } from "lib/db/db";
@@ -184,7 +185,10 @@ export const syncOrganizationMemberships = async (
     }
   } catch (err) {
     // Never block authentication on the mirror
-    console.warn("[Auth] Organization membership sync failed:", err);
+    console.warn(
+      "[Auth] Organization membership sync failed:",
+      logSafeError(err),
+    );
   }
 };
 
@@ -211,7 +215,10 @@ export const readOrganizationClaims = async (
 
     return toOrganizationClaims(rows as MembershipRow[], now);
   } catch (err) {
-    console.warn("[Auth] Organization membership read failed:", err);
+    console.warn(
+      "[Auth] Organization membership read failed:",
+      logSafeError(err),
+    );
     return [];
   }
 };

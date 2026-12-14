@@ -6,6 +6,7 @@ import {
 } from "lib/accountExport/accountExport.service";
 import { checkExportAuth, isUuid } from "lib/accountExport/auth";
 import { jsonStream } from "lib/accountExport/jsonStream";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { ArborExportOptions } from "lib/accountExport/accountExport.service";
 
@@ -71,7 +72,7 @@ export const createAccountExportRoutes = (deps: AccountExportRouteDeps) =>
           personalWorkspaceId,
         );
       } catch (error) {
-        console.error("[AccountExport] failed:", error);
+        console.error("[AccountExport] failed:", logSafeError(error));
         set.status = 500;
         return { error: "Account data is unavailable, try again later" };
       }
@@ -86,7 +87,10 @@ export const createAccountExportRoutes = (deps: AccountExportRouteDeps) =>
       // errors the stream instead: Gatekeeper sees a broken download, never a
       // silently truncated archive
       const body = jsonStream(document, (error) =>
-        console.error("[AccountExport] failed while streaming:", error),
+        console.error(
+          "[AccountExport] failed while streaming:",
+          logSafeError(error),
+        ),
       );
 
       return new Response(body, {

@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { Elysia } from "elysia";
 
+import { logSafeError } from "lib/logging/logSafeError";
 import { resolveMcpCaller } from "lib/mcp/auth";
 import { createArborMcpServer } from "lib/mcp/server";
 
@@ -59,7 +60,7 @@ const handleMcpRequest = async (request: Request): Promise<Response> => {
     return await transport.handleRequest(request);
   } catch (err) {
     // Never surface internals; log server-side and return a generic error
-    console.error("[MCP] Request handling failed:", err);
+    console.error("[MCP] Request handling failed:", logSafeError(err));
     return jsonRpcError(500, -32603, "Internal error");
   }
 };

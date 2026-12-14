@@ -8,6 +8,7 @@ import {
   personalAccessTokenRepositoryTable,
   personalAccessTokenTable,
 } from "lib/db/schema";
+import { logSafeError } from "lib/logging/logSafeError";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { RepositoryScope, TokenScope } from "lib/auth/tokenScope";
@@ -281,7 +282,7 @@ export const resolveUserFromPat = async (
       .set({ lastUsedAt: new Date().toISOString() })
       .where(eq(personalAccessTokenTable.id, row.id))
       .catch((err) =>
-        console.warn("[Auth] PAT lastUsedAt update failed:", err),
+        console.warn("[Auth] PAT lastUsedAt update failed:", logSafeError(err)),
       );
 
     // A token carries no IDP claims, so organization membership comes from the
@@ -291,7 +292,7 @@ export const resolveUserFromPat = async (
 
     return { user: row.user, organizations, scope };
   } catch (err) {
-    console.error("[Auth] PAT resolution error:", err);
+    console.error("[Auth] PAT resolution error:", logSafeError(err));
     return null;
   }
 };
