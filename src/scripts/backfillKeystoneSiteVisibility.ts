@@ -27,9 +27,8 @@
  *   DATABASE_URL=<arbor db url> bun run src/scripts/backfillKeystoneSiteVisibility.ts
  *   DATABASE_URL=<arbor db url> bun run src/scripts/backfillKeystoneSiteVisibility.ts --apply
  *
- * Make sure Fractal builds clone with minted read tokens before applying.
- * Until then they clone with the shared `fractal-builds` token, which reads
- * public repositories only, so a build fails once its repository is private.
+ * Fractal builds clone with read tokens minted for each repository and
+ * workspace, so a build keeps working when its repository turns private.
  * ========================================================================
  */
 

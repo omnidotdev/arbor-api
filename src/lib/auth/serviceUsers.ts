@@ -52,8 +52,8 @@ export interface ServiceUserDef {
    * every repository it can see.
    *
    * Only for a principal whose token never leaves the platform's own control
-   * plane. A token copied into tenant namespaces (as `fractal-builds`' is)
-   * must never mint: any tenant holding it could mint for every workspace
+   * plane. A token copied into tenant namespaces must never mint: any tenant
+   * holding it could mint for every workspace
    */
   mintsRepositoryReadTokens: boolean;
 }
@@ -78,22 +78,6 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patName: "keystone-publisher",
     patPermission: "write",
     actsForMembers: true,
-    mintsRepositoryReadTokens: false,
-  },
-  {
-    // Fractal's shared build reader. Its READ-only PAT is the per-host clone
-    // credential the platform copies into EVERY project namespace, so any
-    // tenant can read it; it therefore reaches only public repositories and
-    // never mints read tokens. It never writes and never acts for members. The
-    // identityProviderId is the Gatekeeper sub the gatekeeper-app seed pins for
-    // fractal-builds@omni.dev
-    identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
-    username: "fractal-builds",
-    name: "Fractal Builds",
-    email: "fractal-builds@omni.dev",
-    patName: "fractal-builds-read",
-    patPermission: "read",
-    actsForMembers: false,
     mintsRepositoryReadTokens: false,
   },
   {

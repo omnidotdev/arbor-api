@@ -46,18 +46,16 @@ describe("FIRST_PARTY_SERVICE_USERS", () => {
     expect(keystone?.patName).toBe("keystone-publisher");
   });
 
-  test("pins the Fractal build reader to its Gatekeeper sub, read-only", () => {
-    const fractal = FIRST_PARTY_SERVICE_USERS.find(
-      (d) => d.username === "fractal-builds",
-    );
-    // Must match gatekeeper-app FIRST_PARTY_SERVICE_USERS fractal-builds.id
-    expect(fractal?.identityProviderId).toBe(
-      "a62c31cb-2e76-4c3e-b1de-3766669398fd",
-    );
-    expect(fractal?.patPermission).toBe("read");
-    expect(fractal?.actsForMembers).toBe(false);
-    // its token sits in every project namespace, so it must never mint
-    expect(fractal?.mintsRepositoryReadTokens).toBe(false);
+  test("no longer seeds Fractal's retired shared build reader", () => {
+    // Its PAT was copied into every project namespace; builds now clone with
+    // read tokens minted per repository and workspace, and the PAT is revoked
+    expect(
+      FIRST_PARTY_SERVICE_USERS.some(
+        (d) =>
+          d.username === "fractal-builds" ||
+          d.identityProviderId === "a62c31cb-2e76-4c3e-b1de-3766669398fd",
+      ),
+    ).toBe(false);
   });
 
   test("the token minter is its own read-only principal with no Gatekeeper account", () => {
@@ -108,9 +106,10 @@ describe("isServiceUserWith", () => {
     expect(isServiceUserWith(keystone, "mintsRepositoryReadTokens")).toBe(
       false,
     );
-    // the shared build reader's token is in every tenant's namespace
+    // the retired shared build reader is no service user at all
     expect(isServiceUserWith(builds, "mintsRepositoryReadTokens")).toBe(false);
     expect(isServiceUserWith(builds, "actsForMembers")).toBe(false);
+    expect(isServiceUser(builds)).toBe(false);
     expect(isServiceUserWith(minter, "actsForMembers")).toBe(false);
     expect(
       isServiceUserWith({ identityProviderId: "someone" }, "actsForMembers"),
