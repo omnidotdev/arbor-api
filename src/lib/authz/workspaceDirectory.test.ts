@@ -129,4 +129,23 @@ describe("createWardenDirectory", () => {
       undecided.directory.rolesIn("sub-1", ["idp-ws-1"]),
     ).rejects.toThrow("without a decision");
   });
+
+  test("stops asking a failing Warden for a while, failing fast instead", async () => {
+    const { directory, requests } = directoryWith({
+      "/check/batch": { status: 503, body: {} },
+    });
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await expect(directory.rolesIn("sub-1", ["idp-ws-1"])).rejects.toThrow(
+        "503",
+      );
+    }
+    expect(requests).toHaveLength(5);
+
+    // The circuit is open: refused without another request
+    await expect(directory.rolesIn("sub-1", ["idp-ws-1"])).rejects.toThrow(
+      "circuit open",
+    );
+    expect(requests).toHaveLength(5);
+  });
 });

@@ -1,3 +1,4 @@
+import { CircuitBreaker } from "lib/authz";
 import { AUTHZ_API_URL, AUTHZ_SERVICE_KEY } from "lib/config/env.config";
 
 /** A workspace role, as the identity provider assigns it */
@@ -35,36 +36,41 @@ interface WardenDirectoryConfig {
   serviceKey: string | undefined;
   /** Seam for tests */
   fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
+  /** Trips after repeated failures; one per directory unless shared */
+  breaker?: CircuitBreaker;
 }
 
 /**
  * A directory backed by Warden, or null when Warden is not configured (the
  * service key lets Arbor ask about any user, which a user's own token could
- * not). Every failure (transport, a non-2xx answer, an unexpected body)
- * throws, so a caller never mistakes an outage for "a member of nothing"
+ * not). Every failure (transport, a non-2xx answer, an unexpected body, an
+ * open circuit) throws, so a caller never mistakes an outage for "a member of
+ * nothing"
  */
 export const createWardenDirectory = ({
   apiUrl,
   serviceKey,
   fetchFn = fetch,
+  breaker = new CircuitBreaker(),
 }: WardenDirectoryConfig): WorkspaceDirectory | null => {
   if (!apiUrl || !serviceKey) return null;
 
-  const post = async (path: string, body: unknown): Promise<unknown> => {
-    const response = await fetchFn(`${apiUrl.replace(/\/$/, "")}${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-service-key": serviceKey,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const post = (path: string, body: unknown): Promise<unknown> =>
+    breaker.execute(async () => {
+      const response = await fetchFn(`${apiUrl.replace(/\/$/, "")}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-service-key": serviceKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        throw new Error(`Warden ${path} answered ${response.status}`);
+      }
+      return response.json();
     });
-    if (!response.ok) {
-      throw new Error(`Warden ${path} answered ${response.status}`);
-    }
-    return response.json();
-  };
 
   return {
     rolesIn: async (identityProviderId, workspaceIds) => {

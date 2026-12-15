@@ -31,8 +31,10 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 30000;
 /**
  * Circuit breaker for AuthZ PDP calls.
  * Fails closed (denies access) when circuit is open to prevent security bypass.
+ * Every Warden client in Arbor wraps its calls in one, so an outage costs one
+ * fast refusal instead of a timeout per request
  */
-class CircuitBreaker {
+export class CircuitBreaker {
   private failures = 0;
   private state: "closed" | "open" | "half-open" = "closed";
   private lastFailure = 0;

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import {
   PAT_PREFIX,
@@ -109,7 +109,7 @@ describe("resolveUserFromPat", () => {
     expect(updated).toBe(true);
   });
 
-  test("refreshes the owner's memberships before reading them", async () => {
+  test("starts a refresh of the owner's memberships without waiting on it", async () => {
     const user = makeUser();
     const refreshed: string[] = [];
     const db = makeResolveDb({
@@ -118,12 +118,53 @@ describe("resolveUserFromPat", () => {
       expiresAt: null,
       user,
     });
-
-    await resolveUserFromPat(`${PAT_PREFIX}refresh`, db, async (owner) => {
+    let finishRefresh = () => {};
+    const slowRefresh = (owner: { id: string }) => {
       refreshed.push(owner.id);
-    });
+      return new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+    };
 
+    // Resolves while the refresh is still running
+    const resolved = await resolveUserFromPat(
+      `${PAT_PREFIX}refresh`,
+      db,
+      slowRefresh,
+    );
+
+    expect(resolved?.user.id).toBe(user.id);
     expect(refreshed).toEqual([user.id]);
+    finishRefresh();
+  });
+
+  test("a failed refresh never fails the token's request", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const user = makeUser();
+      const db = makeResolveDb({
+        id: "pat-1",
+        userId: user.id,
+        expiresAt: null,
+        user,
+      });
+
+      const resolved = await resolveUserFromPat(
+        `${PAT_PREFIX}refresh`,
+        db,
+        async () => {
+          throw new Error("Warden down");
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(resolved?.user.id).toBe(user.id);
+      expect(String(warn.mock.calls.at(-1)?.[0])).toContain(
+        "Workspace directory refresh failed",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("returns null for an unknown token", async () => {

@@ -330,8 +330,9 @@ const resolveBoundTokenScope = async (
  *
  * A PAT carries no IDP organization claims of its own, so `organizations` is
  * read from the membership mirror, written whenever this user resolves a
- * session token and refreshed from the workspace directory as the token is
- * used (`refreshTokenUserMemberships`). Membership older than the freshness
+ * session token and checked against the workspace directory, in the
+ * background, as the token is used (`refreshTokenUserMemberships`).
+ * Membership older than the freshness
  * window is dropped, so a user removed from an organization upstream loses
  * cached access rather than keeping it indefinitely.
  *
@@ -401,7 +402,14 @@ export const resolveUserFromPatOrThrow = async (
   if (scope.boundOrganizationId) {
     return { user: row.user, organizations: [], scope };
   }
-  await refreshMemberships(row.user);
+  // In the background: the refresh only ever drops, narrows, or keeps fresh
+  // a membership the mirror already holds, never grants one, so nothing this
+  // request reads has to wait on Warden. The next request sees its result
+  void Promise.resolve()
+    .then(() => refreshMemberships(row.user))
+    .catch((err) =>
+      console.warn("[Auth] Workspace directory refresh failed:", err),
+    );
   const organizations = await readOrganizationClaims(row.user.id, db);
 
   return { user: row.user, organizations, scope };
