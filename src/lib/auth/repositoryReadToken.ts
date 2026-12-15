@@ -27,7 +27,9 @@ import type { RepositorySummary } from "lib/git/gitAccess";
  * workspace revokes every token minted for it.
  *
  * Only a service user whose definition sets `mintsRepositoryReadTokens` may
- * mint, with its own unconfined token. A minted token cannot mint another
+ * mint, with its own unconfined token. That is a dedicated principal whose
+ * token stays in the platform's control plane, never the shared clone
+ * credential every project namespace holds. A minted token cannot mint another
  */
 
 /** Bounds a requested lifetime is clamped to, in seconds */
@@ -36,20 +38,29 @@ export const READ_TOKEN_TTL_SECONDS = { min: 300, max: 21_600 } as const;
 /** Longest accepted workspace id, well past any identity-provider id */
 const MAX_ORGANIZATION_ID_LENGTH = 256;
 
-/** Why a mint was refused, matching the GraphQL `extensions.code` vocabulary */
+/**
+ * Why a mint was refused, matching the GraphQL `extensions.code` vocabulary.
+ * A repository that does not exist and one the caller may not mint for (a
+ * personal repository, a deleted workspace, another workspace) share
+ * `NOT_FOUND`, so a refusal never tells the caller which repositories exist
+ * or where they live
+ */
 export type RepositoryReadTokenErrorCode =
   | "UNAUTHENTICATED"
   | "BAD_USER_INPUT"
-  | "NOT_FOUND"
-  | "FORBIDDEN";
+  | "NOT_FOUND";
+
+interface RepositoryReadTokenError {
+  code: RepositoryReadTokenErrorCode;
+  /** Safe to return to the caller */
+  message: string;
+  /** The precise cause, for the server log only, never the response */
+  reason: string;
+}
 
 export type MintRepositoryReadTokenResult =
   | { token: string; expiresAt: string; error: null }
-  | {
-      token: null;
-      expiresAt: null;
-      error: { code: RepositoryReadTokenErrorCode; message: string };
-    };
+  | { token: null; expiresAt: null; error: RepositoryReadTokenError };
 
 /** The authenticated caller and the scope of the credential it presented */
 export interface ReadTokenMinter {
@@ -80,11 +91,16 @@ export interface MintRepositoryReadTokenArgs {
 const refuse = (
   code: RepositoryReadTokenErrorCode,
   message: string,
+  reason: string = message,
 ): MintRepositoryReadTokenResult => ({
   token: null,
   expiresAt: null,
-  error: { code, message },
+  error: { code, message, reason },
 });
+
+/** The one refusal a caller sees for any repository it may not mint for */
+const notFound = (reason: string) =>
+  refuse("NOT_FOUND", "Repository not found", reason);
 
 /**
  * A requested lifetime as whole seconds within bounds, or null when it is
@@ -125,9 +141,9 @@ const resolveServedRepository = async (
  *
  * Refuses, in order: a caller that is not a minting service user presenting
  * its own unconfined token (`UNAUTHENTICATED`), a missing workspace id or a
- * non-numeric lifetime (`BAD_USER_INPUT`), a repository that does not exist
- * (`NOT_FOUND`), and a repository that is personal, in a deleted workspace, or
- * in a workspace other than `organizationId` (`FORBIDDEN`). Public
+ * non-numeric lifetime (`BAD_USER_INPUT`), and a repository that does not
+ * exist or is personal, in a deleted workspace, or in a workspace other than
+ * `organizationId` (all `NOT_FOUND`, the precise cause in `reason`). Public
  * repositories are minted for under the same rules, so the caller never has
  * to know a repository's visibility. Only the token's hash is stored
  */
@@ -150,7 +166,13 @@ export const mintRepositoryReadToken = async ({
     caller.scope.repositories !== null ||
     caller.scope.boundOrganizationId
   ) {
-    return refuse("UNAUTHENTICATED", "Invalid service credentials");
+    return refuse(
+      "UNAUTHENTICATED",
+      "Invalid service credentials",
+      caller
+        ? `user ${caller.user.id} may not mint with this token`
+        : "no credentials",
+    );
   }
 
   const workspaceId =
@@ -165,29 +187,22 @@ export const mintRepositoryReadToken = async ({
   }
 
   const slug = repo.replace(/\.git$/, "");
-  if (!owner || !slug) return refuse("NOT_FOUND", "Repository not found");
+  if (!owner || !slug) return notFound("empty repository path");
 
   const repository = await resolveRepository(owner, slug);
-  if (!repository) return refuse("NOT_FOUND", "Repository not found");
+  if (!repository) return notFound("no repository at this path");
 
   const organizationRowId = repository.organizationId;
-  if (!organizationRowId) {
-    return refuse("FORBIDDEN", "The repository does not belong to a workspace");
-  }
+  if (!organizationRowId) return notFound("personal repository");
 
   const organization = await db.query.organizationTable.findFirst({
     where: (table, { eq: eqOp }) => eqOp(table.id, organizationRowId),
     columns: { idpOrganizationId: true, deletedAt: true },
   });
-  if (
-    !organization ||
-    organization.deletedAt ||
-    organization.idpOrganizationId !== workspaceId
-  ) {
-    return refuse(
-      "FORBIDDEN",
-      "The repository does not belong to this workspace",
-    );
+  if (!organization) return notFound("workspace row missing");
+  if (organization.deletedAt) return notFound("workspace deleted");
+  if (organization.idpOrganizationId !== workspaceId) {
+    return notFound("repository is in another workspace");
   }
 
   const payload = await create({

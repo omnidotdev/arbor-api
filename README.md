@@ -86,21 +86,21 @@ It is idempotent (an unchanged visibility succeeds without a write). Refusals co
 
 Members can move a repository themselves with `transferRepository` (from the repository's settings in Arbor): an owner or admin of the workspace it is in (or the owner of a personal repository) who is also an owner or admin of the target. The move is the same as a product's. Every move keeps the old path in `repository_redirect`, so old links into the previous workspace redirect too: `movedRepository(ownerSlug, repoSlug)` answers where a repository that moved away from a path lives now, only to callers who may read it, and the app redirects old `/@<workspace>/<repo>` links there.
 
-Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at the permission the definition declares (`patPermission`): the Fractal build reader (`fractal-builds`) is read-only, and Fractal uses it only to mint build read tokens (below).
+Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at the permission the definition declares (`patPermission`). Fractal has two read-only principals: the shared build reader (`fractal-builds`), whose PAT is the clone credential copied into every project namespace and so reads public repositories only, and the token minter (`fractal-token-minter`), whose PAT stays in Fractal's control plane and is the only credential that mints build read tokens (below). The minter has no Gatekeeper account, so its PAT is the only way to act as it. Like every service user that reaches git while Arbor is pre-launch, its local user id (printed by the mint script) must be on `ARBOR_BETA_WHITELIST_USER_IDS`, since minted tokens act as it.
 
 ### Build read tokens
 
-A build platform reads a workspace's repository with a short-lived token minted for that repository and workspace, not with its own credential. Only a service user whose definition sets `mintsRepositoryReadTokens` (today `fractal-builds`) can mint, with its own unconfined token:
+A build platform reads a workspace's repository with a short-lived token minted for that repository and workspace, not with its own credential. Only a service user whose definition sets `mintsRepositoryReadTokens` (today `fractal-token-minter`, never a credential a tenant can read) can mint, with its own unconfined token:
 
 ```sh
 curl -X POST https://<api host>/internal/repositories/<owner>/<repo>/read-tokens \
-  -H "Authorization: Bearer <fractal-builds PAT>" \
+  -H "Authorization: Bearer <fractal-token-minter PAT>" \
   -H "Content-Type: application/json" \
   -d '{ "organizationId": "<workspace id>", "ttlSeconds": 3600 }'
 # 200 { "token": "arbor_pat_...", "expiresAt": "2026-12-15T05:00:00.000Z" }
 ```
 
-`<owner>/<repo>` is the clone path (a trailing `.git` is ignored, and a moved repository's old path works), and `organizationId` is the workspace's identity-provider id, which must be the repository's workspace. `ttlSeconds` is clamped to 300 to 21600. Errors are `{ error, code }`: 401 `UNAUTHENTICATED` (not a minting service token), 400 `BAD_USER_INPUT` (missing workspace id, non-numeric lifetime, or no JSON body), 404 `NOT_FOUND` (no such repository), 403 `FORBIDDEN` (a personal repository, or another or a deleted workspace), and 503 `UNAVAILABLE` (retry). Public repositories are minted for under the same rules.
+`<owner>/<repo>` is the clone path (a trailing `.git` is ignored, and a moved repository's old path works), and `organizationId` is the workspace's identity-provider id, which must be the repository's workspace. `ttlSeconds` is clamped to 300 to 21600. Errors are `{ error, code }`: 401 `UNAUTHENTICATED` (not a minting service token), 400 `BAD_USER_INPUT` (missing workspace id, non-numeric lifetime, or no JSON body), 404 `NOT_FOUND` (no such repository, or a personal repository, or one in another or a deleted workspace: deliberately one answer, so a refusal never reveals which repositories exist or where; the precise cause is logged server-side as `read_token_refused`), and 503 `UNAVAILABLE` (retry). Public repositories are minted for under the same rules.
 
 The token is read-only and confined to that one repository, which it reads (private or not) over git smart HTTP as the Basic-auth password with any username, and as a bearer token on the repository's REST reads. It never pushes, never runs a mutation, and cannot mint another token. Its workspace is checked on every use, so moving the repository to another workspace revokes it at once. Expired minted tokens are deleted every 15 minutes. The database-backed tests for this run when `READ_TOKEN_TEST_DATABASE_URL` points at a throwaway database (its tables are truncated).
 

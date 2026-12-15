@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { createInternalRoutes } from "./internal.routes";
 
@@ -16,7 +16,7 @@ import type { InternalRouteDeps } from "./internal.routes";
  */
 
 const caller: ReadTokenMinter = {
-  user: { id: "fractal-builds-row", identityProviderId: "builds-sub" },
+  user: { id: "token-minter-row", identityProviderId: "minter-sub" },
   scope: { permission: "read", repositories: null },
 };
 
@@ -49,10 +49,11 @@ const minted: MintRepositoryReadTokenResult = {
 
 const refused = (
   code: RepositoryReadTokenErrorCode,
+  reason = `cause of ${code}`,
 ): MintRepositoryReadTokenResult => ({
   token: null,
   expiresAt: null,
-  error: { code, message: `refused: ${code}` },
+  error: { code, message: `refused: ${code}`, reason },
 });
 
 describe("POST /internal/repositories/:owner/:repo/read-tokens", () => {
@@ -118,23 +119,69 @@ describe("POST /internal/repositories/:owner/:repo/read-tokens", () => {
   });
 
   test("maps each refusal to its status and code", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     const expected: Array<[RepositoryReadTokenErrorCode, number]> = [
       ["UNAUTHENTICATED", 401],
       ["BAD_USER_INPUT", 400],
       ["NOT_FOUND", 404],
-      ["FORBIDDEN", 403],
     ];
 
-    for (const [code, status] of expected) {
-      const response = await post({
-        authenticate: async () => caller,
-        mint: async () => refused(code),
-      });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({
-        error: `refused: ${code}`,
-        code,
-      });
+    try {
+      for (const [code, status] of expected) {
+        const response = await post({
+          authenticate: async () => caller,
+          mint: async () => refused(code),
+        });
+        expect(response.status).toBe(status);
+        expect(await response.json()).toEqual({
+          error: `refused: ${code}`,
+          code,
+        });
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("logs why a mint was refused, and never says so in the response", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const responses = [];
+      for (const reason of [
+        "no repository at this path",
+        "repository is in another workspace",
+      ]) {
+        const response = await post({
+          authenticate: async () => caller,
+          mint: async () => refused("NOT_FOUND", reason),
+        });
+        responses.push({
+          status: response.status,
+          body: await response.json(),
+        });
+      }
+
+      // a missing repository and one in another workspace look the same
+      expect(responses[0]).toEqual(responses[1]);
+      expect(JSON.stringify(responses)).not.toContain("workspace");
+
+      const logged = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(logged).toEqual([
+        expect.objectContaining({
+          type: "read_token_refused",
+          code: "NOT_FOUND",
+          reason: "no repository at this path",
+          owner: "publisher",
+          repo: "site-demo.git",
+          organizationId: "idp-ws-1",
+        }),
+        expect.objectContaining({
+          reason: "repository is in another workspace",
+        }),
+      ]);
+    } finally {
+      warn.mockRestore();
     }
   });
 

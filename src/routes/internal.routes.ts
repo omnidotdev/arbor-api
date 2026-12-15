@@ -18,7 +18,6 @@ const ERROR_STATUS: Record<RepositoryReadTokenErrorCode, number> = {
   UNAUTHENTICATED: 401,
   BAD_USER_INPUT: 400,
   NOT_FOUND: 404,
-  FORBIDDEN: 403,
 };
 
 /** Challenge sent with every 401 */
@@ -101,6 +100,21 @@ const handleMint = async (
   });
 
   if (result.error) {
+    // The precise cause stays here: the response never says whether a
+    // repository exists or which workspace it is in
+    console.warn(
+      JSON.stringify({
+        type: "read_token_refused",
+        code: result.error.code,
+        reason: result.error.reason,
+        owner: params.owner,
+        repo: params.repo,
+        organizationId:
+          typeof body.organizationId === "string"
+            ? body.organizationId.slice(0, 256)
+            : null,
+      }),
+    );
     set.status = ERROR_STATUS[result.error.code];
     if (result.error.code === "UNAUTHENTICATED")
       set.headers["WWW-Authenticate"] = BEARER_REALM;
@@ -121,9 +135,11 @@ const handleMint = async (
  * Mints a read token for one workspace repository (see
  * `lib/auth/repositoryReadToken`). `:repo` may carry a trailing `.git`.
  * Responds 200 `{ token, expiresAt }` (ISO 8601), or `{ error, code }` with
- * 401 UNAUTHENTICATED, 400 BAD_USER_INPUT, 404 NOT_FOUND, 403 FORBIDDEN, or
- * 503 UNAVAILABLE (retry). The credential is checked before the body is read,
- * so an unauthenticated caller learns nothing about the request it sent
+ * 401 UNAUTHENTICATED, 400 BAD_USER_INPUT, 404 NOT_FOUND (no such repository
+ * or not one this workspace may read, deliberately indistinguishable; the
+ * cause is logged), or 503 UNAVAILABLE (retry). The credential is checked
+ * before the body is read, so an unauthenticated caller learns nothing about
+ * the request it sent
  */
 export const createInternalRoutes = ({
   authenticate = authenticateServiceToken,

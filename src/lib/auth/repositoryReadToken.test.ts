@@ -25,11 +25,11 @@ import type {
   ReadTokenMinter,
 } from "./repositoryReadToken";
 
-/** The Fractal build reader, presenting its own unconfined read token */
-const builds: ReadTokenMinter = {
+/** Fractal's token minter, presenting its own unconfined read token */
+const minter: ReadTokenMinter = {
   user: {
-    id: "fractal-builds-row",
-    identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
+    id: "token-minter-row",
+    identityProviderId: "5284986e-0655-4897-b2a3-20795589ed93",
   },
   scope: { permission: "read", repositories: null },
 };
@@ -70,7 +70,7 @@ const runMint = async (
   } as unknown as NonNullable<MintRepositoryReadTokenArgs["db"]>;
 
   const result = await mintRepositoryReadToken({
-    caller: builds,
+    caller: minter,
     owner: "publisher",
     repo: "site-demo.git",
     organizationId: "idp-workspace-1",
@@ -113,14 +113,14 @@ describe("mintRepositoryReadToken", () => {
     expect(resolvedPaths).toEqual(["publisher/site-demo"]);
     expect(created).toHaveLength(1);
     const [args] = created;
-    expect(args?.observer).toEqual({ id: "fractal-builds-row" });
+    expect(args?.observer).toEqual({ id: "token-minter-row" });
     expect(args?.permission).toBe("read");
     expect(args?.repositoryIds).toEqual(["repo-1"]);
     expect(args?.expiresInSeconds).toBe(3600);
     // bound to the organization row, the id the repository carries
     expect(args?.boundOrganizationId).toBe("org-row-1");
     // the minter's own scope travels, so a confined caller is refused there too
-    expect(args?.callerScope).toBe(builds.scope);
+    expect(args?.callerScope).toBe(minter.scope);
   });
 
   test("mints for a public repository under the same rules", async () => {
@@ -143,6 +143,17 @@ describe("mintRepositoryReadToken", () => {
     const cases: Array<[string, ReadTokenMinter | null]> = [
       ["no caller", null],
       [
+        // its token is the clone credential every project namespace holds
+        "the shared build reader",
+        {
+          user: {
+            id: "fractal-builds-row",
+            identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
+          },
+          scope: UNRESTRICTED_SCOPE,
+        },
+      ],
+      [
         "a service user without the flag",
         {
           user: {
@@ -162,7 +173,7 @@ describe("mintRepositoryReadToken", () => {
       [
         "the minter presenting a confined token",
         {
-          user: builds.user,
+          user: minter.user,
           scope: {
             permission: "read",
             repositories: [
@@ -174,7 +185,7 @@ describe("mintRepositoryReadToken", () => {
       [
         "the minter presenting a minted token",
         {
-          user: builds.user,
+          user: minter.user,
           scope: {
             permission: "read",
             repositories: [
@@ -217,49 +228,52 @@ describe("mintRepositoryReadToken", () => {
     }
   });
 
-  test("refuses a missing repository with NOT_FOUND", async () => {
-    const { result, created } = await runMint({}, { repository: null });
-    expect(result.error?.code).toBe("NOT_FOUND");
-    expect(created).toEqual([]);
-  });
-
-  describe("refuses with FORBIDDEN", () => {
-    test("a personal repository", async () => {
-      const { result, created } = await runMint(
-        {},
+  describe("refuses every repository it may not mint for with the same NOT_FOUND", () => {
+    const cases: Array<[string, Parameters<typeof runMint>[1], string]> = [
+      [
+        "a missing repository",
+        { repository: null },
+        "no repository at this path",
+      ],
+      [
+        "a personal repository",
         { repository: { ...siteRepository, organizationId: null } },
-      );
-      expect(result.error?.code).toBe("FORBIDDEN");
-      expect(created).toEqual([]);
-    });
-
-    test("a repository in another workspace", async () => {
-      const { result, created } = await runMint(
-        {},
+        "personal repository",
+      ],
+      [
+        "a repository in another workspace",
         {
           organization: {
             idpOrganizationId: "idp-other-workspace",
             deletedAt: null,
           },
         },
-      );
-      expect(result.error?.code).toBe("FORBIDDEN");
-      expect(created).toEqual([]);
-    });
-
-    test("a repository in a deleted workspace", async () => {
-      const { result, created } = await runMint(
-        {},
+        "repository is in another workspace",
+      ],
+      [
+        "a repository in a deleted workspace",
         {
           organization: {
             idpOrganizationId: "idp-workspace-1",
             deletedAt: new Date().toISOString(),
           },
         },
-      );
-      expect(result.error?.code).toBe("FORBIDDEN");
-      expect(created).toEqual([]);
-    });
+        "workspace deleted",
+      ],
+    ];
+
+    for (const [label, fixture, reason] of cases) {
+      test(label, async () => {
+        const { result, created } = await runMint({}, fixture);
+        // the caller sees one refusal; only the log tells them apart
+        expect(result.error).toEqual({
+          code: "NOT_FOUND",
+          message: "Repository not found",
+          reason,
+        });
+        expect(created).toEqual([]);
+      });
+    }
   });
 });
 
@@ -337,8 +351,8 @@ const TEST_DATABASE_URL = process.env.READ_TOKEN_TEST_DATABASE_URL;
 describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
   let pool: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
-  const ids = { builds: "", repo: "", workspace: "", otherWorkspace: "" };
-  let minter: ReadTokenMinter;
+  const ids = { minter: "", repo: "", workspace: "", otherWorkspace: "" };
+  let caller: ReadTokenMinter;
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: TEST_DATABASE_URL });
@@ -354,14 +368,14 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
     const names = tables.rows.map((row) => `"${row.tablename}"`).join(", ");
     if (names) await db.execute(sql.raw(`truncate ${names} cascade`));
 
-    const [buildsRow, publisher] = await db
+    const [minterRow, publisher] = await db
       .insert(schema.userTable)
       .values([
         {
-          identityProviderId: builds.user.identityProviderId,
-          name: "Fractal Builds",
-          username: "fractal-builds",
-          email: "fractal-builds@example.test",
+          identityProviderId: minter.user.identityProviderId,
+          name: "Fractal Token Minter",
+          username: "fractal-token-minter",
+          email: "fractal-token-minter@example.test",
         },
         {
           identityProviderId: "55555555-5555-4555-8555-555555555555",
@@ -389,12 +403,12 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
       })
       .returning();
 
-    ids.builds = buildsRow!.id;
+    ids.minter = minterRow!.id;
     ids.repo = repo!.id;
     ids.workspace = workspace!.id;
     ids.otherWorkspace = otherWorkspace!.id;
-    minter = {
-      user: buildsRow!,
+    caller = {
+      user: minterRow!,
       scope: { permission: "read", repositories: null },
     };
   });
@@ -408,7 +422,7 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
 
   const mint = (organizationId = "idp-workspace-1") =>
     mintRepositoryReadToken({
-      caller: minter,
+      caller,
       owner: "publisher",
       repo: "site-demo.git",
       organizationId,
@@ -434,7 +448,7 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
     expect(stored?.permission).toBe("read");
 
     const resolved = await resolveUserFromPat(result.token!, typedDb());
-    expect(resolved?.user.id).toBe(ids.builds);
+    expect(resolved?.user.id).toBe(ids.minter);
     expect(resolved?.scope.boundOrganizationId).toBe(ids.workspace);
 
     const summary = {
@@ -451,16 +465,16 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
         resolved!.scope,
       ),
     ).toBe(true);
-    // the build reader on its own reads nothing private here
+    // the minter on its own reads nothing private here
     expect(await canReadRepository(resolved!.user, summary, typedDb())).toBe(
       false,
     );
   });
 
   test("refuses another workspace and a missing repository", async () => {
-    expect((await mint("idp-workspace-2")).error?.code).toBe("FORBIDDEN");
+    expect((await mint("idp-workspace-2")).error?.code).toBe("NOT_FOUND");
     const missing = await mintRepositoryReadToken({
-      caller: minter,
+      caller,
       owner: "publisher",
       repo: "no-such-repo",
       organizationId: "idp-workspace-1",
@@ -508,7 +522,7 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
     const [userToken] = await db
       .insert(schema.personalAccessTokenTable)
       .values({
-        userId: ids.builds,
+        userId: ids.minter,
         name: "expired user token",
         tokenHash: "user-token-hash",
         tokenPrefix: "arbor_pat_user",
@@ -518,7 +532,7 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
     const live = await mint();
     expect(live.error).toBeNull();
     await db.insert(schema.personalAccessTokenTable).values({
-      userId: ids.builds,
+      userId: ids.minter,
       name: "expired build read",
       tokenHash: "expired-minted-hash",
       tokenPrefix: "arbor_pat_old",

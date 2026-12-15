@@ -49,7 +49,11 @@ export interface ServiceUserDef {
    * Whether this principal may mint short-lived read tokens for one workspace
    * repository at a time (`POST /internal/repositories/:owner/:repo/read-tokens`).
    * A build platform uses these instead of a long-lived credential that reads
-   * every repository it can see
+   * every repository it can see.
+   *
+   * Only for a principal whose token never leaves the platform's own control
+   * plane. A token copied into tenant namespaces (as `fractal-builds`' is)
+   * must never mint: any tenant holding it could mint for every workspace
    */
   mintsRepositoryReadTokens: boolean;
 }
@@ -77,17 +81,37 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     mintsRepositoryReadTokens: false,
   },
   {
-    // Fractal's build reader. With its READ-only PAT the platform mints a
-    // short-lived read token for one workspace repository at a time, bound to
-    // the workspace whose project builds from it (see mintRepositoryReadToken),
-    // so a project namespace holds a credential for its own source only. It
-    // never writes and never acts for members. The identityProviderId is the
-    // Gatekeeper sub the gatekeeper-app seed pins for fractal-builds@omni.dev
+    // Fractal's shared build reader. Its READ-only PAT is the per-host clone
+    // credential the platform copies into EVERY project namespace, so any
+    // tenant can read it; it therefore reaches only public repositories and
+    // never mints read tokens. It never writes and never acts for members. The
+    // identityProviderId is the Gatekeeper sub the gatekeeper-app seed pins for
+    // fractal-builds@omni.dev
     identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
     username: "fractal-builds",
     name: "Fractal Builds",
     email: "fractal-builds@omni.dev",
     patName: "fractal-builds-read",
+    patPermission: "read",
+    actsForMembers: false,
+    mintsRepositoryReadTokens: false,
+  },
+  {
+    // Fractal's read-token minter. The platform's control plane alone holds
+    // its PAT (never distributed to a project namespace) and uses it to mint a
+    // short-lived read token for one workspace repository at a time, bound to
+    // the workspace whose project builds from it (see mintRepositoryReadToken),
+    // so a project namespace receives a credential for its own source only.
+    // Its PAT reads nothing private by itself (it owns no repository and
+    // belongs to no workspace), never writes, and never acts for members.
+    // There is deliberately no Gatekeeper account behind this identityProviderId
+    // (a fixed random id, not a Gatekeeper sub): nobody can sign in as it, so
+    // its PAT is the only way to act as it
+    identityProviderId: "5284986e-0655-4897-b2a3-20795589ed93",
+    username: "fractal-token-minter",
+    name: "Fractal Token Minter",
+    email: "fractal-token-minter@omni.dev",
+    patName: "fractal-token-minter",
     patPermission: "read",
     actsForMembers: false,
     mintsRepositoryReadTokens: true,
