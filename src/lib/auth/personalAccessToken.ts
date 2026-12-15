@@ -2,7 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 
-import { readOrganizationClaims } from "lib/auth/organizationMembership";
+import {
+  readOrganizationClaims,
+  refreshTokenUserMemberships,
+} from "lib/auth/organizationMembership";
 import { dbPool } from "lib/db/db";
 import {
   personalAccessTokenRepositoryTable,
@@ -27,6 +30,12 @@ const MS_PER_DAY = 86_400_000;
 
 /** Database surface required to resolve a PAT to a user */
 type PatResolveDb = Pick<typeof dbPool, "query" | "update">;
+
+/** Bring a token user's mirrored memberships up to date before they are read */
+type MembershipRefresh = (user: {
+  id: string;
+  identityProviderId: string;
+}) => Promise<void>;
 
 /** Whether a raw credential is (claims to be) a personal access token */
 export const isPersonalAccessToken = (token: string): boolean =>
@@ -320,21 +329,24 @@ const resolveBoundTokenScope = async (
  * `lastUsedAt` best-effort (a failure there never blocks authentication).
  *
  * A PAT carries no IDP organization claims of its own, so `organizations` is
- * read from the membership mirror written whenever this user last resolved a
- * session token. Membership older than the freshness window is dropped, so a
- * user removed from an organization upstream loses cached access rather than
- * keeping it indefinitely.
+ * read from the membership mirror, written whenever this user resolves a
+ * session token and refreshed from the workspace directory as the token is
+ * used (`refreshTokenUserMemberships`). Membership older than the freshness
+ * window is dropped, so a user removed from an organization upstream loses
+ * cached access rather than keeping it indefinitely.
  *
  * @param token - Raw credential (the git Basic-auth password)
  * @param db - Database surface (defaults to the pool)
+ * @param refreshMemberships - Seam for tests; defaults to the directory refresh
  * @returns The resolved user with empty org claims, or null when invalid
  */
 export const resolveUserFromPat = async (
   token: string,
   db: PatResolveDb = dbPool,
+  refreshMemberships: MembershipRefresh = refreshTokenUserMemberships,
 ): Promise<ResolvedUser | null> => {
   try {
-    return await resolveUserFromPatOrThrow(token, db);
+    return await resolveUserFromPatOrThrow(token, db, refreshMemberships);
   } catch (err) {
     console.error("[Auth] PAT resolution error:", err);
     return null;
@@ -349,6 +361,7 @@ export const resolveUserFromPat = async (
 export const resolveUserFromPatOrThrow = async (
   token: string,
   db: PatResolveDb = dbPool,
+  refreshMemberships: MembershipRefresh = refreshTokenUserMemberships,
 ): Promise<ResolvedUser | null> => {
   if (!isPersonalAccessToken(token)) return null;
 
@@ -381,12 +394,15 @@ export const resolveUserFromPatOrThrow = async (
     .catch((err) => console.warn("[Auth] PAT lastUsedAt update failed:", err));
 
   // A token carries no IDP claims, so organization membership comes from the
-  // mirror written on session login (see organizationMembership). Without
-  // this, org-membership-derived access is unavailable to every token. A
-  // bound token acts on its binding alone, never on its owner's memberships
-  const organizations = scope.boundOrganizationId
-    ? []
-    : await readOrganizationClaims(row.user.id, db);
+  // mirror written on session login and refreshed from the directory here
+  // (see organizationMembership). Without this, org-membership-derived access
+  // is unavailable to every token. A bound token acts on its binding alone,
+  // never on its owner's memberships
+  if (scope.boundOrganizationId) {
+    return { user: row.user, organizations: [], scope };
+  }
+  await refreshMemberships(row.user);
+  const organizations = await readOrganizationClaims(row.user.id, db);
 
   return { user: row.user, organizations, scope };
 };

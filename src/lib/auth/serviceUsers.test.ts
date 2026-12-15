@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   FIRST_PARTY_SERVICE_USERS,
+  isServiceUser,
   isServiceUserWith,
 } from "lib/auth/serviceUsers";
 
@@ -115,5 +116,14 @@ describe("isServiceUserWith", () => {
       isServiceUserWith({ identityProviderId: "someone" }, "actsForMembers"),
     ).toBe(false);
     expect(isServiceUserWith(null, "mintsRepositoryReadTokens")).toBe(false);
+  });
+});
+
+describe("isServiceUser", () => {
+  test("matches every first-party service user and no one else", () => {
+    for (const def of FIRST_PARTY_SERVICE_USERS) {
+      expect(isServiceUser(def)).toBe(true);
+    }
+    expect(isServiceUser({ identityProviderId: "someone" })).toBe(false);
   });
 });

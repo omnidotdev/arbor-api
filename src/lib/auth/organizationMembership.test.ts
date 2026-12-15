@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
 import { sql } from "drizzle-orm";
@@ -15,6 +15,7 @@ import {
   SYNC_THROTTLE_MS,
   isMembershipFresh,
   readOrganizationClaims,
+  refreshMembershipsFromDirectory,
   removeOrganizationMembership,
   removeOrganizationMemberships,
   shouldSync,
@@ -25,6 +26,19 @@ import {
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { SQL } from "drizzle-orm";
+import type {
+  WorkspaceDirectory,
+  WorkspaceRole,
+} from "lib/authz/workspaceDirectory";
+
+/** A directory listing exactly these workspaces, at these roles */
+const directoryListing = (
+  workspaces: Record<string, WorkspaceRole>,
+): WorkspaceDirectory => ({
+  workspacesOf: async () => Object.keys(workspaces),
+  rolesIn: async (_sub, ids) =>
+    new Map(ids.map((id) => [id, workspaces[id] ?? "member"])),
+});
 
 describe("isMembershipFresh", () => {
   const now = Date.parse("2026-07-29T12:00:00.000Z");
@@ -259,6 +273,126 @@ describe("syncOrganizationMemberships pruning", () => {
 
     expect(calls.deletes).toHaveLength(0);
     expect(calls.upserts).toHaveLength(0);
+  });
+});
+
+describe("refreshMembershipsFromDirectory", () => {
+  const now = Date.parse("2026-07-29T12:00:00.000Z");
+  const syncStart = new Date(now).toISOString();
+  const tokenUser = (id: string) => ({ id, identityProviderId: `sub-${id}` });
+
+  test("confirms the known workspaces the directory lists, at its role, and drops the rest", async () => {
+    const { db, calls } = syncDb([
+      { id: "org-row-a", idpOrganizationId: "idp-a" },
+    ]);
+
+    await refreshMembershipsFromDirectory(
+      tokenUser("refresh-user-1"),
+      db,
+      directoryListing({ "idp-a": "owner", "idp-unknown": "member" }),
+      now,
+    );
+
+    expect(calls.upserts).toEqual([
+      {
+        userId: "refresh-user-1",
+        organizationId: "org-row-a",
+        roles: ["owner"],
+        syncedAt: syncStart,
+      },
+    ]);
+    const { sql: text, params } = render(calls.deletes[0]!);
+    expect(text).toContain("not in");
+    expect(params).toEqual(["refresh-user-1", syncStart, "org-row-a"]);
+  });
+
+  test("a user the directory lists nowhere loses every mirrored workspace", async () => {
+    const { db, calls } = syncDb([]);
+
+    await refreshMembershipsFromDirectory(
+      tokenUser("refresh-user-2"),
+      db,
+      directoryListing({}),
+      now,
+    );
+
+    expect(calls.upserts).toHaveLength(0);
+    expect(render(calls.deletes[0]!).params).toEqual([
+      "refresh-user-2",
+      syncStart,
+    ]);
+  });
+
+  test("a directory outage writes nothing, so the existing rows keep serving", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const [i, directory] of [
+        {
+          workspacesOf: async () => {
+            throw new Error("Warden /list-objects answered 503");
+          },
+          rolesIn: async () => new Map(),
+        },
+        {
+          workspacesOf: async () => ["idp-a"],
+          rolesIn: async () => {
+            throw new Error("Warden /check/batch answered 503");
+          },
+        },
+      ].entries()) {
+        const { db, calls } = syncDb([
+          { id: "org-row-a", idpOrganizationId: "idp-a" },
+        ]);
+
+        await refreshMembershipsFromDirectory(
+          tokenUser(`refresh-user-outage-${i}`),
+          db,
+          directory as WorkspaceDirectory,
+          now,
+        );
+
+        expect(calls.deletes).toHaveLength(0);
+        expect(calls.upserts).toHaveLength(0);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("without a directory nothing is looked up or written", async () => {
+    const { db, calls } = syncDb([]);
+    await refreshMembershipsFromDirectory(
+      tokenUser("refresh-user-3"),
+      db,
+      null,
+      now,
+    );
+    expect(calls.deletes).toHaveLength(0);
+  });
+
+  test("looks a user up at most once per throttle window", async () => {
+    let lookups = 0;
+    const counting: WorkspaceDirectory = {
+      workspacesOf: async () => {
+        lookups++;
+        return [];
+      },
+      rolesIn: async () => new Map(),
+    };
+    const { db } = syncDb([]);
+    const user = tokenUser("refresh-user-4");
+
+    await refreshMembershipsFromDirectory(user, db, counting, now);
+    await refreshMembershipsFromDirectory(user, db, counting, now + 1000);
+    expect(lookups).toBe(1);
+
+    await refreshMembershipsFromDirectory(
+      user,
+      db,
+      counting,
+      now + SYNC_THROTTLE_MS + 1,
+    );
+    expect(lookups).toBe(2);
   });
 });
 
@@ -624,6 +758,52 @@ describe.skipIf(!TEST_DATABASE_URL)("membership against Postgres", () => {
     );
 
     expect(await memberRows(racer!.id)).toEqual([createdWorkspace]);
+  });
+
+  test("a token owner who has not signed in for over a week keeps the workspace through the directory", async () => {
+    const [dormant] = await db
+      .insert(schema.userTable)
+      .values({
+        identityProviderId: "66666668-6666-4666-8666-666666666666",
+        name: "dormant",
+        username: "membership-dormant",
+        email: "dormant@example.test",
+      })
+      .returning();
+    // last confirmed by a session eight days ago
+    await db.insert(schema.organizationMemberTable).values({
+      userId: dormant!.id,
+      organizationId: ids.workspace,
+      roles: ["owner"],
+      syncedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    expect(await readOrganizationClaims(dormant!.id, typed())).toEqual([]);
+
+    const refreshDb =
+      typed<Parameters<typeof refreshMembershipsFromDirectory>[1]>();
+    const at = Date.now();
+    await refreshMembershipsFromDirectory(
+      dormant!,
+      refreshDb,
+      directoryListing({ "idp-membership-ws": "owner" }),
+      at,
+    );
+
+    const claims = await readOrganizationClaims(dormant!.id, typed());
+    expect(claims.map((c) => [c.id, c.roles])).toEqual([
+      ["idp-membership-ws", ["owner"]],
+    ]);
+    expect(await reads(dormant!.id)).toEqual(both);
+
+    // removed upstream: the next refresh drops it, event or no event
+    await refreshMembershipsFromDirectory(
+      dormant!,
+      refreshDb,
+      directoryListing({}),
+      at + SYNC_THROTTLE_MS + 1,
+    );
+    expect(await reads(dormant!.id)).toEqual(neither);
+    expect(await memberRows(dormant!.id)).toEqual([]);
   });
 
   test("deleting the workspace removes only its memberships", async () => {

@@ -109,6 +109,23 @@ describe("resolveUserFromPat", () => {
     expect(updated).toBe(true);
   });
 
+  test("refreshes the owner's memberships before reading them", async () => {
+    const user = makeUser();
+    const refreshed: string[] = [];
+    const db = makeResolveDb({
+      id: "pat-1",
+      userId: user.id,
+      expiresAt: null,
+      user,
+    });
+
+    await resolveUserFromPat(`${PAT_PREFIX}refresh`, db, async (owner) => {
+      refreshed.push(owner.id);
+    });
+
+    expect(refreshed).toEqual([user.id]);
+  });
+
   test("returns null for an unknown token", async () => {
     const db = makeResolveDb(undefined);
     const resolved = await resolveUserFromPat(`${PAT_PREFIX}unknown`, db);
@@ -678,7 +695,14 @@ describe("resolveUserFromPat with a workspace-bound read token", () => {
     const counters = { membershipReads: 0, repositoryReads: 0 };
     const db = makeBoundDb(boundRow(user), inWorkspace, counters);
 
-    const resolved = await resolveUserFromPat(`${PAT_PREFIX}bound`, db);
+    const refreshed: string[] = [];
+    const resolved = await resolveUserFromPat(
+      `${PAT_PREFIX}bound`,
+      db,
+      async (owner) => {
+        refreshed.push(owner.id);
+      },
+    );
 
     expect(resolved?.scope).toEqual({
       permission: "read",
@@ -692,6 +716,7 @@ describe("resolveUserFromPat with a workspace-bound read token", () => {
     // the binding is its only authority: no memberships of its owner
     expect(resolved?.organizations).toEqual([]);
     expect(counters.membershipReads).toBe(0);
+    expect(refreshed).toEqual([]);
   });
 
   test("is dead once the repository moved to another workspace", async () => {

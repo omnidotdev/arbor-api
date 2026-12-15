@@ -1,5 +1,7 @@
 import { and, eq, inArray, isNull, lt, notInArray, or } from "drizzle-orm";
 
+import { isServiceUser } from "lib/auth/serviceUsers";
+import { workspaceDirectory } from "lib/authz/workspaceDirectory";
 import { dbPool } from "lib/db/db";
 import {
   organizationMemberTable,
@@ -8,6 +10,7 @@ import {
 } from "lib/db/schema";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { WorkspaceDirectory } from "lib/authz/workspaceDirectory";
 
 /**
  * Cached organization membership.
@@ -18,11 +21,16 @@ import type { OrganizationClaim } from "@omnidotdev/providers";
  * to org membership, and that last path was always empty for a token.
  *
  * Membership is therefore mirrored into the database whenever a session token
- * is resolved, and read back when a token authenticates. The mirror is a cache,
- * not a source of truth, so it is kept honest three ways:
+ * is resolved, and read back when a token authenticates. A token's own
+ * requests refresh it too, from the workspace directory Gatekeeper keeps in
+ * Warden (`refreshMembershipsFromDirectory`), so a token keeps working for a
+ * member who rarely signs in. The mirror is a cache, not a source of truth, so
+ * it is kept honest four ways:
  *
  * - every session sync replaces the user's rows with what the session claims,
  *   so a workspace the user has left drops out at their next sign-in
+ * - every directory refresh (at most every 5 minutes per token user) does the
+ *   same from the directory, so it drops out at their token's next use
  * - the identity provider's `member.removed` event deletes the row at once
  *   (`removeOrganizationMembership`, from the IDP webhook)
  * - rows nobody has confirmed within `MEMBERSHIP_TTL_MS` are deleted
@@ -197,26 +205,118 @@ export const syncOrganizationMemberships = async (
         })
         .where(eq(organizationTable.id, organization.id));
 
-      await db
-        .insert(organizationMemberTable)
-        .values({
-          userId,
-          organizationId: organization.id,
-          roles: claim.roles,
-          syncedAt,
-        })
-        .onConflictDoUpdate({
-          target: [
-            organizationMemberTable.userId,
-            organizationMemberTable.organizationId,
-          ],
-          set: { roles: claim.roles, syncedAt },
-        });
+      await confirmMembership(db, {
+        userId,
+        organizationId: organization.id,
+        roles: claim.roles,
+        syncedAt,
+      });
     }
   } catch (err) {
     // Never block authentication on the mirror
     console.warn("[Auth] Organization membership sync failed:", err);
   }
+};
+
+/** Record a confirmed membership, or refresh its roles and confirmation time */
+const confirmMembership = async (
+  db: Pick<typeof dbPool, "insert">,
+  membership: {
+    userId: string;
+    organizationId: string;
+    roles: string[];
+    syncedAt: string;
+  },
+): Promise<void> => {
+  await db
+    .insert(organizationMemberTable)
+    .values(membership)
+    .onConflictDoUpdate({
+      target: [
+        organizationMemberTable.userId,
+        organizationMemberTable.organizationId,
+      ],
+      set: { roles: membership.roles, syncedAt: membership.syncedAt },
+    });
+};
+
+/** Tracks the last directory refresh per user, so the hot path stays cheap */
+const lastRefreshedByUser = new Map<string, number>();
+
+/**
+ * Bring a token user's mirrored memberships up to date from the workspace
+ * directory, which Gatekeeper keeps current in Warden.
+ *
+ * A token carries no claims, and its owner may not sign in for weeks, so
+ * without this the mirror would age out from under a working token
+ * (`MEMBERSHIP_TTL_MS`) and its owner would lose their own workspace's
+ * repositories. Exactly like a session sync, it replaces the user's rows with
+ * what the directory lists, among organizations Arbor knows: a listed
+ * workspace is confirmed with the directory's role, and one no longer listed
+ * is dropped (only rows confirmed before this refresh began, so a membership
+ * written meanwhile is kept). A departed member's token therefore loses the
+ * workspace at its next use, whether or not the removal event arrives.
+ *
+ * At most one refresh per user every `SYNC_THROTTLE_MS`; between refreshes
+ * the mirror serves. Nothing is written unless both directory lookups
+ * succeed, so an outage changes nothing and the existing rows (within their
+ * window) keep serving. Without a directory (no Warden configured) this does
+ * nothing. Never throws
+ */
+export const refreshMembershipsFromDirectory = async (
+  user: { id: string; identityProviderId: string },
+  db: Pick<typeof dbPool, "query" | "insert" | "delete">,
+  directory: WorkspaceDirectory | null,
+  now: number = Date.now(),
+): Promise<void> => {
+  if (!directory) return;
+  if (!shouldSync(lastRefreshedByUser, user.id, now)) return;
+  lastRefreshedByUser.set(user.id, now);
+
+  const syncedAt = new Date(now).toISOString();
+
+  try {
+    const workspaceIds = await directory.workspacesOf(user.identityProviderId);
+    const known =
+      workspaceIds.length > 0
+        ? await db.query.organizationTable.findMany({
+            where: (table, { inArray: within }) =>
+              within(table.idpOrganizationId, workspaceIds),
+            columns: { id: true, idpOrganizationId: true },
+          })
+        : [];
+    const roles = await directory.rolesIn(
+      user.identityProviderId,
+      known.map((organization) => organization.idpOrganizationId),
+    );
+
+    await pruneUnclaimedMemberships(db, user.id, known, syncedAt);
+
+    for (const organization of known) {
+      await confirmMembership(db, {
+        userId: user.id,
+        organizationId: organization.id,
+        roles: [roles.get(organization.idpOrganizationId) ?? "member"],
+        syncedAt,
+      });
+    }
+  } catch (err) {
+    // Never block authentication on the mirror
+    console.warn("[Auth] Workspace directory refresh failed:", err);
+  }
+};
+
+/**
+ * Refresh a token user's memberships from this deployment's directory before
+ * the token's request reads them. A first-party service user belongs to no
+ * workspace, so it is never looked up
+ */
+export const refreshTokenUserMemberships = async (user: {
+  id: string;
+  identityProviderId: string;
+}): Promise<void> => {
+  if (isServiceUser(user)) return;
+  await refreshMembershipsFromDirectory(user, dbPool, workspaceDirectory);
 };
 
 /**

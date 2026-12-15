@@ -131,3 +131,12 @@ export const isServiceUserWith = (
   FIRST_PARTY_SERVICE_USERS.some(
     (def) => def[flag] && def.identityProviderId === user.identityProviderId,
   );
+
+/**
+ * Whether a user is any first-party service principal, matched on the pinned
+ * identity-provider id
+ */
+export const isServiceUser = (user: { identityProviderId: string }): boolean =>
+  FIRST_PARTY_SERVICE_USERS.some(
+    (def) => def.identityProviderId === user.identityProviderId,
+  );
