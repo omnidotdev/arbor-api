@@ -194,18 +194,27 @@ export const moveRepositoryInto = async ({
 
   if (dryRun || !target) return outcome;
 
-  // Mirror memberships now, so the member's later git access resolves the
-  // organizations without waiting for the next sign-in
+  // Mirror missing memberships now, so the member's later git access resolves
+  // the organizations without waiting for the next sign-in. An existing row
+  // is left to the session sync: a token's claims are read from this very
+  // mirror, so refreshing the row from them would let a token keep its own
+  // membership alive without its owner ever signing in again
+  const confirmedAt = new Date().toISOString();
   for (const { organizationId, roles } of memberships) {
     await db
       .insert(organizationMemberTable)
-      .values({ userId: member.id, organizationId, roles })
-      .onConflictDoUpdate({
+      .values({
+        userId: member.id,
+        organizationId,
+        roles,
+        syncedAt: confirmedAt,
+        sessionConfirmedAt: confirmedAt,
+      })
+      .onConflictDoNothing({
         target: [
           organizationMemberTable.userId,
           organizationMemberTable.organizationId,
         ],
-        set: { roles, syncedAt: new Date().toISOString() },
       });
   }
 

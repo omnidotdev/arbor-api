@@ -83,6 +83,13 @@ const SmartTagPlugin = jsonPgSmartTags({
           // (RepositoryRead.plugin.ts scopes them)
           behavior: "-insert -update -delete",
         },
+        attribute: {
+          // Server bookkeeping for how long the workspace directory may
+          // re-confirm the row, not part of the membership
+          session_confirmed_at: {
+            tags: { behavior: "-*" },
+          },
+        },
       },
       organization: {
         attribute: {

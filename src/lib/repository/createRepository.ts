@@ -129,15 +129,25 @@ export const createRepository = async ({
       (org) => org.id === organization.idpOrganizationId,
     );
     if (claim) {
+      // Only a missing row is added; an existing one is left to the session
+      // sync. A token's claims are read from this very mirror, so refreshing
+      // the row from them would let a token keep its own membership alive
+      // without its owner ever signing in again
+      const confirmedAt = new Date().toISOString();
       await db
         .insert(organizationMemberTable)
-        .values({ userId: observer.id, organizationId, roles: claim.roles })
-        .onConflictDoUpdate({
+        .values({
+          userId: observer.id,
+          organizationId,
+          roles: claim.roles,
+          syncedAt: confirmedAt,
+          sessionConfirmedAt: confirmedAt,
+        })
+        .onConflictDoNothing({
           target: [
             organizationMemberTable.userId,
             organizationMemberTable.organizationId,
           ],
-          set: { roles: claim.roles, syncedAt: new Date().toISOString() },
         });
     }
   }

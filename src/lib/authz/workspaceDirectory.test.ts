@@ -48,36 +48,25 @@ describe("createWardenDirectory", () => {
     ).toBeNull();
   });
 
-  test("lists a user's workspaces with the service key", async () => {
-    const { directory, requests } = directoryWith({
-      "/list-objects": { body: { ids: ["idp-ws-1", "idp-ws-2"] } },
-    });
-
-    expect(await directory.workspacesOf("sub-1")).toEqual([
-      "idp-ws-1",
-      "idp-ws-2",
-    ]);
-    expect(requests[0]?.url).toBe("https://warden.test/list-objects");
-    expect(requests[0]?.headers["x-service-key"]).toBe("arbor-service-key");
-    expect(requests[0]?.body).toEqual({
-      user: "user:sub-1",
-      relation: "member",
-      type: "organization",
-    });
-  });
-
-  test("places the user at their highest role in each workspace", async () => {
+  test("places the user at their highest role in each workspace, with the service key", async () => {
     const { directory, requests } = directoryWith({
       "/check/batch": {
         body: {
           results: [
-            // idp-owner: owner, admin
+            // idp-owner: owner, admin, member
             { allowed: true },
             { allowed: true },
-            // idp-admin: not owner, admin
+            { allowed: true },
+            // idp-admin: not owner, admin, member
             { allowed: false },
             { allowed: true },
-            // idp-member: neither
+            { allowed: true },
+            // idp-member: member only
+            { allowed: false },
+            { allowed: false },
+            { allowed: true },
+            // idp-left: nothing
+            { allowed: false },
             { allowed: false },
             { allowed: false },
           ],
@@ -89,6 +78,7 @@ describe("createWardenDirectory", () => {
       "idp-owner",
       "idp-admin",
       "idp-member",
+      "idp-left",
     ]);
 
     expect([...roles]).toEqual([
@@ -96,9 +86,13 @@ describe("createWardenDirectory", () => {
       ["idp-admin", "admin"],
       ["idp-member", "member"],
     ]);
-    expect((requests[0]?.body as { checks?: unknown[] })?.checks?.[1]).toEqual({
+    expect(requests[0]?.url).toBe("https://warden.test/check/batch");
+    expect(requests[0]?.headers["x-service-key"]).toBe("arbor-service-key");
+    const checks = (requests[0]?.body as { checks?: unknown[] })?.checks;
+    expect(checks).toHaveLength(12);
+    expect(checks?.[2]).toEqual({
       user: "user:sub-1",
-      relation: "admin",
+      relation: "member",
       object: "organization:idp-owner",
     });
   });
@@ -111,22 +105,28 @@ describe("createWardenDirectory", () => {
 
   test("throws rather than answer for a refusal or an unexpected body", async () => {
     const refused = directoryWith({
-      "/list-objects": { status: 401, body: { error: "Unauthorized" } },
+      "/check/batch": { status: 401, body: { error: "Unauthorized" } },
     });
-    await expect(refused.directory.workspacesOf("sub-1")).rejects.toThrow(
-      "401",
-    );
+    await expect(
+      refused.directory.rolesIn("sub-1", ["idp-ws-1"]),
+    ).rejects.toThrow("401");
 
-    const malformed = directoryWith({
-      "/list-objects": { body: { objects: ["organization:idp-ws-1"] } },
+    // one answer for three checks
+    const short = directoryWith({
       "/check/batch": { body: { results: [{ allowed: true }] } },
     });
-    await expect(malformed.directory.workspacesOf("sub-1")).rejects.toThrow(
-      "unexpected body",
-    );
-    // one answer for two checks
     await expect(
-      malformed.directory.rolesIn("sub-1", ["idp-ws-1"]),
+      short.directory.rolesIn("sub-1", ["idp-ws-1"]),
     ).rejects.toThrow("unexpected body");
+
+    // a check without a decision is an error, not a "no"
+    const undecided = directoryWith({
+      "/check/batch": {
+        body: { results: [{ allowed: false }, {}, { allowed: true }] },
+      },
+    });
+    await expect(
+      undecided.directory.rolesIn("sub-1", ["idp-ws-1"]),
+    ).rejects.toThrow("without a decision");
   });
 });

@@ -152,20 +152,28 @@ export const createWorkspaceRepository = async ({
   const organization = await ensureOrganization(db, claim);
 
   // Mirror this membership now, so the member's later token or git access
-  // resolves the new organization without waiting for the next sign-in
+  // resolves the new organization without waiting for the next sign-in. The
+  // member token's claims confirm it, as a session sync's would
+  const confirmedAt = new Date().toISOString();
   await db
     .insert(organizationMemberTable)
     .values({
       userId: member.user.id,
       organizationId: organization.id,
       roles: claim.roles,
+      syncedAt: confirmedAt,
+      sessionConfirmedAt: confirmedAt,
     })
     .onConflictDoUpdate({
       target: [
         organizationMemberTable.userId,
         organizationMemberTable.organizationId,
       ],
-      set: { roles: claim.roles, syncedAt: new Date().toISOString() },
+      set: {
+        roles: claim.roles,
+        syncedAt: confirmedAt,
+        sessionConfirmedAt: confirmedAt,
+      },
     });
 
   // Re-publish: the workspace already has this repository

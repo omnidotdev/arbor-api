@@ -8,15 +8,19 @@ export type WorkspaceRole = "owner" | "admin" | "member";
  * it, read server-side with Arbor's service key.
  *
  * Gatekeeper writes every membership change to Warden as it happens (owner,
- * admin, or member tuples on `organization:<id>`), retries a write that
- * fails, and reconciles any drift, so Warden answers for a user who has not
- * signed in lately, which a session's claims cannot. Arbor asks it about
- * people who act with a personal access token
+ * admin, or member tuples on `organization:<id>`) and retries a write that
+ * fails, so Warden usually answers for a user who has not signed in lately,
+ * which a session's claims cannot. It is not authoritative: a removal whose
+ * tuple delete exhausted its retries leaves the old tuple behind. So Arbor only
+ * asks it about memberships it already holds, to drop or narrow them, never to
+ * grant one
  */
 export interface WorkspaceDirectory {
-  /** Identity-provider ids of every workspace the user belongs to, at any role */
-  workspacesOf(identityProviderId: string): Promise<string[]>;
-  /** The user's highest role in each of the given workspaces */
+  /**
+   * The user's highest role in each of the given workspaces they belong to.
+   * A workspace they do not belong to is absent from the map. Every answer is
+   * an exact check per workspace, never a list that could come back cut short
+   */
   rolesIn(
     identityProviderId: string,
     workspaceIds: string[],
@@ -63,27 +67,15 @@ export const createWardenDirectory = ({
   };
 
   return {
-    workspacesOf: async (identityProviderId) => {
-      const answer = (await post("/list-objects", {
-        user: `user:${identityProviderId}`,
-        relation: "member",
-        type: "organization",
-      })) as { ids?: unknown } | null;
-      const ids = answer?.ids;
-      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
-        throw new Error("Warden /list-objects answered an unexpected body");
-      }
-      return ids;
-    },
-
     rolesIn: async (identityProviderId, workspaceIds) => {
       const roles = new Map<string, WorkspaceRole>();
       if (workspaceIds.length === 0) return roles;
 
-      // Owner implies admin implies member in Warden's model, so two checks
-      // per workspace place the user exactly
+      // Owner implies admin implies member in Warden's model, so three checks
+      // per workspace place the user exactly, outside it included
+      const relations = ["owner", "admin", "member"] as const;
       const checks = workspaceIds.flatMap((workspaceId) =>
-        (["owner", "admin"] as const).map((relation) => ({
+        relations.map((relation) => ({
           user: `user:${identityProviderId}`,
           relation,
           object: `organization:${workspaceId}`,
@@ -97,13 +89,21 @@ export const createWardenDirectory = ({
         throw new Error("Warden /check/batch answered an unexpected body");
       }
 
-      const allowed = (index: number) =>
-        (results[index] as { allowed?: unknown } | undefined)?.allowed === true;
+      // Every check must carry a decision: a missing one is an error, never
+      // a "no"
+      const decisions = results.map((result) => {
+        const allowed = (result as { allowed?: unknown } | null)?.allowed;
+        if (typeof allowed !== "boolean") {
+          throw new Error("Warden /check/batch answered without a decision");
+        }
+        return allowed;
+      });
+
       workspaceIds.forEach((workspaceId, i) => {
-        roles.set(
-          workspaceId,
-          allowed(2 * i) ? "owner" : allowed(2 * i + 1) ? "admin" : "member",
+        const role = relations.find(
+          (_relation, offset) => decisions[relations.length * i + offset],
         );
+        if (role) roles.set(workspaceId, role);
       });
       return roles;
     },

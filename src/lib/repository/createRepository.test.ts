@@ -56,10 +56,10 @@ const makeDb = (opts: {
     },
     insert: () => ({
       values: (values: Record<string, unknown>) => {
-        // the membership mirror upsert, not the repository insert
+        // the membership mirror insert, not the repository insert
         if ("roles" in values) {
           if (opts.captured) opts.captured.membership = values;
-          return { onConflictDoUpdate: async () => {} };
+          return { onConflictDoNothing: async () => {} };
         }
         if (opts.captured) opts.captured.values = values;
         return {
@@ -253,11 +253,15 @@ describe("createRepository", () => {
       initStorage: async () => true,
     });
 
-    expect(captured.membership).toEqual({
+    expect(captured.membership).toMatchObject({
       userId: "user-1",
       organizationId: "org-1",
       roles: ["admin"],
     });
+    // a new row counts as confirmed by the caller's claims now
+    expect(captured.membership?.sessionConfirmedAt).toBe(
+      captured.membership?.syncedAt,
+    );
   });
 
   test("a personal repository mirrors no membership", async () => {

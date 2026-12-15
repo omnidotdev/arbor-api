@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, notInArray, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 
 import { isServiceUser } from "lib/auth/serviceUsers";
 import { workspaceDirectory } from "lib/authz/workspaceDirectory";
@@ -10,7 +10,10 @@ import {
 } from "lib/db/schema";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { WorkspaceDirectory } from "lib/authz/workspaceDirectory";
+import type {
+  WorkspaceDirectory,
+  WorkspaceRole,
+} from "lib/authz/workspaceDirectory";
 
 /**
  * Cached organization membership.
@@ -21,18 +24,24 @@ import type { WorkspaceDirectory } from "lib/authz/workspaceDirectory";
  * to org membership, and that last path was always empty for a token.
  *
  * Membership is therefore mirrored into the database whenever a session token
- * is resolved, and read back when a token authenticates. A token's own
- * requests refresh it too, from the workspace directory Gatekeeper keeps in
- * Warden (`refreshMembershipsFromDirectory`), so a token keeps working for a
- * member who rarely signs in. The mirror is a cache, not a source of truth, so
- * it is kept honest four ways:
+ * is resolved, and read back when a token authenticates. Only identity-provider
+ * claims grant a row: a session, or a member token on the workspace-repository
+ * paths. A token's own requests check the rows it already has against the
+ * workspace directory Gatekeeper keeps in Warden
+ * (`refreshMembershipsFromDirectory`), which may drop or narrow them and, for a
+ * while after the last session, keep them fresh, but never grants one. The
+ * mirror is a cache, not a source of truth, so it is kept honest five ways:
  *
  * - every session sync replaces the user's rows with what the session claims,
  *   so a workspace the user has left drops out at their next sign-in
- * - every directory refresh (at most every 5 minutes per token user) does the
- *   same from the directory, so it drops out at their token's next use
+ * - every directory refresh (at most every 5 minutes per token user) drops a
+ *   row the directory no longer confirms, so it drops out at their token's
+ *   next use
  * - the identity provider's `member.removed` event deletes the row at once
  *   (`removeOrganizationMembership`, from the IDP webhook)
+ * - the directory re-confirms a row only within
+ *   `DIRECTORY_CONFIRMATION_WINDOW_MS` of its last session confirmation, so a
+ *   directory entry left behind by a failed removal cannot keep it alive
  * - rows nobody has confirmed within `MEMBERSHIP_TTL_MS` are deleted
  *   (`sweepStaleMemberships`), so a member who left and never signs in again
  *   loses the workspace on every path, not only on token resolution
@@ -49,6 +58,18 @@ import type { WorkspaceDirectory } from "lib/authz/workspaceDirectory";
  * indefinitely while not breaking tokens for anyone who logs in occasionally.
  */
 export const MEMBERSHIP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long after its last session confirmation the workspace directory may
+ * still re-confirm a membership.
+ *
+ * The directory is not authoritative (a removal whose Warden delete failed
+ * leaves the old entry behind), so it may extend a membership only so far: a
+ * member who stops signing in keeps their workspaces through their tokens for
+ * at most this window plus `MEMBERSHIP_TTL_MS` past their last session, and a
+ * removed member whose stale entry lingers loses them by then too
+ */
+const DIRECTORY_CONFIRMATION_WINDOW_MS = MEMBERSHIP_TTL_MS;
 
 /** A mirrored membership row joined to its organization */
 export interface MembershipRow {
@@ -218,7 +239,10 @@ export const syncOrganizationMemberships = async (
   }
 };
 
-/** Record a confirmed membership, or refresh its roles and confirmation time */
+/**
+ * Record a membership a session's claims confirm, or refresh its roles and
+ * both confirmation times
+ */
 const confirmMembership = async (
   db: Pick<typeof dbPool, "insert">,
   membership: {
@@ -230,42 +254,75 @@ const confirmMembership = async (
 ): Promise<void> => {
   await db
     .insert(organizationMemberTable)
-    .values(membership)
+    .values({ ...membership, sessionConfirmedAt: membership.syncedAt })
     .onConflictDoUpdate({
       target: [
         organizationMemberTable.userId,
         organizationMemberTable.organizationId,
       ],
-      set: { roles: membership.roles, syncedAt: membership.syncedAt },
+      set: {
+        roles: membership.roles,
+        syncedAt: membership.syncedAt,
+        sessionConfirmedAt: membership.syncedAt,
+      },
     });
 };
 
 /** Tracks the last directory refresh per user, so the hot path stays cheap */
 const lastRefreshedByUser = new Map<string, number>();
 
+/** Workspace roles from lowest to highest */
+const ROLE_RANK: Record<WorkspaceRole, number> = {
+  member: 1,
+  admin: 2,
+  owner: 3,
+};
+
 /**
- * Bring a token user's mirrored memberships up to date from the workspace
- * directory, which Gatekeeper keeps current in Warden.
+ * The roles a directory answer leaves on a mirrored membership. A lower role
+ * than the row holds replaces it (a demotion counts at once); an equal or
+ * higher one leaves the row as it is, since only the identity provider's
+ * claims may raise a role
+ */
+export const rolesAfterDirectory = (
+  current: string[],
+  directoryRole: WorkspaceRole,
+): string[] => {
+  const held = Math.max(
+    0,
+    ...current.map((role) => ROLE_RANK[role as WorkspaceRole] ?? 0),
+  );
+  return ROLE_RANK[directoryRole] < held ? [directoryRole] : current;
+};
+
+/**
+ * Check a token user's mirrored memberships against the workspace directory,
+ * which Gatekeeper keeps in Warden.
  *
- * A token carries no claims, and its owner may not sign in for weeks, so
- * without this the mirror would age out from under a working token
- * (`MEMBERSHIP_TTL_MS`) and its owner would lose their own workspace's
- * repositories. Exactly like a session sync, it replaces the user's rows with
- * what the directory lists, among organizations Arbor knows: a listed
- * workspace is confirmed with the directory's role, and one no longer listed
- * is dropped (only rows confirmed before this refresh began, so a membership
- * written meanwhile is kept). A departed member's token therefore loses the
- * workspace at its next use, whether or not the removal event arrives.
+ * A token carries no claims, and its owner may not sign in for days, so this
+ * is how a token's workspaces follow the directory between sessions. It works
+ * only on rows the user already has, never adding one: the directory can lag a
+ * removal (a Warden delete that exhausted its retries leaves the old entry),
+ * so it may take a membership away or narrow it but never grant one. For each
+ * row:
  *
- * At most one refresh per user every `SYNC_THROTTLE_MS`; between refreshes
- * the mirror serves. Nothing is written unless both directory lookups
- * succeed, so an outage changes nothing and the existing rows (within their
- * window) keep serving. Without a directory (no Warden configured) this does
- * nothing. Never throws
+ * - a workspace the directory no longer places the user in is dropped, so a
+ *   departed member's token loses it at its next use, event or no event
+ * - a lower role than the row holds replaces it; a higher one is ignored
+ * - a row last confirmed from claims within `DIRECTORY_CONFIRMATION_WINDOW_MS`
+ *   is re-confirmed (kept fresh); an older one is left to age out, so a
+ *   stale directory entry cannot keep a membership alive indefinitely
+ *
+ * A row written since this refresh read it is left for the next one. At most
+ * one refresh per user every `SYNC_THROTTLE_MS`; between refreshes the mirror
+ * serves. Nothing is written unless the directory answers every check, so an
+ * outage changes nothing and the existing rows (within their window) keep
+ * serving. Without a directory (no Warden configured) this does nothing.
+ * Never throws
  */
 export const refreshMembershipsFromDirectory = async (
   user: { id: string; identityProviderId: string },
-  db: Pick<typeof dbPool, "query" | "insert" | "delete">,
+  db: Pick<typeof dbPool, "query" | "update" | "delete">,
   directory: WorkspaceDirectory | null,
   now: number = Date.now(),
 ): Promise<void> => {
@@ -273,32 +330,59 @@ export const refreshMembershipsFromDirectory = async (
   if (!shouldSync(lastRefreshedByUser, user.id, now)) return;
   lastRefreshedByUser.set(user.id, now);
 
-  const syncedAt = new Date(now).toISOString();
+  const refreshedAt = new Date(now).toISOString();
+  const windowStart = now - DIRECTORY_CONFIRMATION_WINDOW_MS;
 
   try {
-    const workspaceIds = await directory.workspacesOf(user.identityProviderId);
-    const known =
-      workspaceIds.length > 0
-        ? await db.query.organizationTable.findMany({
-            where: (table, { inArray: within }) =>
-              within(table.idpOrganizationId, workspaceIds),
-            columns: { id: true, idpOrganizationId: true },
-          })
-        : [];
+    const rows = await db.query.organizationMemberTable.findMany({
+      where: (table, { eq: eqOp }) => eqOp(table.userId, user.id),
+      columns: {
+        id: true,
+        roles: true,
+        syncedAt: true,
+        sessionConfirmedAt: true,
+      },
+      with: { organization: { columns: { idpOrganizationId: true } } },
+    });
+    if (rows.length === 0) return;
+
     const roles = await directory.rolesIn(
       user.identityProviderId,
-      known.map((organization) => organization.idpOrganizationId),
+      rows.map((row) => row.organization.idpOrganizationId),
     );
 
-    await pruneUnclaimedMemberships(db, user.id, known, syncedAt);
+    for (const row of rows) {
+      // Only the row as read here: one a session or another path wrote
+      // meanwhile is newer than this answer
+      const asRead = and(
+        eq(organizationMemberTable.id, row.id),
+        eq(organizationMemberTable.syncedAt, row.syncedAt),
+      );
 
-    for (const organization of known) {
-      await confirmMembership(db, {
-        userId: user.id,
-        organizationId: organization.id,
-        roles: [roles.get(organization.idpOrganizationId) ?? "member"],
-        syncedAt,
-      });
+      const role = roles.get(row.organization.idpOrganizationId);
+      if (!role) {
+        await db.delete(organizationMemberTable).where(asRead);
+        continue;
+      }
+
+      // A row from before session confirmations were recorded counts from
+      // its last confirmation of any kind, pinned so it cannot move forward
+      const anchor = row.sessionConfirmedAt ?? row.syncedAt;
+      const reconfirm = Date.parse(anchor) >= windowStart;
+      const nextRoles = rolesAfterDirectory(row.roles, role);
+
+      if (!reconfirm && nextRoles === row.roles && row.sessionConfirmedAt) {
+        continue;
+      }
+
+      await db
+        .update(organizationMemberTable)
+        .set({
+          roles: nextRoles,
+          sessionConfirmedAt: anchor,
+          ...(reconfirm ? { syncedAt: refreshedAt } : {}),
+        })
+        .where(asRead);
     }
   } catch (err) {
     // Never block authentication on the mirror
@@ -353,8 +437,9 @@ const pruneUnclaimedMemberships = async (
  * identified by their identity-provider ids, when the identity provider
  * reports the member removed at `removedAt` (ISO 8601).
  *
- * Only a row last confirmed before the removal goes: a membership a session
- * confirmed afterwards (the member was added back) outlives a removal event
+ * Only a row last confirmed from claims before the removal goes: a membership
+ * a session confirmed afterwards (the member was added back) outlives a
+ * removal event
  * that arrives late, out of order, or again, since nothing that event
  * describes is newer than the row. Touches only that one pair; idempotent, so
  * a redelivered event deletes nothing. Returns the number of rows deleted
@@ -375,10 +460,10 @@ export const removeOrganizationMembership = async (
     .delete(organizationMemberTable)
     .where(
       and(
-        or(
-          lt(organizationMemberTable.syncedAt, removedAt),
-          isNull(organizationMemberTable.syncedAt),
-        ),
+        // Only claims prove a member was added back: a directory
+        // re-confirmation after the removal (from an entry the removal failed
+        // to delete) moves syncedAt but proves nothing
+        sql`coalesce(${organizationMemberTable.sessionConfirmedAt}, ${organizationMemberTable.syncedAt}) < ${removedAt}`,
         inArray(
           organizationMemberTable.organizationId,
           db
