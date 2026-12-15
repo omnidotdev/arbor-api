@@ -1,4 +1,4 @@
-import { extractOrgClaims } from "@omnidotdev/providers";
+import { OMNI_CLAIMS_NAMESPACE, extractOrgClaims } from "@omnidotdev/providers";
 import { QueryClient } from "@tanstack/query-core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import ms from "ms";
@@ -250,9 +250,15 @@ export const resolveUserFromToken = async (
     if (!user) return null;
 
     // Mirror membership so a personal access token, which carries no claims,
-    // can still act on this user's organization repositories. Fire and forget:
-    // authentication must not depend on the mirror
-    void syncOrganizationMemberships(user.id, organizations, dbPool);
+    // can still act on this user's organization repositories, and drop the
+    // workspaces the user has left. A session with no organization claim at
+    // all proves nothing about membership, so it prunes nothing. Fire and
+    // forget: authentication must not depend on the mirror
+    void syncOrganizationMemberships(
+      user.id,
+      Array.isArray(claims[OMNI_CLAIMS_NAMESPACE]) ? organizations : null,
+      dbPool,
+    );
 
     // A session token from the IDP carries the user's full authority
     return { user, organizations, scope: UNRESTRICTED_SCOPE };

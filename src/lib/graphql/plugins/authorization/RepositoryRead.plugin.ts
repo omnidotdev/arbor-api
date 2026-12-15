@@ -52,30 +52,46 @@ const withinToken = (alias: unknown, tokenRepositories: unknown) => sql`(
 )`;
 
 /**
- * SQL for the set of repository ids the caller may see.
+ * SQL deciding whether the caller may see the repository at `alias`: public,
+ * a personal repository they own, one they collaborate on, or one in a
+ * workspace they are a member of (the `organization_member` mirror).
  *
- * Shared by every wrapper below so the definition of "visible" cannot drift
- * between the repository connections and the rows that hang off a repository.
+ * The one definition of "visible", shared by the repository connections and
+ * every row that hangs off a repository, so the two cannot drift
+ * @internal Exported for the database-backed membership tests
  */
+export const repositoryVisibleTo = (alias: unknown, userId: unknown) => sql`(
+  ${alias as never}.visibility = 'public'
+  or (${alias as never}.owner_id = ${userId as never} and ${alias as never}.organization_id is null)
+  or exists (
+    select 1 from repository_collaborator rc
+    where rc.repository_id = ${alias as never}.id and rc.user_id = ${userId as never}
+  )
+  or exists (
+    select 1 from organization_member om
+    where om.organization_id = ${alias as never}.organization_id
+      and om.user_id = ${userId as never}
+  )
+)`;
+
+/** SQL for the set of repository ids the caller may see */
 const visibleRepositoryIds = (
   userId: unknown,
   tokenRepositories: unknown,
 ) => sql`
-  select r.id from repository r where (
-    r.visibility = 'public'
-    or (r.owner_id = ${userId as never} and r.organization_id is null)
-    or exists (
-      select 1 from repository_collaborator rc
-      where rc.repository_id = r.id and rc.user_id = ${userId as never}
-    )
-    or exists (
-      select 1 from organization_member om
-      where om.organization_id = r.organization_id and om.user_id = ${userId as never}
-    )
-  ) and ${withinToken(sql`r`, tokenRepositories)}`;
+  select r.id from repository r
+  where ${repositoryVisibleTo(sql`r`, userId)}
+    and ${withinToken(sql`r`, tokenRepositories)}`;
 
 const scopeToVisible = EXPORTABLE(
-  (context, lambda, sql, TYPES, withinToken): PlanWrapperFn =>
+  (
+    context,
+    lambda,
+    sql,
+    TYPES,
+    withinToken,
+    repositoryVisibleTo,
+  ): PlanWrapperFn =>
     (plan) => {
       const $connection = plan();
       const $select = (
@@ -93,27 +109,12 @@ const scopeToVisible = EXPORTABLE(
       const alias = $select.alias;
 
       $select.where(
-        sql`(
-          ${alias}.visibility = 'public'
-          or (${alias}.owner_id = ${userId} and ${alias}.organization_id is null)
-          or exists (
-            select 1
-            from repository_collaborator rc
-            where rc.repository_id = ${alias}.id
-              and rc.user_id = ${userId}
-          )
-          or exists (
-            select 1
-            from organization_member om
-            where om.organization_id = ${alias}.organization_id
-              and om.user_id = ${userId}
-          )
-        ) and ${withinToken(alias, tokenRepositories) as never}`,
+        sql`${repositoryVisibleTo(alias, userId) as never} and ${withinToken(alias, tokenRepositories) as never}`,
       );
 
       return $connection;
     },
-  [context, lambda, sql, TYPES, withinToken],
+  [context, lambda, sql, TYPES, withinToken, repositoryVisibleTo],
 );
 
 /**

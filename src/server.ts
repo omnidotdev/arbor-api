@@ -16,6 +16,7 @@ import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import { startStaleMembershipSweep } from "lib/auth/organizationMembership";
 import { startRepositoryReadTokenSweep } from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
@@ -293,9 +294,10 @@ initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
 });
 
-// Delete expired build read tokens now and every so often. Not awaited, and a
-// failed pass only logs
+// Delete expired build read tokens and unconfirmed workspace memberships now
+// and every so often. Not awaited, and a failed pass only logs
 startRepositoryReadTokenSweep();
+startStaleMembershipSweep();
 
 // Initialize search indexes if search is enabled
 if (search) {

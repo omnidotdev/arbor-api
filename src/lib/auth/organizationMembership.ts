@@ -1,9 +1,13 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, notInArray, or } from "drizzle-orm";
 
-import { organizationMemberTable, organizationTable } from "lib/db/schema";
+import { dbPool } from "lib/db/db";
+import {
+  organizationMemberTable,
+  organizationTable,
+  userTable,
+} from "lib/db/schema";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { dbPool } from "lib/db/db";
 
 /**
  * Cached organization membership.
@@ -15,9 +19,18 @@ import type { dbPool } from "lib/db/db";
  *
  * Membership is therefore mirrored into the database whenever a session token
  * is resolved, and read back when a token authenticates. The mirror is a cache,
- * not a source of truth, so it expires: a user removed from an organization
- * upstream keeps cached access only until the entry goes stale, and any
- * subsequent login refreshes it.
+ * not a source of truth, so it is kept honest three ways:
+ *
+ * - every session sync replaces the user's rows with what the session claims,
+ *   so a workspace the user has left drops out at their next sign-in
+ * - the identity provider's `member.removed` event deletes the row at once
+ *   (`removeOrganizationMembership`, from the IDP webhook)
+ * - rows nobody has confirmed within `MEMBERSHIP_TTL_MS` are deleted
+ *   (`sweepStaleMemberships`), so a member who left and never signs in again
+ *   loses the workspace on every path, not only on token resolution
+ *
+ * Every read of the mirror (token claims, GraphQL visibility, row-level
+ * security, entitlements) therefore sees only current members.
  */
 
 /**
@@ -109,7 +122,10 @@ export const shouldSync = (
 };
 
 /** Database surface needed to mirror memberships */
-type MembershipSyncDb = Pick<typeof dbPool, "query" | "insert" | "update">;
+type MembershipSyncDb = Pick<
+  typeof dbPool,
+  "query" | "insert" | "update" | "delete"
+>;
 
 /** Tracks the last mirror per user, so the hot path stays cheap */
 const lastSyncedByUser = new Map<string, number>();
@@ -123,12 +139,19 @@ const lastSyncedByUser = new Map<string, number>();
  * to, and costs nothing: an organization with no Arbor presence owns no
  * repositories, so no access check can turn on it.
  *
- * Best-effort by design. Authentication must not fail because the mirror could
- * not be written.
+ * The session's claims are the user's complete membership, so the user's rows
+ * for any organization the session no longer claims are deleted: leaving a
+ * workspace takes effect at the next sync. The prune touches only this user's
+ * rows. `claims` is null when the session carried no organization claim at
+ * all (as opposed to an empty one), which proves nothing about membership, so
+ * nothing is pruned then.
+ *
+ * Idempotent, and best-effort by design. Authentication must not fail because
+ * the mirror could not be written.
  */
 export const syncOrganizationMemberships = async (
   userId: string,
-  claims: OrganizationClaim[],
+  claims: OrganizationClaim[] | null,
   db: MembershipSyncDb,
   now: number = Date.now(),
 ): Promise<void> => {
@@ -136,18 +159,21 @@ export const syncOrganizationMemberships = async (
   lastSyncedByUser.set(userId, now);
 
   try {
-    if (claims.length === 0) return;
+    const known =
+      claims && claims.length > 0
+        ? await db.query.organizationTable.findMany({
+            where: (table, { inArray: within }) =>
+              within(
+                table.idpOrganizationId,
+                claims.map((claim) => claim.id),
+              ),
+            columns: { id: true, idpOrganizationId: true },
+          })
+        : [];
 
-    const known = await db.query.organizationTable.findMany({
-      where: (table, { inArray }) =>
-        inArray(
-          table.idpOrganizationId,
-          claims.map((claim) => claim.id),
-        ),
-      columns: { id: true, idpOrganizationId: true },
-    });
+    if (claims) await pruneUnclaimedMemberships(db, userId, known);
 
-    if (known.length === 0) return;
+    if (!claims || known.length === 0) return;
 
     const claimByIdpId = new Map(claims.map((claim) => [claim.id, claim]));
     const syncedAt = new Date(now).toISOString();
@@ -186,6 +212,139 @@ export const syncOrganizationMemberships = async (
     // Never block authentication on the mirror
     console.warn("[Auth] Organization membership sync failed:", err);
   }
+};
+
+/**
+ * Delete the user's mirrored memberships of organizations outside `kept`, the
+ * ones their session still claims. Scoped to this one user
+ */
+const pruneUnclaimedMemberships = async (
+  db: Pick<typeof dbPool, "delete">,
+  userId: string,
+  kept: Array<{ id: string }>,
+): Promise<void> => {
+  await db.delete(organizationMemberTable).where(
+    kept.length > 0
+      ? and(
+          eq(organizationMemberTable.userId, userId),
+          notInArray(
+            organizationMemberTable.organizationId,
+            kept.map((organization) => organization.id),
+          ),
+        )
+      : eq(organizationMemberTable.userId, userId),
+  );
+};
+
+/**
+ * Remove one user's membership of one organization from the mirror, both
+ * identified by their identity-provider ids, when the identity provider
+ * reports the member removed. Touches only that one pair; idempotent, so a
+ * redelivered event deletes nothing. Returns the number of rows deleted
+ */
+export const removeOrganizationMembership = async (
+  db: Pick<typeof dbPool, "delete" | "select">,
+  {
+    idpOrganizationId,
+    identityProviderId,
+  }: { idpOrganizationId: string; identityProviderId: string },
+): Promise<number> => {
+  const removed = await db
+    .delete(organizationMemberTable)
+    .where(
+      and(
+        inArray(
+          organizationMemberTable.organizationId,
+          db
+            .select({ id: organizationTable.id })
+            .from(organizationTable)
+            .where(eq(organizationTable.idpOrganizationId, idpOrganizationId)),
+        ),
+        inArray(
+          organizationMemberTable.userId,
+          db
+            .select({ id: userTable.id })
+            .from(userTable)
+            .where(eq(userTable.identityProviderId, identityProviderId)),
+        ),
+      ),
+    )
+    .returning({ id: organizationMemberTable.id });
+
+  return removed.length;
+};
+
+/**
+ * Remove every mirrored membership of one organization, for an organization
+ * the identity provider deleted. Its repositories stop being visible to its
+ * former members at once. Returns the number of rows deleted
+ */
+export const removeOrganizationMemberships = async (
+  db: Pick<typeof dbPool, "delete">,
+  organizationIds: string[],
+): Promise<number> => {
+  if (organizationIds.length === 0) return 0;
+
+  const removed = await db
+    .delete(organizationMemberTable)
+    .where(inArray(organizationMemberTable.organizationId, organizationIds))
+    .returning({ id: organizationMemberTable.id });
+
+  return removed.length;
+};
+
+/**
+ * Delete mirrored memberships no session has confirmed within
+ * `MEMBERSHIP_TTL_MS`. Token resolution already ignores them
+ * (`isMembershipFresh`); deleting them makes every other reader of the mirror
+ * (GraphQL visibility, row-level security, entitlements) agree. Each row goes
+ * on its own age alone, so a current member, whose sessions keep their rows
+ * fresh, is never touched. Returns the number of rows deleted
+ */
+export const sweepStaleMemberships = async (
+  db: Pick<typeof dbPool, "delete"> = dbPool,
+  now: number = Date.now(),
+): Promise<number> => {
+  const cutoff = new Date(now - MEMBERSHIP_TTL_MS).toISOString();
+
+  const removed = await db
+    .delete(organizationMemberTable)
+    .where(
+      or(
+        lt(organizationMemberTable.syncedAt, cutoff),
+        isNull(organizationMemberTable.syncedAt),
+      ),
+    )
+    .returning({ id: organizationMemberTable.id });
+
+  return removed.length;
+};
+
+/** How often stale memberships are swept */
+const MEMBERSHIP_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Sweep stale memberships now and then hourly, in the background. Returns a
+ * function that stops it. A failed sweep is logged and retried on the next
+ * tick
+ */
+export const startStaleMembershipSweep = (
+  sweep: () => Promise<number> = () => sweepStaleMemberships(),
+  intervalMs: number = MEMBERSHIP_SWEEP_INTERVAL_MS,
+): (() => void) => {
+  const run = () =>
+    sweep()
+      .then((removed) => {
+        if (removed > 0)
+          console.info(`[Auth] Swept ${removed} stale memberships`);
+      })
+      .catch((err) => console.warn("[Auth] Membership sweep failed:", err));
+
+  void run();
+  const timer = setInterval(run, intervalMs);
+  timer.unref?.();
+
+  return () => clearInterval(timer);
 };
 
 /**

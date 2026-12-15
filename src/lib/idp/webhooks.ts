@@ -1,16 +1,23 @@
 /**
  * IDP (Identity Provider) webhook handler.
  *
- * Receives organization and user lifecycle events from Gatekeeper.
- * Handles cleanup of app data when organizations or users are deleted.
+ * Receives organization, membership, and user lifecycle events from
+ * Gatekeeper, delivered by Vortex. Handles cleanup of app data when
+ * organizations or users are deleted, and drops a member's mirrored
+ * membership the moment they leave a workspace.
  *
- * Note: Member management is handled by Gatekeeper.
- * Arbor only needs to handle deletion events for data cleanup.
+ * Note: Member management is handled by Gatekeeper. Arbor keeps only a mirror
+ * of membership (see `lib/auth/organizationMembership`), which these events
+ * keep current between syncs.
  */
 
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import {
+  removeOrganizationMembership,
+  removeOrganizationMemberships,
+} from "lib/auth/organizationMembership";
 import { IDP_WEBHOOK_SECRET } from "lib/config/env.config";
 import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
@@ -30,7 +37,19 @@ interface UserDeletedPayload {
   timestamp: string;
 }
 
-type IdpWebhookPayload = OrganizationDeletedPayload | UserDeletedPayload;
+interface MemberRemovedPayload {
+  eventType: "member.removed";
+  /** The workspace, as its identity-provider id */
+  organizationId: string;
+  /** The departed member, as their identity-provider id */
+  userId: string;
+  timestamp: string;
+}
+
+type IdpWebhookPayload =
+  | OrganizationDeletedPayload
+  | UserDeletedPayload
+  | MemberRemovedPayload;
 
 /**
  * IDP webhook receiver.
@@ -74,6 +93,9 @@ const idpWebhook = new Elysia().post(
         case "user.deleted":
           await handleUserDeleted(body);
           break;
+        case "member.removed":
+          await handleMemberRemoved(body);
+          break;
         default:
           console.warn(`[IDP Webhook] Unknown event type: ${eventType}`);
       }
@@ -115,6 +137,12 @@ async function handleOrganizationDeleted(
       .where(eq(organizationTable.idpOrganizationId, organizationId))
       .returning({ id: organizationTable.id });
 
+    // Its repositories stop being visible to former members at once
+    const membershipsRemoved = await removeOrganizationMemberships(
+      dbPool,
+      result.map((organization) => organization.id),
+    );
+
     // Receipt line: proves the event arrived and the handler ran
     console.info(
       JSON.stringify({
@@ -122,6 +150,7 @@ async function handleOrganizationDeleted(
         event: "organization.deleted",
         organizationId,
         organizationsMatched: result.length,
+        membershipsRemoved,
         timestamp: new Date().toISOString(),
       }),
     );
@@ -163,6 +192,53 @@ async function handleUserDeleted(payload: UserDeletedPayload): Promise<void> {
   } catch (err) {
     console.error(
       `[IDP Webhook] Failed to delete user for IDP user ${userId}:`,
+      err,
+    );
+    throw err;
+  }
+}
+
+/**
+ * Handle member removed event.
+ * Deletes the departed member's mirrored membership of that one workspace, so
+ * its private repositories stop being visible to them at once rather than at
+ * their next sign-in. Idempotent: a redelivery deletes nothing
+ */
+async function handleMemberRemoved(
+  payload: MemberRemovedPayload,
+): Promise<void> {
+  const { organizationId, userId } = payload;
+
+  if (
+    typeof organizationId !== "string" ||
+    !organizationId ||
+    typeof userId !== "string" ||
+    !userId
+  ) {
+    console.warn("[IDP Webhook] member.removed without a workspace or member");
+    return;
+  }
+
+  try {
+    const membershipsRemoved = await removeOrganizationMembership(dbPool, {
+      idpOrganizationId: organizationId,
+      identityProviderId: userId,
+    });
+
+    // Receipt line: proves the event arrived and the handler ran
+    console.info(
+      JSON.stringify({
+        type: "idp_webhook_processed",
+        event: "member.removed",
+        organizationId,
+        userId,
+        membershipsRemoved,
+        timestamp: new Date().toISOString(),
+      }),
+    );
+  } catch (err) {
+    console.error(
+      `[IDP Webhook] Failed to remove membership of ${userId} in ${organizationId}:`,
       err,
     );
     throw err;

@@ -31,7 +31,7 @@ const observerId = sql`nullif(current_setting('app.user_id', true), '')::uuid`;
 /**
  * Visibility for a repository row.
  *
- * Mirrors `visibleRepositoryIds` in `RepositoryRead.plugin.ts` and
+ * Mirrors `repositoryVisibleTo` in `RepositoryRead.plugin.ts` and
  * `canReadRepository` in `lib/git/gitAccess.ts`: public to everyone, otherwise
  * owner of a personal repository, collaborator at any permission, or a member
  * of the owning organization.

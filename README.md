@@ -65,6 +65,8 @@ The same product can move such a repository to another of the member's workspace
 
 A workspace repository belongs to the workspace, whoever created it. Its recorded owner keeps owner powers (and owner access) only while still a member of the workspace, and the workspace's owners and admins administer every repository in it: settings, visibility, collaborators, branch protection, and delete. A plain member reads it, and collaborators keep their own grant. Owners of personal repositories are unaffected. Making a workspace repository private, through `updateRepository` or any other path, must fit the workspace plan's private-repository limit (`max_private_repos`).
 
+Workspace membership reaches Arbor in a mirror (`organization_member`), which every workspace read uses: token claims, GraphQL visibility, row-level security, and entitlements. It follows the identity provider three ways. Each signed-in request syncs the member's workspaces from their session (at most every 5 minutes) and drops the ones they have left. Gatekeeper's `member.removed` event, delivered by Vortex to `POST /webhooks/idp` (signed with `IDP_WEBHOOK_SECRET`), drops that one membership at once, and `organization.deleted` drops every membership of the deleted workspace. A membership no session has confirmed for 7 days is deleted by an hourly sweep. So a member who leaves, a repository's recorded owner included, stops seeing the workspace's private repositories at once (with the event) or at their next sign-in, and in any case within 7 days.
+
 The same product can set such a repository's visibility with `setWorkspaceRepositoryVisibility` (same header), for a member who is an owner or admin of the workspace, when the product holds write on the repository:
 
 ```graphql
