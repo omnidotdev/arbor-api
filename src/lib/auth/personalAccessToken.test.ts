@@ -105,6 +105,9 @@ describe("resolveUserFromPat", () => {
     expect(resolved?.user.id).toBe(user.id);
     // PATs carry no IDP org claims
     expect(resolved?.organizations).toEqual([]);
+    // whatever claims a token acts under are served from the mirror, so they
+    // are never written back into it
+    expect(resolved?.claimsSource).toBe("mirror");
     // lastUsedAt best-effort write attempted
     expect(updated).toBe(true);
   });

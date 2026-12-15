@@ -450,6 +450,7 @@ describe.skipIf(!TEST_DATABASE_URL)("read tokens against Postgres", () => {
     const resolved = await resolveUserFromPat(result.token!, typedDb());
     expect(resolved?.user.id).toBe(ids.minter);
     expect(resolved?.scope.boundOrganizationId).toBe(ids.workspace);
+    expect(resolved?.claimsSource).toBe("mirror");
 
     const summary = {
       id: ids.repo,

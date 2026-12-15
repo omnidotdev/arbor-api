@@ -644,6 +644,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           // For an access token these come from the membership mirror, which is
           // what lets a token create inside an organization at all
           organizations: caller.organizations,
+          claimsSource: caller.claimsSource,
           input: {
             name,
             slug,

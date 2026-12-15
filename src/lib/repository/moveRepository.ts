@@ -21,6 +21,7 @@ import {
   roomForPrivateRepository,
 } from "./privateRepositoryLimit";
 
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 
 /** Shown when the target workspace's plan has no room for a private repository */
@@ -65,6 +66,11 @@ export interface MoveRepositoryIntoArgs {
   member: { id: string; username: string | null };
   /** Organization memberships to mirror for the member's later git access */
   memberships: Array<{ organizationId: string; roles: string[] }>;
+  /**
+   * Where the claims behind `memberships` came from. Only claims the identity
+   * provider vouched for are mirrored; null (unknown) mirrors nothing
+   */
+  claimsSource: ClaimsSource | null;
   /** The organization the repository leaves (null for a personal repository) */
   sourceOrganizationId: string | null;
   /** The organization it moves into; null only for a dry run before it exists */
@@ -104,6 +110,7 @@ export const moveRepositoryInto = async ({
   repository,
   member,
   memberships,
+  claimsSource,
   sourceOrganizationId,
   target,
   targetSlug,
@@ -195,12 +202,14 @@ export const moveRepositoryInto = async ({
   if (dryRun || !target) return outcome;
 
   // Mirror missing memberships now, so the member's later git access resolves
-  // the organizations without waiting for the next sign-in. An existing row
-  // is left to the session sync: a token's claims are read from this very
-  // mirror, so refreshing the row from them would let a token keep its own
-  // membership alive without its owner ever signing in again
+  // the organizations without waiting for the next sign-in. Only from claims
+  // the identity provider vouched for: an access token's claims were read
+  // from this very mirror, so writing them back could re-create a membership
+  // a removal deleted mid-request, stamped as session-confirmed. An existing
+  // row is left to the session sync
   const confirmedAt = new Date().toISOString();
-  for (const { organizationId, roles } of memberships) {
+  const mirrored = claimsSource === "identity" ? memberships : [];
+  for (const { organizationId, roles } of mirrored) {
     await db
       .insert(organizationMemberTable)
       .values({

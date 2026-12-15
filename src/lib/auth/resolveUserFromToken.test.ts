@@ -61,4 +61,16 @@ describe("resolveUserFromToken", () => {
     expect(await resolveUserFromToken(token, db)).toBeNull();
     expect(userinfoCalls).toBe(2);
   });
+
+  test("reports its claims as vouched for by the identity provider", async () => {
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: user.identityProviderId,
+        email: user.email,
+      })) as unknown as typeof fetch;
+
+    const resolved = await resolveUserFromToken("opaque-claims-source", db);
+
+    expect(resolved?.claimsSource).toBe("identity");
+  });
 });

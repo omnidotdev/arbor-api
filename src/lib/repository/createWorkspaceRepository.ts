@@ -153,28 +153,31 @@ export const createWorkspaceRepository = async ({
 
   // Mirror this membership now, so the member's later token or git access
   // resolves the new organization without waiting for the next sign-in. The
-  // member token's claims confirm it, as a session sync's would
+  // member token's claims confirm it, as a session sync's would, but only when
+  // the identity provider vouched for them: claims read from the mirror must
+  // never be written back into it
   const confirmedAt = new Date().toISOString();
-  await db
-    .insert(organizationMemberTable)
-    .values({
-      userId: member.user.id,
-      organizationId: organization.id,
-      roles: claim.roles,
-      syncedAt: confirmedAt,
-      sessionConfirmedAt: confirmedAt,
-    })
-    .onConflictDoUpdate({
-      target: [
-        organizationMemberTable.userId,
-        organizationMemberTable.organizationId,
-      ],
-      set: {
+  if (member.claimsSource === "identity")
+    await db
+      .insert(organizationMemberTable)
+      .values({
+        userId: member.user.id,
+        organizationId: organization.id,
         roles: claim.roles,
         syncedAt: confirmedAt,
         sessionConfirmedAt: confirmedAt,
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: [
+          organizationMemberTable.userId,
+          organizationMemberTable.organizationId,
+        ],
+        set: {
+          roles: claim.roles,
+          syncedAt: confirmedAt,
+          sessionConfirmedAt: confirmedAt,
+        },
+      });
 
   // Re-publish: the workspace already has this repository
   const existing = await db.query.repositoryTable.findFirst({
@@ -210,6 +213,7 @@ export const createWorkspaceRepository = async ({
   const result = await create({
     observer: member.user,
     organizations: member.organizations,
+    claimsSource: member.claimsSource,
     input: {
       name: input.name,
       slug: input.slug,

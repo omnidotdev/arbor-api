@@ -6,6 +6,7 @@ import { dbPool } from "lib/db/db";
 import { authenticateGitRequest } from "lib/git";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectAgent, SelectUser } from "lib/db/schema";
 
@@ -29,6 +30,8 @@ export interface McpCaller {
   scope: TokenScope;
   /** Organizations the caller acts under, used for membership decisions */
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from (see `ClaimsSource`) */
+  claimsSource: ClaimsSource;
 }
 
 /**
@@ -98,5 +101,6 @@ export const resolveMcpCaller = async (
     agent,
     scope: caller.scope,
     organizations: caller.organizations,
+    claimsSource: caller.claimsSource,
   };
 };

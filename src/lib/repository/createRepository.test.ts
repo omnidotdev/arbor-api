@@ -91,6 +91,7 @@ const baseInput = {
 describe("createRepository", () => {
   test("rejects an unauthenticated caller", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: null,
       organizations: [],
       input: baseInput,
@@ -106,6 +107,7 @@ describe("createRepository", () => {
     const initialized: string[] = [];
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [],
       input: baseInput,
@@ -125,6 +127,7 @@ describe("createRepository", () => {
 
   test("refuses an organization the caller is not a member of", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-other")],
       input: { ...baseInput, organizationId: "org-1" },
@@ -146,6 +149,7 @@ describe("createRepository", () => {
     let initialized = false;
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["member"])],
       input: { ...baseInput, organizationId: "org-1" },
@@ -171,6 +175,7 @@ describe("createRepository", () => {
 
   test("a non-member is refused before the role is considered", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       // owner of a different organization
       organizations: [orgClaim("idp-other", ["owner"])],
@@ -191,6 +196,7 @@ describe("createRepository", () => {
 
   test("a caller with no organization claims (a delegated service user) cannot create in an organization", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "svc-keystone" },
       organizations: [],
       input: { ...baseInput, organizationId: "org-1" },
@@ -212,6 +218,7 @@ describe("createRepository", () => {
       const captured: { values?: Record<string, unknown> } = {};
 
       const result = await createRepository({
+        claimsSource: "identity",
         observer: { id: "user-1" },
         organizations: [orgClaim("idp-org-1", [role])],
         input: { ...baseInput, organizationId: "org-1" },
@@ -241,6 +248,7 @@ describe("createRepository", () => {
     await createRepository({
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["admin"])],
+      claimsSource: "identity",
       input: { ...baseInput, organizationId: "org-1" },
       db: makeDb({
         organization: {
@@ -264,6 +272,38 @@ describe("createRepository", () => {
     );
   });
 
+  // An access token's claims are read from the mirror itself, so writing
+  // them back could re-create a membership a removal just deleted, stamped as
+  // if a session had confirmed it
+  for (const claimsSource of ["mirror", null] as const) {
+    test(`claims from ${claimsSource ?? "an unknown source"} create the repository but mirror no membership`, async () => {
+      const captured: {
+        values?: Record<string, unknown>;
+        membership?: Record<string, unknown>;
+      } = {};
+
+      const result = await createRepository({
+        observer: { id: "user-1" },
+        organizations: [orgClaim("idp-org-1", ["admin"])],
+        claimsSource,
+        input: { ...baseInput, organizationId: "org-1" },
+        db: makeDb({
+          organization: {
+            id: "org-1",
+            idpOrganizationId: "idp-org-1",
+            repositories: [],
+          },
+          captured,
+        }),
+        initStorage: async () => true,
+      });
+
+      expect(result.error).toBeNull();
+      expect(captured.values?.organizationId).toBe("org-1");
+      expect(captured.membership).toBeUndefined();
+    });
+  }
+
   test("a personal repository mirrors no membership", async () => {
     const captured: {
       values?: Record<string, unknown>;
@@ -271,6 +311,7 @@ describe("createRepository", () => {
     } = {};
 
     await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["admin"])],
       input: baseInput,
@@ -285,6 +326,7 @@ describe("createRepository", () => {
     const captured: Parameters<typeof makeDb>[0]["captured"] = {};
     const counts: number[] = [];
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["admin"])],
       input: { ...baseInput, visibility: "private", organizationId: "org-1" },
@@ -314,6 +356,7 @@ describe("createRepository", () => {
     let limitChecked = false;
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["owner"])],
       input: { ...baseInput, visibility: "public", organizationId: "org-1" },
@@ -340,6 +383,7 @@ describe("createRepository", () => {
       {};
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [],
       input: baseInput,

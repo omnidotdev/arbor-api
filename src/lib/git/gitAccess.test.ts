@@ -89,6 +89,7 @@ describe("authenticateGitRequest scope", () => {
           { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
         ],
       },
+      claimsSource: "mirror",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -111,6 +112,7 @@ describe("authenticateGitRequest scope", () => {
       user,
       organizations: [orgClaim("idp-org-1", ["admin"])],
       scope: UNRESTRICTED_SCOPE,
+      claimsSource: "mirror",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -121,6 +123,9 @@ describe("authenticateGitRequest scope", () => {
     // needed by callers that make membership decisions, e.g. creating a
     // repository inside an organization over MCP
     expect(result?.organizations.map((org) => org.id)).toEqual(["idp-org-1"]);
+    // and where they came from, so such a caller never writes a token's
+    // mirror-served claims back into the mirror
+    expect(result?.claimsSource).toBe("mirror");
 
     __setResolveUserFromPatForTests(null);
   });
@@ -131,6 +136,7 @@ describe("authenticateGitRequest scope", () => {
       user,
       organizations: [],
       scope: { permission: "write", repositories: null },
+      claimsSource: "identity",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -140,6 +146,7 @@ describe("authenticateGitRequest scope", () => {
 
     expect(result?.scope.permission).toBe("write");
     expect(result?.scope.repositories).toBeNull();
+    expect(result?.claimsSource).toBe("identity");
 
     __setResolveUserFromTokenForTests(null);
   });
@@ -157,7 +164,12 @@ describe("authenticateGitRequest", () => {
     let seenToken: string | null = null;
     __setResolveUserFromTokenForTests(async (token) => {
       seenToken = token;
-      return { user, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -176,7 +188,12 @@ describe("authenticateGitRequest", () => {
     let seenToken: string | null = null;
     __setResolveUserFromTokenForTests(async (token) => {
       seenToken = token;
-      return { user, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     // git sends base64(username:password); password is the access token
@@ -210,7 +227,12 @@ describe("authenticateGitRequest", () => {
     let jwtCalled = false;
     __setResolveUserFromPatForTests(async (token) => {
       patToken = token;
-      return { user: patUser, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user: patUser,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "mirror",
+      };
     });
     __setResolveUserFromTokenForTests(async () => {
       jwtCalled = true;
@@ -242,7 +264,12 @@ describe("authenticateGitRequest", () => {
     });
     __setResolveUserFromTokenForTests(async (token) => {
       jwtToken = token;
-      return { user: jwtUser, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user: jwtUser,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {

@@ -20,11 +20,13 @@ const claim = (id: string, roles = ["owner"]): OrganizationClaim =>
 const member = (
   orgs: OrganizationClaim[],
   user = { id: "user-bob", username: "bob" },
+  claimsSource: ResolvedUser["claimsSource"] = "identity",
 ): ResolvedUser =>
   ({
     user,
     organizations: orgs,
     scope: { permission: "write", repositories: null },
+    claimsSource,
   }) as unknown as ResolvedUser;
 
 type Row = Record<string, unknown>;
@@ -221,6 +223,36 @@ describe("transferWorkspaceRepository", () => {
       organizationId: "org-a",
       repositoryId: "repo-1",
     });
+  });
+
+  test("mirrors the member's memberships when their session vouched for them", async () => {
+    const w = world();
+    const { result } = run(w);
+    expect((await result).error).toBeNull();
+
+    expect(
+      w.writes
+        .filter((x) => x.op === "insert" && x.table === "organization_member")
+        .map((x) => x.values?.organizationId),
+    ).toEqual(["org-a", "org-b"]);
+  });
+
+  test("a member whose claims came from the mirror moves it but mirrors no membership", async () => {
+    const w = world();
+    const { result, moves } = run(w, {
+      who: member(
+        [claim("idp-a"), claim("idp-b", ["admin"])],
+        undefined,
+        "mirror",
+      ),
+    });
+    expect((await result).error).toBeNull();
+    expect(moves).toEqual(["alice/site-x -> bob/site-x"]);
+    expect(
+      w.writes.filter(
+        (x) => x.op === "insert" && x.table === "organization_member",
+      ),
+    ).toEqual([]);
   });
 
   test("the same owner keeps its path: no storage move, the old workspace link redirects", async () => {

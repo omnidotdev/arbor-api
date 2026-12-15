@@ -400,7 +400,12 @@ export const resolveUserFromPatOrThrow = async (
   // is unavailable to every token. A bound token acts on its binding alone,
   // never on its owner's memberships
   if (scope.boundOrganizationId) {
-    return { user: row.user, organizations: [], scope };
+    return {
+      user: row.user,
+      organizations: [],
+      scope,
+      claimsSource: "mirror",
+    };
   }
   // In the background: the refresh only ever drops, narrows, or keeps fresh
   // a membership the mirror already holds, never grants one, so nothing this
@@ -412,5 +417,5 @@ export const resolveUserFromPatOrThrow = async (
     );
   const organizations = await readOrganizationClaims(row.user.id, db);
 
-  return { user: row.user, organizations, scope };
+  return { user: row.user, organizations, scope, claimsSource: "mirror" };
 };

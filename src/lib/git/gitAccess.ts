@@ -16,7 +16,7 @@ import {
 } from "lib/db/schema";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
+import type { ClaimsSource, ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 
@@ -153,6 +153,8 @@ export interface AuthenticatedGitCaller {
    * an organization, for instance) are made by callers outside this module.
    */
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from (see `ClaimsSource`) */
+  claimsSource: ClaimsSource;
 }
 
 /**
@@ -205,6 +207,7 @@ export const authenticateGitRequest = async (
     user: resolved.user,
     scope: resolved.scope,
     organizations: resolved.organizations,
+    claimsSource: resolved.claimsSource,
   };
 };
 

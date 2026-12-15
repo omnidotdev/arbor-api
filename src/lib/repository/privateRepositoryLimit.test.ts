@@ -303,6 +303,7 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
     createRepository({
       observer: { id: ids.owner },
       organizations: [ownerOf(workspace.idpOrganizationId)],
+      claimsSource: "identity",
       input: {
         name: slug,
         slug,
@@ -326,6 +327,7 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
         ownerOf(from.idpOrganizationId),
         ownerOf(to.idpOrganizationId),
       ],
+      claimsSource: "identity",
       input: { rowId: repositoryId, toIdpOrganizationId: to.idpOrganizationId },
       db: realDb(),
       relocate: async () => true,

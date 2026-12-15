@@ -258,6 +258,9 @@ export const transferWorkspaceRepository = async ({
           { organizationId: target.id, roles: toClaim.roles },
         ]
       : [],
+    // The member token is resolved by the identity provider, so its claims
+    // are normally vouched for; carried rather than assumed all the same
+    claimsSource: member.claimsSource,
     sourceOrganizationId: source.id,
     target: target ? { id: target.id, slug: targetSlug } : null,
     targetSlug,

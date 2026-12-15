@@ -19,6 +19,7 @@ import {
 } from "./privateRepositoryLimit";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 
 /**
@@ -49,6 +50,11 @@ export interface CreateRepositoryArgs {
   observer: { id: string } | null;
   /** Organization claims the caller acts under */
   organizations: OrganizationClaim[];
+  /**
+   * Where `organizations` came from. Only claims the identity provider vouched
+   * for are mirrored; null (unknown) mirrors nothing
+   */
+  claimsSource: ClaimsSource | null;
   input: CreateRepositoryInput;
   db: typeof dbPool;
   /** Seam for tests; defaults to real on-disk initialization */
@@ -80,6 +86,7 @@ const failure = (error: string): CreateRepositoryResult => ({
 export const createRepository = async ({
   observer,
   organizations,
+  claimsSource,
   input,
   db,
   initStorage = (owner, slug) => repositoryService.init(owner, slug),
@@ -124,15 +131,17 @@ export const createRepository = async ({
     // Mirror the creator's membership now. A workspace repository is read
     // through membership (its creator included, see repositoryAuthority), and
     // the GraphQL read filter and access tokens read the mirror, which would
-    // otherwise wait for the creator's next membership sync
-    const claim = organizations.find(
-      (org) => org.id === organization.idpOrganizationId,
-    );
+    // otherwise wait for the creator's next membership sync. Only from claims
+    // the identity provider vouched for: an access token's claims were read
+    // from this very mirror, so writing them back could re-create a
+    // membership a removal deleted mid-request, stamped as session-confirmed
+    const claim =
+      claimsSource === "identity"
+        ? organizations.find((org) => org.id === organization.idpOrganizationId)
+        : undefined;
     if (claim) {
       // Only a missing row is added; an existing one is left to the session
-      // sync. A token's claims are read from this very mirror, so refreshing
-      // the row from them would let a token keep its own membership alive
-      // without its owner ever signing in again
+      // sync, which keeps its roles and timestamps current
       const confirmedAt = new Date().toISOString();
       await db
         .insert(organizationMemberTable)

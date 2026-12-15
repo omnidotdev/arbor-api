@@ -97,6 +97,7 @@ const run = (
     dryRun?: boolean;
     who?: { id: string; username: string };
     checkStorage?: Parameters<typeof transferRepository>[0]["checkStorage"];
+    claimsSource?: Parameters<typeof transferRepository>[0]["claimsSource"];
   } = {},
 ) => {
   const writes: Array<{ op: string; table: string; values?: Row }> = [];
@@ -104,6 +105,8 @@ const run = (
   const result = transferRepository({
     observer: opts.who ?? { id: "user-bob", username: "bob" },
     organizations,
+    claimsSource:
+      opts.claimsSource === undefined ? "identity" : opts.claimsSource,
     input: {
       rowId: "repo-1",
       toIdpOrganizationId: "idp-b",
@@ -146,6 +149,41 @@ describe("transferRepository", () => {
       repositoryId: "repo-1",
     });
   });
+
+  test("mirrors the mover's memberships when a session vouched for them", async () => {
+    const { result, writes } = run(orgRepo(), [
+      claim("idp-a", ["admin"]),
+      claim("idp-b"),
+    ]);
+    expect((await result).error).toBeNull();
+
+    const mirrored = writes.filter(
+      (w) => w.op === "insert" && w.table === "organization_member",
+    );
+    expect(mirrored.map((w) => w.values?.userId)).toEqual([
+      "user-bob",
+      "user-bob",
+    ]);
+  });
+
+  // An access token's claims are read from the mirror itself, so writing
+  // them back could re-create a membership a removal just deleted
+  for (const claimsSource of ["mirror", null] as const) {
+    test(`claims from ${claimsSource ?? "an unknown source"} move it but mirror no membership`, async () => {
+      const { result, writes, moves } = run(
+        orgRepo(),
+        [claim("idp-a", ["admin"]), claim("idp-b")],
+        { claimsSource },
+      );
+      expect((await result).error).toBeNull();
+      expect(moves).toEqual(["alice/site-x -> bob/site-x"]);
+      expect(
+        writes.filter(
+          (w) => w.op === "insert" && w.table === "organization_member",
+        ),
+      ).toEqual([]);
+    });
+  }
 
   test("a member without the role on either side cannot", async () => {
     for (const orgs of [

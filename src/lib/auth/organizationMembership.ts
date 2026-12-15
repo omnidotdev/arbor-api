@@ -391,9 +391,10 @@ export const refreshMembershipsFromDirectory = async (
 };
 
 /**
- * Refresh a token user's memberships from this deployment's directory before
- * the token's request reads them. A first-party service user belongs to no
- * workspace, so it is never looked up
+ * Refresh a token user's memberships from this deployment's directory. Token
+ * resolution runs it in the background, so the request that starts it reads
+ * the mirror as it was and the next request sees the result. A first-party
+ * service user belongs to no workspace, so it is never looked up
  */
 export const refreshTokenUserMemberships = async (user: {
   id: string;
@@ -505,12 +506,17 @@ export const removeOrganizationMemberships = async (
 };
 
 /**
- * Delete mirrored memberships no session has confirmed within
- * `MEMBERSHIP_TTL_MS`. Token resolution already ignores them
- * (`isMembershipFresh`); deleting them makes every other reader of the mirror
- * (GraphQL visibility, row-level security, entitlements) agree. Each row goes
- * on its own age alone, so a current member, whose sessions keep their rows
- * fresh, is never touched. Returns the number of rows deleted
+ * Delete mirrored memberships nothing has confirmed within `MEMBERSHIP_TTL_MS`:
+ * no session sync, and no directory refresh, which may re-confirm a row only
+ * within `DIRECTORY_CONFIRMATION_WINDOW_MS` of its last session confirmation.
+ * So a row is deleted at most `DIRECTORY_CONFIRMATION_WINDOW_MS` plus
+ * `MEMBERSHIP_TTL_MS` (14 days) after its last session confirmation, and
+ * `MEMBERSHIP_TTL_MS` after it where no directory is configured. Token
+ * resolution already ignores such rows (`isMembershipFresh`); deleting them
+ * makes every other reader of the mirror (GraphQL visibility, row-level
+ * security, entitlements) agree. Each row goes on its own age alone, so a
+ * current member, whose sessions keep their rows fresh, is never touched.
+ * Returns the number of rows deleted
  */
 export const sweepStaleMemberships = async (
   db: Pick<typeof dbPool, "delete"> = dbPool,
