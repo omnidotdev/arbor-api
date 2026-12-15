@@ -4,7 +4,7 @@ import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { repositoryTable } from "lib/db/schema";
+import { organizationMemberTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService, resolveStorageOwner } from "lib/git";
 import {
@@ -129,6 +129,26 @@ export const createRepository = async ({
           "Maximum number of private repositories reached for your plan",
         );
       }
+    }
+
+    // Mirror the creator's membership now. A workspace repository is read
+    // through membership (its creator included, see repositoryAuthority), and
+    // the GraphQL read filter and access tokens read the mirror, which would
+    // otherwise wait for the creator's next membership sync
+    const claim = organizations.find(
+      (org) => org.id === organization.idpOrganizationId,
+    );
+    if (claim) {
+      await db
+        .insert(organizationMemberTable)
+        .values({ userId: observer.id, organizationId, roles: claim.roles })
+        .onConflictDoUpdate({
+          target: [
+            organizationMemberTable.userId,
+            organizationMemberTable.organizationId,
+          ],
+          set: { roles: claim.roles, syncedAt: new Date().toISOString() },
+        });
     }
   }
 

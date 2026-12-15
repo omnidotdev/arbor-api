@@ -90,12 +90,19 @@ const DependencyDiscoveryPlugin = extendSchema(() => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) =>
                     await discoverDependencies({
                       observer: args.observer,
+                      organizations: args.organizations,
                       db: args.db,
                       input: args.input,
                     }),

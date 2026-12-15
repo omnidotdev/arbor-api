@@ -22,8 +22,10 @@ import type { PlanWrapperFn } from "postgraphile/utils";
  * `personalAccessToken/PersonalAccessToken.plugin.ts`.
  *
  * Visibility mirrors `canReadRepository` in `lib/git/gitAccess.ts`, which is the
- * equivalent gate on the Smart-HTTP side: public to everyone, otherwise owner,
- * collaborator (any permission), or a member of the owning organization.
+ * equivalent gate on the Smart-HTTP side: public to everyone, otherwise owner
+ * (of a personal repository), collaborator (any permission), or a member of the
+ * owning organization. A workspace repository's recorded owner reads it as a
+ * member, so leaving the workspace ends it.
  *
  * The organization arm reads `organization_member`, the membership mirror. Until
  * that table existed, membership lived only in IDP session claims and could not
@@ -61,7 +63,7 @@ const visibleRepositoryIds = (
 ) => sql`
   select r.id from repository r where (
     r.visibility = 'public'
-    or r.owner_id = ${userId as never}
+    or (r.owner_id = ${userId as never} and r.organization_id is null)
     or exists (
       select 1 from repository_collaborator rc
       where rc.repository_id = r.id and rc.user_id = ${userId as never}
@@ -93,7 +95,7 @@ const scopeToVisible = EXPORTABLE(
       $select.where(
         sql`(
           ${alias}.visibility = 'public'
-          or ${alias}.owner_id = ${userId}
+          or (${alias}.owner_id = ${userId} and ${alias}.organization_id is null)
           or exists (
             select 1
             from repository_collaborator rc

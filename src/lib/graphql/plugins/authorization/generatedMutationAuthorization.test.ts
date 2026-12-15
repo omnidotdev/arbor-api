@@ -177,14 +177,41 @@ describe("repositoryAccessLevel", () => {
     expect(level("repo-a", "dave")).toBe("read");
   });
 
-  test("organization members read; owners and admins write", () => {
+  test("workspace members read; its owners and admins administer", () => {
     expect(level("repo-a", "bob")).toBe("read");
     expect(
       repositoryAccessLevel(repositories["repo-a"]!, null, {
         observerId: "erin",
         organizations: [{ id: "idp-a", roles: ["admin"] }],
       }),
+    ).toBe("admin");
+  });
+
+  test("an owner who left the workspace keeps nothing but a collaborator grant", () => {
+    const departed = { observerId: "alice", organizations: [] };
+    expect(
+      repositoryAccessLevel(repositories["repo-a"]!, null, departed),
+    ).toBeNull();
+    expect(
+      repositoryAccessLevel(repositories["repo-a"]!, "write", departed),
     ).toBe("write");
+    // a personal repository stays its owner's
+    expect(
+      repositoryAccessLevel(repositories["repo-personal"]!, null, {
+        observerId: "carol",
+        organizations: [],
+      }),
+    ).toBe("admin");
+  });
+
+  test("a workspace repository whose workspace did not resolve is never treated as personal", () => {
+    expect(
+      repositoryAccessLevel(
+        { ownerId: "alice", visibility: "private", organizationIdpId: "" },
+        null,
+        { observerId: "alice", organizations: [] },
+      ),
+    ).toBeNull();
   });
 
   test("another workspace gets nothing on a private repository, read on a public one", () => {

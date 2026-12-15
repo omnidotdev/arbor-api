@@ -21,7 +21,11 @@ const makeDb = (opts: {
     repositories: { visibility: string }[];
   } | null;
   insertFails?: boolean;
-  captured?: { values?: Record<string, unknown>; deleted?: string[] };
+  captured?: {
+    values?: Record<string, unknown>;
+    membership?: Record<string, unknown>;
+    deleted?: string[];
+  };
 }) => {
   const deleted: string[] = [];
   if (opts.captured) opts.captured.deleted = deleted;
@@ -42,6 +46,11 @@ const makeDb = (opts: {
     },
     insert: () => ({
       values: (values: Record<string, unknown>) => {
+        // the membership mirror upsert, not the repository insert
+        if ("roles" in values) {
+          if (opts.captured) opts.captured.membership = values;
+          return { onConflictDoUpdate: async () => {} };
+        }
         if (opts.captured) opts.captured.values = values;
         return {
           returning: async () =>
@@ -207,6 +216,51 @@ describe("createRepository", () => {
       expect(captured.values?.ownerId).toBe("user-1");
     });
   }
+
+  test("mirrors the creator's membership, so the new repository is readable at once", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      membership?: Record<string, unknown>;
+    } = {};
+
+    await createRepository({
+      observer: { id: "user-1" },
+      organizations: [orgClaim("idp-org-1", ["admin"])],
+      input: { ...baseInput, organizationId: "org-1" },
+      db: makeDb({
+        organization: {
+          id: "org-1",
+          idpOrganizationId: "idp-org-1",
+          repositories: [],
+        },
+        captured,
+      }),
+      initStorage: async () => true,
+    });
+
+    expect(captured.membership).toEqual({
+      userId: "user-1",
+      organizationId: "org-1",
+      roles: ["admin"],
+    });
+  });
+
+  test("a personal repository mirrors no membership", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      membership?: Record<string, unknown>;
+    } = {};
+
+    await createRepository({
+      observer: { id: "user-1" },
+      organizations: [orgClaim("idp-org-1", ["admin"])],
+      input: baseInput,
+      db: makeDb({ captured }),
+      initStorage: async () => true,
+    });
+
+    expect(captured.membership).toBeUndefined();
+  });
 
   test("refuses a private repository over the plan limit", async () => {
     const result = await createRepository({

@@ -2,8 +2,13 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
+import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
 import { canAdministerProject, canCreateProject } from "./projectAuthorization";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { PlanWrapperFn } from "postgraphile/utils";
 import type { ProjectRecord } from "./projectAuthorization";
 
@@ -41,26 +46,19 @@ const resolveOrganizationIdpId = async (
   return organization.idpOrganizationId;
 };
 
-/** Whether the caller owns, or has write/admin on, a repository. */
+/**
+ * Whether the caller may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin
+ */
 const hasRepoWriteAccess = async (
   db: typeof import("lib/db/db").dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq }) => eq(table.id, repositoryId),
-    with: {
-      collaborators: { where: (table, { eq }) => eq(table.userId, userId) },
-    },
-  });
-  if (!repository) return false;
-  const collaborator = repository.collaborators[0];
-  return (
-    repository.ownerId === userId ||
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin"
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
   );
-};
 
 /** Gate `createTopic`: a caller may only create a topic they own, org needs admin. */
 const validateTopicCreate = EXPORTABLE(
@@ -185,6 +183,7 @@ const validateMembershipCreate = EXPORTABLE(
             db,
             pullRequest.repositoryId,
             observer.id,
+            organizations,
           );
           if (!canWrite) throw new Error("Unauthorized");
         },

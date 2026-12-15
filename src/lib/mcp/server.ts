@@ -688,6 +688,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       try {
         const result = await discoverDependencies({
           observer: { id: caller.user.id },
+          organizations: caller.organizations,
           db: dbPool,
           input: { repositoryId: gate.id },
         });
@@ -722,6 +723,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       try {
         const result = await reconcileProjectMembership({
           observer: { id: caller.user.id },
+          organizations: caller.organizations,
           db: dbPool,
           input: { repositoryId: gate.id },
         });

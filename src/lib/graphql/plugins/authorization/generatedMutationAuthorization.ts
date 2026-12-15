@@ -1,3 +1,7 @@
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { canAdministerProject, canCreateProject } from "./projectAuthorization";
 
 import type { dbPool } from "lib/db/db";
@@ -97,17 +101,22 @@ const LEVEL_RANK: Record<RepositoryAccessLevel, number> = {
 /**
  * The caller's permission on a repository.
  *
- * Mirrors `canReadRepository` / `canWriteRepository` in lib/git/gitAccess.ts:
- * the owner holds admin; a collaborator holds their stored permission; an
- * organization owner or admin may write and a plain member may read; a public
- * repository is readable by anyone. Null when the caller holds nothing
+ * Mirrors `canReadRepository` / `canWriteRepository` in lib/git/gitAccess.ts,
+ * with the ownership rules of lib/auth/repositoryAuthority.ts: the owner holds
+ * admin (of a workspace repository, only while still a member of it) and so do
+ * the workspace's owners and admins; a collaborator holds their stored
+ * permission; a plain workspace member may read; a public repository is
+ * readable by anyone. Null when the caller holds nothing
  */
 export const repositoryAccessLevel = (
   repository: RepositoryAccessRecord,
   collaboratorPermission: string | null,
   subject: AuthorizationSubject,
 ): RepositoryAccessLevel | null => {
-  if (repository.ownerId === subject.observerId) return "admin";
+  if (
+    administersRepository(repository, subject.observerId, subject.organizations)
+  )
+    return "admin";
 
   const levels: RepositoryAccessLevel[] = [];
 
@@ -119,15 +128,12 @@ export const repositoryAccessLevel = (
     levels.push(collaboratorPermission);
   }
 
-  if (repository.organizationIdpId !== null) {
-    const claim = subject.organizations.find(
-      (org) => org.id === repository.organizationIdpId,
-    );
-    if (claim) {
-      const isOrgAdmin =
-        claim.roles.includes("owner") || claim.roles.includes("admin");
-      levels.push(isOrgAdmin ? "write" : "read");
-    }
+  // Owners and admins of the workspace already returned admin above
+  if (
+    repository.organizationIdpId !== null &&
+    subject.organizations.some((org) => org.id === repository.organizationIdpId)
+  ) {
+    levels.push("read");
   }
 
   if (repository.visibility === "public") levels.push("read");
@@ -467,8 +473,9 @@ export const authorizePullRequestUpdate = async (
 };
 
 /**
- * `deletePullRequest`: the repository owner, or the pull request's author while
- * they can still write the repository
+ * `deletePullRequest`: whoever administers the repository as its owner would
+ * (see `administersRepository`), or the pull request's author while they can
+ * still write the repository
  */
 export const authorizePullRequestDelete = async (
   lookup: AuthorizationLookup,
@@ -482,7 +489,10 @@ export const authorizePullRequestDelete = async (
 
   const repository = await lookup.repository(pullRequest.repositoryId);
   if (!repository) return unauthorized();
-  if (repository.ownerId === subject.observerId) return;
+  if (
+    administersRepository(repository, subject.observerId, subject.organizations)
+  )
+    return;
 
   const level = await accessTo(lookup, subject, pullRequest.repositoryId);
   if (pullRequest.authorId === subject.observerId && meetsLevel(level, "write"))
@@ -631,15 +641,11 @@ export const createAuthorizationLookup = (
   repository: async (id) => {
     const row = await db.query.repositoryTable.findFirst({
       where: (table, { eq }) => eq(table.id, id),
-      columns: { ownerId: true, visibility: true },
+      columns: { ownerId: true, organizationId: true, visibility: true },
       with: { organization: { columns: { idpOrganizationId: true } } },
     });
     if (!row) return null;
-    return {
-      ownerId: row.ownerId,
-      visibility: row.visibility,
-      organizationIdpId: row.organization?.idpOrganizationId ?? null,
-    };
+    return { ...toRepositoryOwnership(row), visibility: row.visibility };
   },
   collaboratorPermission: async (repositoryId, userId) => {
     const row = await db.query.repositoryCollaboratorTable.findFirst({

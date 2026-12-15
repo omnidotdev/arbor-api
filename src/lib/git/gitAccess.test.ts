@@ -355,6 +355,21 @@ describe("canReadRepository", () => {
     const repo = makeRepo({ visibility: "private", ownerId: "owner-1" });
     expect(await canReadRepository(user, repo, makeDb({}))).toBe(false);
   });
+
+  test("a workspace repository's owner reads it only while a member", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+    });
+
+    const member = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(member, [orgClaim("idp-org-1", ["member"])]);
+    expect(await canReadRepository(member, repo, db)).toBe(true);
+
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    expect(await canReadRepository(departed, repo, db)).toBe(false);
+  });
 });
 
 describe("canWriteRepository", () => {
@@ -404,6 +419,32 @@ describe("canWriteRepository", () => {
       organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
     });
     expect(await canWriteRepository(user, repo, db)).toBe(true);
+  });
+
+  test("a workspace repository's owner writes only while a member", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+    });
+
+    const member = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(member, [orgClaim("idp-org-1", ["member"])]);
+    expect(await canWriteRepository(member, repo, db)).toBe(true);
+
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    expect(await canWriteRepository(departed, repo, db)).toBe(false);
+  });
+
+  test("a departed owner still writes through a collaborator grant", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+      collaborators: [{ userId: "owner-1", permission: "write" }],
+    });
+    expect(await canWriteRepository(departed, repo, db)).toBe(true);
   });
 
   test("NOT writable by an org member with only member role (fail closed)", async () => {

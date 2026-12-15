@@ -19,9 +19,9 @@ const MUTATION_RULES: Record<string, string> = {
   deleteAgent: "agent owner, or owner/admin of its organization",
 
   // Branch protection (BranchProtectionRule.plugin.ts)
-  createBranchProtectionRule: "repository owner or admin collaborator",
-  updateBranchProtectionRule: "repository owner or admin collaborator",
-  deleteBranchProtectionRule: "repository owner or admin collaborator",
+  createBranchProtectionRule: "repository administrator or admin collaborator",
+  updateBranchProtectionRule: "repository administrator or admin collaborator",
+  deleteBranchProtectionRule: "repository administrator or admin collaborator",
 
   // Stacks, changes, checks (Stack.plugin.ts)
   createStack:
@@ -91,7 +91,9 @@ const MUTATION_RULES: Record<string, string> = {
   createRef: "custom: write access",
   deleteRef: "custom: write access",
 
-  // Repositories (Repository.plugin.ts, git/)
+  // Repositories (Repository.plugin.ts, git/). A repository administrator is
+  // its owner (of a workspace repository, while still a member) or an
+  // owner/admin of its workspace (lib/auth/repositoryAuthority.ts)
   createRepositoryWithGit:
     "custom: personal, or owner/admin of the organization (tier limits)",
   createWorkspaceRepository:
@@ -100,14 +102,18 @@ const MUTATION_RULES: Record<string, string> = {
     "custom: owner/admin of the source workspace (or personal repo owner) and of the target",
   transferWorkspaceRepository:
     "custom: trusted product service on behalf of an owner/admin of both organizations",
-  initializeRepository: "custom: repository owner or admin",
-  renameRepository: "custom: owner or admin collaborator",
-  updateRepository: "owner or admin collaborator; owner and organization fixed",
-  deleteRepository: "repository owner",
-  createRepositoryCollaborator: "repository owner or admin collaborator",
+  initializeRepository:
+    "custom: repository administrator or admin collaborator",
+  renameRepository: "custom: repository administrator or admin collaborator",
+  updateRepository:
+    "repository administrator or admin collaborator; owner and organization fixed; private limit",
+  deleteRepository: "repository administrator",
+  createRepositoryCollaborator:
+    "repository administrator or admin collaborator",
   updateRepositoryCollaborator:
-    "repository owner or admin collaborator (keyed on the row)",
-  deleteRepositoryCollaborator: "repository owner or admin collaborator",
+    "repository administrator or admin collaborator (keyed on the row)",
+  deleteRepositoryCollaborator:
+    "repository administrator or admin collaborator",
 
   // Stack merge and the merge queue (stack/, mergeQueue/)
   mergeChange: "custom: write access",

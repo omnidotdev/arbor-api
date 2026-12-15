@@ -2,37 +2,31 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
+import {
+  loadRepositoryStanding,
+  standingAdministers,
+} from "lib/auth/repositoryAuthority";
+
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { InsertBranchProtectionRule } from "lib/db/schema";
 import type { PlanWrapperFn } from "postgraphile/utils";
 import type { MutationScope } from "./types";
 
 /**
- * Whether a user may administer a repository: its owner, or a collaborator with
- * the `admin` permission. Configuring branch protection governs the repository's
- * merge policy, so it is admin-only, not merely write access.
+ * Whether a user may administer a repository: administer it as its owner
+ * would (see `administersRepository`), or collaborate with `admin`.
+ * Configuring branch protection governs the repository's merge policy, so it
+ * is admin-only, not merely write access
  */
 const hasAdminAccess = async (
   db: typeof import("lib/db/db").dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq }) => eq(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq }) => eq(table.userId, userId),
-      },
-    },
-  });
-
-  if (!repository) return false;
-
-  const isOwner = repository.ownerId === userId;
-  const isAdminCollaborator =
-    repository.collaborators[0]?.permission === "admin";
-
-  return isOwner || isAdminCollaborator;
-};
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingAdministers(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
+  );
 
 /**
  * Gate branch protection rule mutations to repository admins.
@@ -49,38 +43,44 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       (plan, _, fieldArgs) => {
         const $input = fieldArgs.getRaw(["input", propName]);
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
         const $db = context().get("db");
 
-        sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-          if (!observer) throw new Error("Unauthorized");
+        sideEffect(
+          [$input, $observer, $organizations, $db],
+          async ([input, observer, organizations, db]) => {
+            if (!observer) throw new Error("Unauthorized");
 
-          if (scope === "create") {
-            const { repositoryId } = input as InsertBranchProtectionRule;
+            if (scope === "create") {
+              const { repositoryId } = input as InsertBranchProtectionRule;
 
-            if (!repositoryId) throw new Error("Unauthorized");
+              if (!repositoryId) throw new Error("Unauthorized");
 
-            const canAdmin = await hasAdminAccess(
-              db,
-              repositoryId,
-              observer.id,
-            );
-            if (!canAdmin) throw new Error("Unauthorized");
-          } else {
-            // Update or delete - resolve the rule's repository first
-            const rule = await db.query.branchProtectionRuleTable.findFirst({
-              where: (table, { eq }) => eq(table.id, input),
-            });
+              const canAdmin = await hasAdminAccess(
+                db,
+                repositoryId,
+                observer.id,
+                organizations,
+              );
+              if (!canAdmin) throw new Error("Unauthorized");
+            } else {
+              // Update or delete - resolve the rule's repository first
+              const rule = await db.query.branchProtectionRuleTable.findFirst({
+                where: (table, { eq }) => eq(table.id, input),
+              });
 
-            if (!rule) throw new Error("Unauthorized");
+              if (!rule) throw new Error("Unauthorized");
 
-            const canAdmin = await hasAdminAccess(
-              db,
-              rule.repositoryId,
-              observer.id,
-            );
-            if (!canAdmin) throw new Error("Unauthorized");
-          }
-        });
+              const canAdmin = await hasAdminAccess(
+                db,
+                rule.repositoryId,
+                observer.id,
+                organizations,
+              );
+              if (!canAdmin) throw new Error("Unauthorized");
+            }
+          },
+        );
 
         return plan();
       },

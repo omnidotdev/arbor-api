@@ -3,6 +3,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { evaluatePullRequestMergeGate } from "lib/branchProtection/pullRequestMergeGate";
 import { dbPool } from "lib/db/db";
 import { pullRequestTable } from "lib/db/schema";
@@ -271,16 +275,30 @@ const GitMutationsPlugin = extendSchema((_build) => {
       Mutation: {
         plans: {
           initializeRepository: EXPORTABLE(
-            (lambda, object, context, repositoryService, resolveStorageOwner) =>
+            (
+              lambda,
+              object,
+              context,
+              repositoryService,
+              resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -315,12 +333,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), a workspace owner or admin, or an admin
+                    // collaborator
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const isAdmin = repository.collaborators?.some(
                       (c: any) => c.permission === "admin",
                     );
 
-                    if (!isOwner && !isAdmin) {
+                    if (!administers && !isAdmin) {
                       return {
                         success: false,
                         repository: null,
@@ -357,7 +382,15 @@ const GitMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, repositoryService, resolveStorageOwner],
+            [
+              lambda,
+              object,
+              context,
+              repositoryService,
+              resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
 
           createRef: EXPORTABLE(
@@ -370,16 +403,24 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               parseRefName,
               resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { ref: null, error: "Unauthorized" };
@@ -417,13 +458,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       return { ref: null, error: "Repository not found" };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return { ref: null, error: "Unauthorized" };
                     }
 
@@ -507,6 +554,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               parseRefName,
               resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
 
@@ -520,16 +569,24 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               parseRefName,
               resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { success: false, error: "Unauthorized" };
@@ -567,13 +624,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       return { success: false, error: "Repository not found" };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return { success: false, error: "Unauthorized" };
                     }
 
@@ -648,6 +711,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               parseRefName,
               resolveStorageOwner,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
 
@@ -664,16 +729,24 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               resolveStorageOwner,
               evaluatePullRequestMergeGate,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -725,13 +798,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     const repository = pullRequest.repository;
 
                     // Check write access
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         mergeCommitSha: null,
@@ -856,6 +935,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
               events,
               resolveStorageOwner,
               evaluatePullRequestMergeGate,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
         },

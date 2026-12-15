@@ -43,6 +43,13 @@
       "when": 1797309420554,
       "tag": "0005_low_shard",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797310479640,
+      "tag": "0006_milky_husk",
+      "breakpoints": true
     }
   ]
 }

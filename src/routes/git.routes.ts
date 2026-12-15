@@ -800,6 +800,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       if (advancedDefaultBranch) {
         void discoverDependencies({
           observer: { id: gate.caller.user.id },
+          organizations: gate.caller.organizations,
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
@@ -807,6 +808,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
         );
         void reconcileProjectMembership({
           observer: { id: gate.caller.user.id },
+          organizations: gate.caller.organizations,
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>

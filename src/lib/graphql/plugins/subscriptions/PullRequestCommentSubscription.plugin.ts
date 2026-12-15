@@ -93,17 +93,18 @@ const PullRequestCommentSubscriptionPlugin = makeExtendSchemaPlugin((build) => {
               function subscribePlan(_$root: any, fieldArgs: any) {
                 const $pgSubscriber = context().get("pgSubscriber");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
                 const $db = context().get("db");
                 const $pullRequestId = fieldArgs.getRaw("pullRequestId");
 
                 // Authorize at subscribe time: resolve the LISTEN channel only
                 // after confirming the subscriber can read the pull request
-                // (public repo, or owner/collaborator). Anonymous or
+                // (see `hasReadAccess`). Anonymous or
                 // unauthorized subscribers are routed to a dead channel that is
                 // never published to, so the subscription stays open but silent
                 const $topic = lambda(
-                  [$pullRequestId, $observer, $db],
-                  async ([rawPullRequestId, observer, db]) => {
+                  [$pullRequestId, $observer, $organizations, $db],
+                  async ([rawPullRequestId, observer, organizations, db]) => {
                     const pullRequestId = rawPullRequestId as string | null;
                     if (!observer || !pullRequestId) return NO_ACCESS_TOPIC;
 
@@ -118,6 +119,7 @@ const PullRequestCommentSubscriptionPlugin = makeExtendSchemaPlugin((build) => {
                       db,
                       pullRequest.repositoryId,
                       observer.id,
+                      organizations,
                     );
                     return canRead
                       ? pullRequestCommentTopic(pullRequestId)

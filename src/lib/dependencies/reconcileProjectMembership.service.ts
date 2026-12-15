@@ -1,5 +1,9 @@
 import { and, eq } from "drizzle-orm";
 
+import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
 import { projectRepositoryTable } from "lib/db/schema";
 import { gitService, resolveStorageOwner } from "lib/git";
 import {
@@ -7,6 +11,7 @@ import {
   resolveDescriptorProjectIds,
 } from "./projectDescriptor";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { dbPool } from "lib/db/db";
 
 /** Membership rows written from the descriptor carry this source, so a re-scan replaces only them. */
@@ -21,31 +26,20 @@ export interface ReconcileProjectMembershipResult {
 }
 
 /**
- * Whether the caller owns, or has write/admin on, a repository. Mirrors the
+ * Whether the caller may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin. Mirrors the
  * dependency-discovery gate; reconciling membership from the repository's own
- * descriptor requires the same write access.
+ * descriptor requires the same write access
  */
 const hasWriteAccess = async (
   db: typeof dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq: equals }) => equals(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq: equals }) => equals(table.userId, userId),
-      },
-    },
-  });
-  if (!repository) return false;
-  const collaborator = repository.collaborators[0];
-  return (
-    repository.ownerId === userId ||
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin"
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
   );
-};
 
 /**
  * Reconcile a repository's project memberships from its `arbor.project.json` at
@@ -58,13 +52,17 @@ const hasWriteAccess = async (
  */
 export const reconcileProjectMembership = async (args: {
   observer: { id: string } | null | undefined;
+  /** The caller's organization claims, for the workspace ownership rules */
+  organizations?: RoleClaim[] | null;
   db: typeof dbPool;
   input: { repositoryId: string };
 }): Promise<ReconcileProjectMembershipResult> => {
-  const { observer, db, input } = args;
+  const { observer, organizations, db, input } = args;
 
   if (!observer) throw new Error("Unauthorized");
-  if (!(await hasWriteAccess(db, input.repositoryId, observer.id)))
+  if (
+    !(await hasWriteAccess(db, input.repositoryId, observer.id, organizations))
+  )
     throw new Error("Unauthorized");
 
   const repository = await db.query.repositoryTable.findFirst({
