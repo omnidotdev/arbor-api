@@ -6,8 +6,9 @@ export const {
   PORT = 4000,
   // Port of the service-to-service listener (`/internal/*`, build read-token
   // minting). Never exposed publicly: only a cluster-internal Service routes
-  // to it, and the public listener on PORT refuses every `/internal` path
-  INTERNAL_PORT = 4001,
+  // to it, and the public listener on PORT refuses every `/internal` path.
+  // 4091 is clear of every other fleet service's local port
+  INTERNAL_PORT = 4091,
   HOST = "0.0.0.0",
   DATABASE_URL,
   // Optional. Connection used only for GraphQL query execution, so it can be
