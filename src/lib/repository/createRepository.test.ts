@@ -25,12 +25,14 @@ const makeDb = (opts: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
     deleted?: string[];
+    /** Whether the workspace's private-repository lock was taken */
+    locked?: boolean;
   };
 }) => {
   const deleted: string[] = [];
   if (opts.captured) opts.captured.deleted = deleted;
 
-  return {
+  const db = {
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
@@ -42,7 +44,15 @@ const makeDb = (opts: {
           owner: { username: "alice" },
           organization: null,
         }),
+        // the workspace's private repositories, counted under its lock
+        findMany: async () =>
+          (opts.organization?.repositories ?? []).filter(
+            (repo) => repo.visibility === "private",
+          ),
       },
+    },
+    execute: async () => {
+      if (opts.captured) opts.captured.locked = true;
     },
     insert: () => ({
       values: (values: Record<string, unknown>) => {
@@ -64,6 +74,11 @@ const makeDb = (opts: {
         return Promise.resolve();
       },
     }),
+  };
+
+  return {
+    ...db,
+    transaction: async (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
   } as unknown as Parameters<typeof createRepository>[0]["db"];
 };
 
@@ -262,7 +277,9 @@ describe("createRepository", () => {
     expect(captured.membership).toBeUndefined();
   });
 
-  test("refuses a private repository over the plan limit", async () => {
+  test("refuses a private repository over the plan limit, counted under the workspace's lock", async () => {
+    const captured: Parameters<typeof makeDb>[0]["captured"] = {};
+    const counts: number[] = [];
     const result = await createRepository({
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["admin"])],
@@ -271,14 +288,22 @@ describe("createRepository", () => {
         organization: {
           id: "org-1",
           idpOrganizationId: "idp-org-1",
-          repositories: [{ visibility: "private" }],
+          repositories: [{ visibility: "private" }, { visibility: "public" }],
         },
+        captured,
       }),
       initStorage: async () => true,
-      checkLimit: async () => false,
+      checkLimit: async (_organizationId, count) => {
+        counts.push(count);
+        return false;
+      },
     });
 
     expect(result.error).toMatch(/private repositories/i);
+    expect(captured.locked).toBe(true);
+    expect(counts).toEqual([1]);
+    // nothing inserted
+    expect(captured.values).toBeUndefined();
   });
 
   test("a public repository does not count against the private limit", async () => {

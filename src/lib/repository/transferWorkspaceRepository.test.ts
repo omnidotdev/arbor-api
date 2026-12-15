@@ -105,15 +105,30 @@ const makeDb = (world: World) => {
       },
     };
   };
+  const query = {
+    organizationTable: find(world.organizations),
+    repositoryTable: find(world.repositories),
+  };
   return {
-    query: {
-      organizationTable: find(world.organizations),
-      repositoryTable: find(world.repositories),
-    },
+    query,
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) => {
       if (world.failTransaction) throw new Error("db down");
       await fn({
+        query,
+        // the target workspace's private-repository lock
+        execute: async () => undefined,
+        // the moving repository's row, locked for the move
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              for: async () =>
+                world.repositories
+                  .slice(0, 1)
+                  .map((r) => ({ visibility: r.visibility })),
+            }),
+          }),
+        }),
         update: writer("update"),
         delete: writer("delete"),
         insert: writer("insert"),

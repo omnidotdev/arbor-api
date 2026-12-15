@@ -32,6 +32,47 @@ const checkPrivateRepositoryLimit: PrivateRepositoryLimitCheck = (
     billingBypassOrgIds,
   );
 
+/**
+ * Take the lock every change to a workspace's count of private repositories
+ * holds until its transaction ends: creating a private repository in the
+ * workspace, making one of its repositories private, and moving a private
+ * repository into it. Count and write under it (`roomForPrivateRepository`),
+ * so two such changes racing for the workspace's last slot are taken one at a
+ * time and the second counts the first. Advisory, so ordinary writes to the
+ * workspace's rows never wait on it
+ */
+export const lockWorkspacePrivateRepositories = async (
+  tx: Pick<typeof dbPool, "execute">,
+  organizationId: string,
+): Promise<void> => {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`arbor:private-repositories:${organizationId}`}, 0))`,
+  );
+};
+
+/**
+ * Whether the workspace's plan has room for one more private repository,
+ * counting the private repositories it holds now. Call it inside the
+ * transaction holding `lockWorkspacePrivateRepositories`, then write in that
+ * same transaction. Public repositories are unlimited and never counted
+ */
+export const roomForPrivateRepository = async (
+  tx: Pick<typeof dbPool, "query">,
+  organizationId: string,
+  checkLimit: PrivateRepositoryLimitCheck = checkPrivateRepositoryLimit,
+): Promise<boolean> => {
+  const privateRepositories = await tx.query.repositoryTable.findMany({
+    where: (table, { and: andOp, eq: eqOp }) =>
+      andOp(
+        eqOp(table.organizationId, organizationId),
+        eqOp(table.visibility, "private"),
+      ),
+    columns: { id: true },
+  });
+
+  return checkLimit(organizationId, privateRepositories.length);
+};
+
 /** What `makeWorkspaceRepositoryPrivate` did */
 export type MakePrivateOutcome =
   /** Made private now */
@@ -45,13 +86,10 @@ export type MakePrivateOutcome =
 
 /**
  * Make one workspace repository private if the workspace's plan has room for
- * it, as one atomic step. The workspace's private repositories are counted
- * and the repository is changed inside one transaction holding a lock keyed
- * on the workspace until it commits, so two requests racing for the last
- * slot (two repositories, or two routes) are taken one at a time and the
- * second counts the first. Public repositories are unlimited and never
- * counted. The lock is advisory, so ordinary writes to the workspace's rows
- * never wait on it
+ * it, as one atomic step: counted and changed in one transaction holding the
+ * workspace's lock (`lockWorkspacePrivateRepositories`), so it cannot race
+ * another make-private, a private creation, or a private move into the
+ * workspace past the plan
  */
 export const makeWorkspaceRepositoryPrivate = async (
   db: Pick<typeof dbPool, "transaction">,
@@ -62,9 +100,7 @@ export const makeWorkspaceRepositoryPrivate = async (
   checkLimit: PrivateRepositoryLimitCheck = checkPrivateRepositoryLimit,
 ): Promise<MakePrivateOutcome> =>
   db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`arbor:private-repositories:${organizationId}`}, 0))`,
-    );
+    await lockWorkspacePrivateRepositories(tx, organizationId);
 
     const repository = await tx.query.repositoryTable.findFirst({
       where: (table, { and: andOp, eq: eqOp }) =>
@@ -79,15 +115,7 @@ export const makeWorkspaceRepositoryPrivate = async (
       return { status: "already_private" };
     }
 
-    const privateRepositories = await tx.query.repositoryTable.findMany({
-      where: (table, { and: andOp, eq: eqOp }) =>
-        andOp(
-          eqOp(table.organizationId, organizationId),
-          eqOp(table.visibility, "private"),
-        ),
-      columns: { id: true },
-    });
-    if (!(await checkLimit(organizationId, privateRepositories.length))) {
+    if (!(await roomForPrivateRepository(tx, organizationId, checkLimit))) {
       return { status: "limit_reached" };
     }
 

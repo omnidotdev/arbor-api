@@ -16,8 +16,19 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
+import {
+  lockWorkspacePrivateRepositories,
+  roomForPrivateRepository,
+} from "./privateRepositoryLimit";
 
 import type { dbPool } from "lib/db/db";
+
+/** Shown when the target workspace's plan has no room for a private repository */
+const TARGET_PRIVATE_LIMIT_MESSAGE =
+  "The target workspace has reached its plan's private repository limit";
+
+/** Thrown inside the move's transaction to roll it back at the private limit */
+class TargetPrivateLimitReached extends Error {}
 
 /** Result of moving a repository; `error` is null on success */
 export interface MoveRepositoryResult {
@@ -139,23 +150,15 @@ export const moveRepositoryInto = async ({
     }
   }
 
-  // The private-repository limit governs the target like a new repository
-  if (repository.visibility === "private" && target) {
-    const privateCount = (
-      await db.query.repositoryTable.findMany({
-        where: (table, { eq: eqOp, and: andOp }) =>
-          andOp(
-            eqOp(table.organizationId, target.id),
-            eqOp(table.visibility, "private"),
-          ),
-        columns: { id: true },
-      })
-    ).length;
-    if (!(await checkLimit(target.id, privateCount))) {
-      return moveFailure(
-        "The target workspace has reached its plan's private repository limit",
-      );
-    }
+  // The private-repository limit governs the target like a new repository.
+  // Checked here to refuse early (and for a dry run), and again under the
+  // target's lock in the move's own transaction, which is what holds
+  if (
+    repository.visibility === "private" &&
+    target &&
+    !(await roomForPrivateRepository(db, target.id, checkLimit))
+  ) {
+    return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
   }
 
   // The target's storage limit governs the move like a push into it: the
@@ -216,6 +219,23 @@ export const moveRepositoryInto = async ({
 
   try {
     await db.transaction(async (tx) => {
+      // Count the target's private repositories and move under its lock, so
+      // racing moves, creations, or make-privates cannot together pass the
+      // plan. The repository's row is locked first, so its visibility cannot
+      // change between this read and the move
+      await lockWorkspacePrivateRepositories(tx, target.id);
+      const [current] = await tx
+        .select({ visibility: repositoryTable.visibility })
+        .from(repositoryTable)
+        .where(eq(repositoryTable.id, repository.id))
+        .for("update");
+      if (
+        current?.visibility === "private" &&
+        !(await roomForPrivateRepository(tx, target.id, checkLimit))
+      ) {
+        throw new TargetPrivateLimitReached();
+      }
+
       await tx
         .update(repositoryTable)
         .set({
@@ -259,6 +279,9 @@ export const moveRepositoryInto = async ({
   } catch (error) {
     // Put storage back where the unchanged row says it is
     if (ownerChanges) await relocate(newOwner, repository.slug, previousOwner);
+    if (error instanceof TargetPrivateLimitReached) {
+      return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
+    }
     console.error("[arbor] repository transfer failed", error);
     return moveFailure("Failed to move the repository");
   }

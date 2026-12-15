@@ -8,8 +8,11 @@ import { Pool } from "pg";
 
 import * as schema from "lib/db/schema";
 import { repositoryPatchMakesPrivate } from "lib/graphql/plugins/authorization/Repository.plugin";
+import { createRepository } from "./createRepository";
 import { makeWorkspaceRepositoryPrivate } from "./privateRepositoryLimit";
+import { transferRepository } from "./transferRepository";
 
+import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { PrivateRepositoryLimitCheck } from "./privateRepositoryLimit";
 
 type Row = { id: string; organizationId: string; visibility: string };
@@ -140,17 +143,67 @@ describe("repositoryPatchMakesPrivate", () => {
 });
 
 /**
- * Against a real, migrated Postgres: two requests racing to make the last
- * private repository a workspace's plan allows take it one at a time, so only
- * one wins. Set PRIVATE_LIMIT_TEST_DATABASE_URL to a throwaway database to run
- * it (its tables are truncated); skipped otherwise
+ * Against a real, migrated Postgres: requests racing for the last private
+ * repository a workspace's plan allows (making one private, creating one
+ * private, moving a private one in) take it one at a time, so only one wins.
+ * Set PRIVATE_LIMIT_TEST_DATABASE_URL to a throwaway database to run it (its
+ * tables are truncated); skipped otherwise
  */
 const TEST_DATABASE_URL = process.env.PRIVATE_LIMIT_TEST_DATABASE_URL;
 
 describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
   let pool: Pool;
   let db: ReturnType<typeof drizzle<typeof schema>>;
-  const ids = { workspace: "", otherWorkspace: "", first: "", second: "" };
+  const ids = {
+    owner: "",
+    workspace: "",
+    otherWorkspace: "",
+    first: "",
+    second: "",
+  };
+
+  /**
+   * A plan allowing one private repository, slow to answer, so an unlocked
+   * count would let every racer see zero before any of them writes
+   */
+  const oneAllowed: PrivateRepositoryLimitCheck = async (_org, count) => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return count < 1;
+  };
+
+  /** An owner's claim on a workspace, as a session carries it */
+  const ownerOf = (idpOrganizationId: string): OrganizationClaim => ({
+    id: idpOrganizationId,
+    name: idpOrganizationId,
+    slug: idpOrganizationId,
+    type: "team",
+    roles: ["owner"],
+    teams: [],
+  });
+
+  /** A fresh workspace with no repositories, as its organization row */
+  const freshWorkspace = async (slug: string) => {
+    const [workspace] = await db
+      .insert(schema.organizationTable)
+      .values({ idpOrganizationId: `idp-${slug}`, slug })
+      .returning();
+    return workspace!;
+  };
+
+  /** How many private repositories a workspace holds now */
+  const privateIn = async (organizationId: string) =>
+    (
+      await db.query.repositoryTable.findMany({
+        where: (table, { and, eq }) =>
+          and(
+            eq(table.organizationId, organizationId),
+            eq(table.visibility, "private"),
+          ),
+      })
+    ).length;
+
+  const realDb = () =>
+    db as unknown as Parameters<typeof createRepository>[0]["db"];
 
   beforeAll(async () => {
     // Room for both transactions at once, so only the lock serializes them
@@ -200,6 +253,7 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
       )
       .returning();
 
+    ids.owner = owner!.id;
     ids.workspace = workspace!.id;
     ids.otherWorkspace = otherWorkspace!.id;
     ids.first = first!.id;
@@ -211,12 +265,6 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
   });
 
   test("two requests for the last private slot: exactly one wins", async () => {
-    // A plan allowing one private repository, slow to answer, so an unlocked
-    // count would let both requests see zero before either writes
-    const oneAllowed: PrivateRepositoryLimitCheck = async (_org, count) => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      return count < 1;
-    };
     const typed = db as unknown as Parameters<
       typeof makeWorkspaceRepositoryPrivate
     >[0];
@@ -243,5 +291,118 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
         ),
     });
     expect(privateInWorkspace).toHaveLength(1);
+  });
+
+  /** Create a private repository in a workspace, as its owner */
+  const createPrivate = (
+    workspace: { id: string; idpOrganizationId: string },
+    slug: string,
+    checkLimit: PrivateRepositoryLimitCheck = oneAllowed,
+  ) =>
+    createRepository({
+      observer: { id: ids.owner },
+      organizations: [ownerOf(workspace.idpOrganizationId)],
+      input: {
+        name: slug,
+        slug,
+        visibility: "private",
+        organizationId: workspace.id,
+      },
+      db: realDb(),
+      initStorage: async () => true,
+      checkLimit,
+    });
+
+  /** Move a repository into a workspace, as the owner of both */
+  const moveInto = (
+    repositoryId: string,
+    from: { idpOrganizationId: string },
+    to: { idpOrganizationId: string },
+  ) =>
+    transferRepository({
+      observer: { id: ids.owner, username: "limit-owner" },
+      organizations: [
+        ownerOf(from.idpOrganizationId),
+        ownerOf(to.idpOrganizationId),
+      ],
+      input: { rowId: repositoryId, toIdpOrganizationId: to.idpOrganizationId },
+      db: realDb(),
+      relocate: async () => true,
+      checkLimit: oneAllowed,
+      checkStorage: async () => true,
+    });
+
+  /** Private repositories in a source workspace, ready to move */
+  const privateRepositoriesIn = async (
+    workspace: { id: string },
+    slugs: string[],
+  ) =>
+    db
+      .insert(schema.repositoryTable)
+      .values(
+        slugs.map((slug) => ({
+          name: slug,
+          slug,
+          visibility: "private" as const,
+          ownerId: ids.owner,
+          organizationId: workspace.id,
+        })),
+      )
+      .returning();
+
+  test("two private creations for the last slot: exactly one is created", async () => {
+    const workspace = await freshWorkspace("race-create");
+
+    const results = await Promise.all([
+      createPrivate(workspace, "create-a"),
+      createPrivate(workspace, "create-b"),
+    ]);
+
+    expect(results.filter((result) => result.error === null)).toHaveLength(1);
+    expect(results.map((result) => result.error)).toContain(
+      "Maximum number of private repositories reached for your plan",
+    );
+    expect(await privateIn(workspace.id)).toBe(1);
+  });
+
+  test("two private moves into the last slot: exactly one moves", async () => {
+    const source = await freshWorkspace("race-move-source");
+    const target = await freshWorkspace("race-move-target");
+    const [a, b] = await privateRepositoriesIn(source, ["move-a", "move-b"]);
+
+    const results = await Promise.all([
+      moveInto(a!.id, source, target),
+      moveInto(b!.id, source, target),
+    ]);
+
+    expect(results.filter((result) => result.error === null)).toHaveLength(1);
+    expect(results.map((result) => result.error)).toContain(
+      "The target workspace has reached its plan's private repository limit",
+    );
+    expect(await privateIn(target.id)).toBe(1);
+    // the refused one stayed where it was
+    expect(await privateIn(source.id)).toBe(1);
+  });
+
+  test("a private creation and a private move racing for the last slot: exactly one lands", async () => {
+    const source = await freshWorkspace("race-mixed-source");
+    const target = await freshWorkspace("race-mixed-target");
+    const [moving] = await privateRepositoriesIn(source, ["mixed-move"]);
+
+    // The creation answers slowest, so an unlocked move would count the
+    // target before the creation lands and both would take the slot
+    const slowOneAllowed: PrivateRepositoryLimitCheck = async (_org, count) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return count < 1;
+    };
+    const [created, moved] = await Promise.all([
+      createPrivate(target, "mixed-create", slowOneAllowed),
+      moveInto(moving!.id, source, target),
+    ]);
+
+    expect([created.error, moved.error].filter((e) => e === null)).toHaveLength(
+      1,
+    );
+    expect(await privateIn(target.id)).toBe(1);
   });
 });
