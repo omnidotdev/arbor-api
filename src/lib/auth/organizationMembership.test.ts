@@ -478,21 +478,75 @@ describe.skipIf(!TEST_DATABASE_URL)("membership against Postgres", () => {
       identityProviderId: "66666662-6666-4666-8666-666666666666",
     };
 
-    expect(
-      await removeOrganizationMembership(removeDb, {
-        idpOrganizationId: "idp-membership-ws",
-        ...leaver,
-      }),
-    ).toBe(1);
-    expect(
-      await removeOrganizationMembership(removeDb, {
-        idpOrganizationId: "idp-membership-ws",
-        ...leaver,
-      }),
-    ).toBe(0);
+    const removal = {
+      idpOrganizationId: "idp-membership-ws",
+      removedAt: new Date().toISOString(),
+      ...leaver,
+    };
+
+    expect(await removeOrganizationMembership(removeDb, removal)).toBe(1);
+    expect(await removeOrganizationMembership(removeDb, removal)).toBe(0);
 
     expect(await reads(ids.leaver)).toEqual(neither);
     expect(await reads(ids.member)).toEqual(both);
+  });
+
+  test("a removal that arrives after the member was added back leaves the newer membership", async () => {
+    const removeDb =
+      typed<Parameters<typeof removeOrganizationMembership>[0]>();
+    const leaver = {
+      identityProviderId: "66666662-6666-4666-8666-666666666666",
+    };
+    // removed a minute ago, added back since, the removal delivered only now
+    const removedAt = new Date(Date.now() - 60_000).toISOString();
+    await db.insert(schema.organizationMemberTable).values({
+      userId: ids.leaver,
+      organizationId: ids.workspace,
+      roles: ["member"],
+      syncedAt: new Date().toISOString(),
+    });
+
+    expect(
+      await removeOrganizationMembership(removeDb, {
+        idpOrganizationId: "idp-membership-ws",
+        removedAt,
+        ...leaver,
+      }),
+    ).toBe(0);
+    expect(await reads(ids.leaver)).toEqual(both);
+  });
+
+  test("a replayed removal after the member rejoined deletes nothing", async () => {
+    const removeDb =
+      typed<Parameters<typeof removeOrganizationMembership>[0]>();
+    const leaver = {
+      identityProviderId: "66666662-6666-4666-8666-666666666666",
+    };
+    const removal = {
+      idpOrganizationId: "idp-membership-ws",
+      removedAt: new Date(Date.now() + 1000).toISOString(),
+      ...leaver,
+    };
+
+    // delivered once: the membership confirmed before it goes
+    expect(await removeOrganizationMembership(removeDb, removal)).toBe(1);
+    expect(await reads(ids.leaver)).toEqual(neither);
+
+    // the member rejoins after the removal, then the same event comes again
+    await db.insert(schema.organizationMemberTable).values({
+      userId: ids.leaver,
+      organizationId: ids.workspace,
+      roles: ["member"],
+      syncedAt: new Date(Date.now() + 2000).toISOString(),
+    });
+    expect(await removeOrganizationMembership(removeDb, removal)).toBe(0);
+    expect(await reads(ids.leaver)).toEqual(both);
+
+    // leave the leaver out again for the tests that follow
+    await removeOrganizationMembership(removeDb, {
+      ...removal,
+      removedAt: new Date(Date.now() + 3000).toISOString(),
+    });
   });
 
   test("a membership nobody confirmed within the window is swept; a fresh one stays", async () => {

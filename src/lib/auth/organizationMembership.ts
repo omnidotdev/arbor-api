@@ -251,20 +251,34 @@ const pruneUnclaimedMemberships = async (
 /**
  * Remove one user's membership of one organization from the mirror, both
  * identified by their identity-provider ids, when the identity provider
- * reports the member removed. Touches only that one pair; idempotent, so a
- * redelivered event deletes nothing. Returns the number of rows deleted
+ * reports the member removed at `removedAt` (ISO 8601).
+ *
+ * Only a row last confirmed before the removal goes: a membership a session
+ * confirmed afterwards (the member was added back) outlives a removal event
+ * that arrives late, out of order, or again, since nothing that event
+ * describes is newer than the row. Touches only that one pair; idempotent, so
+ * a redelivered event deletes nothing. Returns the number of rows deleted
  */
 export const removeOrganizationMembership = async (
   db: Pick<typeof dbPool, "delete" | "select">,
   {
     idpOrganizationId,
     identityProviderId,
-  }: { idpOrganizationId: string; identityProviderId: string },
+    removedAt,
+  }: {
+    idpOrganizationId: string;
+    identityProviderId: string;
+    removedAt: string;
+  },
 ): Promise<number> => {
   const removed = await db
     .delete(organizationMemberTable)
     .where(
       and(
+        or(
+          lt(organizationMemberTable.syncedAt, removedAt),
+          isNull(organizationMemberTable.syncedAt),
+        ),
         inArray(
           organizationMemberTable.organizationId,
           db

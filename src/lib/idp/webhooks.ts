@@ -198,11 +198,20 @@ async function handleUserDeleted(payload: UserDeletedPayload): Promise<void> {
   }
 }
 
+/** When an event says it happened, as ISO 8601, or null when it carries no readable time */
+const eventTime = (timestamp: unknown): string | null => {
+  const parsed =
+    typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+};
+
 /**
  * Handle member removed event.
  * Deletes the departed member's mirrored membership of that one workspace, so
  * its private repositories stop being visible to them at once rather than at
- * their next sign-in. Idempotent: a redelivery deletes nothing
+ * their next sign-in. Ordered by the event's own time, so a removal replayed
+ * or delivered after the member rejoined leaves the newer membership alone.
+ * Idempotent: a redelivery deletes nothing
  */
 async function handleMemberRemoved(
   payload: MemberRemovedPayload,
@@ -219,10 +228,22 @@ async function handleMemberRemoved(
     return;
   }
 
+  // Without a readable time, order the removal at receipt: that can only
+  // remove more, and a membership removed wrongly returns at the member's next
+  // session sync
+  const stated = eventTime(payload.timestamp);
+  if (!stated) {
+    console.warn(
+      "[IDP Webhook] member.removed without a readable time, ordered at receipt",
+    );
+  }
+  const removedAt = stated ?? new Date().toISOString();
+
   try {
     const membershipsRemoved = await removeOrganizationMembership(dbPool, {
       idpOrganizationId: organizationId,
       identityProviderId: userId,
+      removedAt,
     });
 
     // Receipt line: proves the event arrived and the handler ran
@@ -233,6 +254,7 @@ async function handleMemberRemoved(
         organizationId,
         userId,
         membershipsRemoved,
+        removedAt,
         timestamp: new Date().toISOString(),
       }),
     );
