@@ -221,8 +221,10 @@ export const moveRepositoryInto = async ({
     await db.transaction(async (tx) => {
       // Count the target's private repositories and move under its lock, so
       // racing moves, creations, or make-privates cannot together pass the
-      // plan. The repository's row is locked first, so its visibility cannot
-      // change between this read and the move
+      // plan. The workspace lock comes first and the repository's row lock
+      // second, the order every path holding both takes them in, so they
+      // cannot deadlock; the row lock keeps the visibility read here from
+      // changing before the move writes
       await lockWorkspacePrivateRepositories(tx, target.id);
       const [current] = await tx
         .select({ visibility: repositoryTable.visibility })
