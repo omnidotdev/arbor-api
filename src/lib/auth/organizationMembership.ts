@@ -142,7 +142,11 @@ const lastSyncedByUser = new Map<string, number>();
  * The session's claims are the user's complete membership, so the user's rows
  * for any organization the session no longer claims are deleted: leaving a
  * workspace takes effect at the next sync. The prune touches only this user's
- * rows. `claims` is null when the session carried no organization claim at
+ * rows, and only rows last confirmed before this sync began: a membership
+ * written while the sync runs (`createWorkspaceRepository` recording the
+ * creator of a workspace's first repository, after the sync read which
+ * organizations Arbor knows) is newer than anything the sync read, so it is
+ * kept. `claims` is null when the session carried no organization claim at
  * all (as opposed to an empty one), which proves nothing about membership, so
  * nothing is pruned then.
  *
@@ -158,6 +162,8 @@ export const syncOrganizationMemberships = async (
   if (!shouldSync(lastSyncedByUser, userId, now)) return;
   lastSyncedByUser.set(userId, now);
 
+  const syncedAt = new Date(now).toISOString();
+
   try {
     const known =
       claims && claims.length > 0
@@ -171,12 +177,11 @@ export const syncOrganizationMemberships = async (
           })
         : [];
 
-    if (claims) await pruneUnclaimedMemberships(db, userId, known);
+    if (claims) await pruneUnclaimedMemberships(db, userId, known, syncedAt);
 
     if (!claims || known.length === 0) return;
 
     const claimByIdpId = new Map(claims.map((claim) => [claim.id, claim]));
-    const syncedAt = new Date(now).toISOString();
 
     for (const organization of known) {
       const claim = claimByIdpId.get(organization.idpOrganizationId);
@@ -216,23 +221,30 @@ export const syncOrganizationMemberships = async (
 
 /**
  * Delete the user's mirrored memberships of organizations outside `kept`, the
- * ones their session still claims. Scoped to this one user
+ * ones their session still claims, that were last confirmed before
+ * `syncStartedAt`. Scoped to this one user; a row written after the sync began
+ * is left for the next sync to judge
  */
 const pruneUnclaimedMemberships = async (
   db: Pick<typeof dbPool, "delete">,
   userId: string,
   kept: Array<{ id: string }>,
+  syncStartedAt: string,
 ): Promise<void> => {
   await db.delete(organizationMemberTable).where(
-    kept.length > 0
-      ? and(
-          eq(organizationMemberTable.userId, userId),
-          notInArray(
+    and(
+      eq(organizationMemberTable.userId, userId),
+      or(
+        lt(organizationMemberTable.syncedAt, syncStartedAt),
+        isNull(organizationMemberTable.syncedAt),
+      ),
+      kept.length > 0
+        ? notInArray(
             organizationMemberTable.organizationId,
             kept.map((organization) => organization.id),
-          ),
-        )
-      : eq(organizationMemberTable.userId, userId),
+          )
+        : undefined,
+    ),
   );
 };
 

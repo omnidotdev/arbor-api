@@ -190,32 +190,49 @@ const syncDb = (known: Array<{ id: string; idpOrganizationId: string }>) => {
 };
 
 describe("syncOrganizationMemberships pruning", () => {
+  const now = Date.parse("2026-07-29T12:00:00.000Z");
+  const syncStart = new Date(now).toISOString();
+
   test("drops the user's workspaces the session no longer claims, keeping the rest", async () => {
     const { db, calls } = syncDb([
       { id: "org-row-a", idpOrganizationId: "idp-a" },
     ]);
 
-    await syncOrganizationMemberships("prune-user-1", [claim("idp-a")], db);
+    await syncOrganizationMemberships(
+      "prune-user-1",
+      [claim("idp-a")],
+      db,
+      now,
+    );
 
     expect(calls.upserts).toHaveLength(1);
     expect(calls.deletes).toHaveLength(1);
     const { sql: text, params } = render(calls.deletes[0]!);
     expect(text).toMatch(
-      /"userId" = \$1 and .*"organizationId" not in \(\$2\)/,
+      /"userId" = \$1 and .*"organizationId" not in \(\$3\)/,
     );
-    expect(text).toContain("not in");
-    expect(params).toEqual(["prune-user-1", "org-row-a"]);
+    expect(params).toEqual(["prune-user-1", syncStart, "org-row-a"]);
   });
 
   test("a session claiming no workspace drops every one of the user's rows", async () => {
     const { db, calls } = syncDb([]);
 
-    await syncOrganizationMemberships("prune-user-2", [], db);
+    await syncOrganizationMemberships("prune-user-2", [], db, now);
 
     expect(calls.upserts).toHaveLength(0);
     const { sql: text, params } = render(calls.deletes[0]!);
     expect(text).not.toContain("not in");
-    expect(params).toEqual(["prune-user-2"]);
+    expect(params).toEqual(["prune-user-2", syncStart]);
+  });
+
+  test("only rows confirmed before the sync began are pruned", async () => {
+    const { db, calls } = syncDb([]);
+
+    await syncOrganizationMemberships("prune-user-5", [], db, now);
+
+    const { sql: text, params } = render(calls.deletes[0]!);
+    expect(text).toMatch(/"syncedAt" < \$2 or .*"syncedAt" is null/);
+    expect(params[1]).toBe(syncStart);
   });
 
   test("workspaces Arbor does not know are not kept", async () => {
@@ -225,10 +242,14 @@ describe("syncOrganizationMemberships pruning", () => {
       "prune-user-3",
       [claim("idp-unknown")],
       db,
+      now,
     );
 
     expect(calls.upserts).toHaveLength(0);
-    expect(render(calls.deletes[0]!).params).toEqual(["prune-user-3"]);
+    expect(render(calls.deletes[0]!).params).toEqual([
+      "prune-user-3",
+      syncStart,
+    ]);
   });
 
   test("a session without an organization claim prunes nothing", async () => {
@@ -479,6 +500,76 @@ describe.skipIf(!TEST_DATABASE_URL)("membership against Postgres", () => {
 
     expect(await reads(ids.idle)).toEqual(neither);
     expect(await reads(ids.member)).toEqual(both);
+  });
+
+  test("a membership written while a sync runs survives that sync's prune", async () => {
+    const [racer] = await db
+      .insert(schema.userTable)
+      .values({
+        identityProviderId: "66666669-6666-4666-8666-666666666666",
+        name: "racer",
+        username: "membership-racer",
+        email: "racer@example.test",
+      })
+      .returning();
+    // a membership the racer's session no longer claims, confirmed long ago
+    await db.insert(schema.organizationMemberTable).values({
+      userId: racer!.id,
+      organizationId: ids.otherWorkspace,
+      roles: ["member"],
+      syncedAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    let createdWorkspace = "";
+    // The sync reads which claimed organizations Arbor knows (none yet), then
+    // the racer's first repository creates the workspace row and records the
+    // racer's membership, as createWorkspaceRepository does, before the prune
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "query") {
+          return {
+            ...target.query,
+            organizationTable: {
+              findMany: async (
+                ...args: Parameters<
+                  typeof target.query.organizationTable.findMany
+                >
+              ) => {
+                const known = await target.query.organizationTable.findMany(
+                  ...args,
+                );
+                const [workspace] = await target
+                  .insert(schema.organizationTable)
+                  .values({
+                    idpOrganizationId: "idp-membership-race",
+                    slug: "membership-race",
+                  })
+                  .returning();
+                createdWorkspace = workspace!.id;
+                await target.insert(schema.organizationMemberTable).values({
+                  userId: racer!.id,
+                  organizationId: workspace!.id,
+                  roles: ["owner"],
+                  syncedAt: new Date().toISOString(),
+                });
+                return known;
+              },
+            },
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    await syncOrganizationMemberships(
+      racer!.id,
+      [claim("idp-membership-race", ["owner"])],
+      racingDb as unknown as Parameters<typeof syncOrganizationMemberships>[2],
+      Date.now(),
+    );
+
+    expect(await memberRows(racer!.id)).toEqual([createdWorkspace]);
   });
 
   test("deleting the workspace removes only its memberships", async () => {
