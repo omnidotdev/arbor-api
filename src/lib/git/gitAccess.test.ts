@@ -272,6 +272,44 @@ describe("authenticateGitRequest", () => {
   });
 });
 
+describe("canReadRepository with a workspace-bound read token", () => {
+  const minted = {
+    permission: "read" as const,
+    repositories: [
+      { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+    ],
+    boundOrganizationId: "org-row-1",
+  };
+  // the build reader: no owner, collaborator, or membership rights anywhere
+  const builds = makeUser({ id: "fractal-builds" });
+
+  test("reads the private repository it was minted for", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-1" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      true,
+    );
+  });
+
+  test("reads nothing once the repository is in another workspace", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-2" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      false,
+    );
+  });
+
+  test("never reads another private repository of the workspace", async () => {
+    const repo = makeRepo({ id: "repo-2", organizationId: "org-row-1" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      false,
+    );
+  });
+
+  test("never stands in for write access", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-1" });
+    expect(await canWriteRepository(builds, repo, makeDb({}))).toBe(false);
+  });
+});
+
 describe("canReadRepository", () => {
   test("public repo is readable anonymously", async () => {
     const repo = makeRepo({ visibility: "public" });

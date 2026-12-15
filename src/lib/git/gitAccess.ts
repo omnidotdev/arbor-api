@@ -5,6 +5,7 @@ import {
   resolveUserFromPat,
 } from "lib/auth/personalAccessToken";
 import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { scopeBindingAllowsRead } from "lib/auth/tokenScope";
 import { resolveBetaAllowed } from "lib/beta/resolveBetaAllowed";
 import { betaGateEnabled } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
@@ -323,17 +324,24 @@ const hasOrganizationWriteRole = async (
  * Whether a user (or anonymous caller) may READ a repository.
  *
  * Public repos are world-readable. Private repos require owner, collaborator
- * (any role), or membership in the owning organization. Fails closed.
+ * (any role), or membership in the owning organization, or a workspace-bound
+ * read token for that repository (`scope`, see `scopeBindingAllowsRead`).
+ * Fails closed.
  */
 export const canReadRepository = async (
   user: SelectUser | null,
   repo: RepositorySummary,
   db: GitAccessDb = dbPool,
+  scope: TokenScope | null = null,
 ): Promise<boolean> => {
   // Public repos are readable by anyone, including anonymous callers
   if (repo.visibility === "public") return true;
 
   if (!user) return false;
+
+  // A token minted for this repository's workspace reads it on its own
+  // authority, checked against where the repository lives now
+  if (scopeBindingAllowsRead(scope, repo)) return true;
 
   // Owner always has read access
   if (repo.ownerId === user.id) return true;

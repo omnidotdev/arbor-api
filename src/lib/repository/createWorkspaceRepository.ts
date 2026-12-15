@@ -2,7 +2,7 @@ import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
+import { isServiceUserWith } from "lib/auth/serviceUsers";
 import {
   organizationMemberTable,
   organizationTable,
@@ -75,12 +75,7 @@ const failure = (error: string): WorkspaceRepositoryResult => ({
 /** Whether a user is a first-party product that may act for members */
 export const isFirstPartyServiceUser = (
   user: Pick<SelectUser, "identityProviderId"> | null,
-): boolean =>
-  !!user &&
-  FIRST_PARTY_SERVICE_USERS.some(
-    (def) =>
-      def.actsForMembers && def.identityProviderId === user.identityProviderId,
-  );
+): boolean => isServiceUserWith(user, "actsForMembers");
 
 /**
  * Find or create the Arbor organization row for a workspace. Organization

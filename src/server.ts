@@ -16,6 +16,7 @@ import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import { startRepositoryReadTokenSweep } from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
@@ -53,6 +54,7 @@ import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
+import internalRoutes from "routes/internal.routes";
 
 const commit = (() => {
   try {
@@ -233,6 +235,8 @@ const app = new Elysia({
   )
   // public applicant counter (unauthenticated, outside the GraphQL beta gate)
   .use(applyRoutes)
+  // service-to-service: build read tokens, for a flagged service user's token only
+  .use(internalRoutes)
   .use(gitRoutes)
   .use(mcpRoutes)
   .use(
@@ -288,6 +292,10 @@ if (!isArborGitEnabled()) {
 initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
 });
+
+// Delete expired build read tokens now and every so often. Not awaited, and a
+// failed pass only logs
+startRepositoryReadTokenSweep();
 
 // Initialize search indexes if search is enabled
 if (search) {

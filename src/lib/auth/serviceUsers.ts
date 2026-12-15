@@ -45,6 +45,13 @@ export interface ServiceUserDef {
    * creates. Off for read-only principals
    */
   actsForMembers: boolean;
+  /**
+   * Whether this principal may mint short-lived read tokens for one workspace
+   * repository at a time (`POST /internal/repositories/:owner/:repo/read-tokens`).
+   * A build platform uses these instead of a long-lived credential that reads
+   * every repository it can see
+   */
+  mintsRepositoryReadTokens: boolean;
 }
 
 /**
@@ -67,11 +74,13 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patName: "keystone-publisher",
     patPermission: "write",
     actsForMembers: true,
+    mintsRepositoryReadTokens: false,
   },
   {
-    // Fractal's build reader. Fractal clones Arbor-hosted sources with this
-    // principal's READ-only PAT, which the platform provides to every project
-    // namespace as the per-host git credential for git.arbor.omni.dev. It
+    // Fractal's build reader. With its READ-only PAT the platform mints a
+    // short-lived read token for one workspace repository at a time, bound to
+    // the workspace whose project builds from it (see mintRepositoryReadToken),
+    // so a project namespace holds a credential for its own source only. It
     // never writes and never acts for members. The identityProviderId is the
     // Gatekeeper sub the gatekeeper-app seed pins for fractal-builds@omni.dev
     identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
@@ -81,5 +90,20 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patName: "fractal-builds-read",
     patPermission: "read",
     actsForMembers: false,
+    mintsRepositoryReadTokens: true,
   },
 ];
+
+/**
+ * Whether a user is the service principal of a first-party product whose
+ * definition sets `flag`, matched on the pinned identity-provider id (the
+ * Gatekeeper sub).
+ */
+export const isServiceUserWith = (
+  user: { identityProviderId: string } | null,
+  flag: "actsForMembers" | "mintsRepositoryReadTokens",
+): boolean =>
+  !!user &&
+  FIRST_PARTY_SERVICE_USERS.some(
+    (def) => def[flag] && def.identityProviderId === user.identityProviderId,
+  );

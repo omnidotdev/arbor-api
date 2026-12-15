@@ -265,8 +265,23 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-*",
             },
           },
+          // Set only on a build read token minted through the internal route,
+          // never by a client. Which workspace a service token reads for is
+          // not API surface, and it must never be writable
+          bound_organization_id: {
+            tags: {
+              behavior: "-*",
+            },
+          },
         },
         constraint: {
+          // Hide the Organization -> bound tokens reverse relation for the same
+          // reason: a workspace's members must not enumerate service tokens
+          personal_access_token_bound_organization_id_organization_id_fk: {
+            tags: {
+              behavior: "-*",
+            },
+          },
           // Hide the User -> personalAccessTokens reverse relation. Users read
           // their own tokens only through the observer-scoped root connection;
           // without this a caller could read another user's token metadata via

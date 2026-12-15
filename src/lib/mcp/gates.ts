@@ -41,7 +41,7 @@ export const callerMayRead = async (
 ): Promise<boolean> => {
   if (!scopeAllowsRepository(caller.scope, repository.id)) return false;
 
-  return await canReadRepository(caller.user, repository);
+  return await canReadRepository(caller.user, repository, dbPool, caller.scope);
 };
 
 /**

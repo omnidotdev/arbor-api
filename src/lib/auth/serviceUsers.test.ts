@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
+import {
+  FIRST_PARTY_SERVICE_USERS,
+  isServiceUserWith,
+} from "lib/auth/serviceUsers";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -59,5 +62,38 @@ describe("FIRST_PARTY_SERVICE_USERS", () => {
         (d) => d.username,
       ),
     ).toEqual(["keystone"]);
+  });
+
+  test("only the Fractal build reader mints repository read tokens", () => {
+    expect(
+      FIRST_PARTY_SERVICE_USERS.filter((d) => d.mintsRepositoryReadTokens).map(
+        (d) => d.username,
+      ),
+    ).toEqual(["fractal-builds"]);
+  });
+});
+
+describe("isServiceUserWith", () => {
+  const fractal = {
+    identityProviderId: "a62c31cb-2e76-4c3e-b1de-3766669398fd",
+  };
+  const keystone = {
+    identityProviderId: "17362f35-7ff9-44e3-9fd3-99ed4adf36d9",
+  };
+
+  test("matches a service user on the flag its definition sets", () => {
+    expect(isServiceUserWith(fractal, "mintsRepositoryReadTokens")).toBe(true);
+    expect(isServiceUserWith(keystone, "actsForMembers")).toBe(true);
+  });
+
+  test("refuses a service user without the flag, anyone else, and no one", () => {
+    expect(isServiceUserWith(keystone, "mintsRepositoryReadTokens")).toBe(
+      false,
+    );
+    expect(isServiceUserWith(fractal, "actsForMembers")).toBe(false);
+    expect(
+      isServiceUserWith({ identityProviderId: "someone" }, "actsForMembers"),
+    ).toBe(false);
+    expect(isServiceUserWith(null, "mintsRepositoryReadTokens")).toBe(false);
   });
 });
