@@ -170,4 +170,32 @@ export const createInternalRoutes = ({
     },
   );
 
-export default createInternalRoutes();
+/**
+ * The service-to-service listener: `/internal/*` and nothing else, not even
+ * health (that stays on the public listener). It runs on `INTERNAL_PORT`,
+ * which only a cluster-internal Service reaches, so the minting route is off
+ * the public internet. Every route still authenticates its caller: the
+ * network boundary is defense in depth, not the credential check
+ */
+export const createInternalApp = (deps: InternalRouteDeps = {}) =>
+  new Elysia({ name: "arbor-internal" })
+    .use(createInternalRoutes(deps))
+    .all("*", ({ set }) => {
+      set.status = 404;
+      return { error: "Not found", code: "NOT_FOUND" };
+    });
+
+/**
+ * Mounted first on the public listener: every `/internal` path answers 404
+ * there, whatever else the public app routes, so the minting route is never
+ * reachable through the public host
+ */
+export const refuseInternalRoutes = new Elysia({
+  name: "refuse-internal-routes",
+}).onRequest(({ request, set }) => {
+  const { pathname } = new URL(request.url);
+  if (pathname === "/internal" || pathname.startsWith("/internal/")) {
+    set.status = 404;
+    return { error: "Not found", code: "NOT_FOUND" };
+  }
+});

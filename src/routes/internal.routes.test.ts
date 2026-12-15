@@ -1,6 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { createInternalRoutes } from "./internal.routes";
+import { Elysia } from "elysia";
+
+import {
+  createInternalApp,
+  createInternalRoutes,
+  refuseInternalRoutes,
+} from "./internal.routes";
 
 import type {
   MintRepositoryReadTokenResult,
@@ -230,5 +236,110 @@ describe("POST /internal/repositories/:owner/:repo/read-tokens", () => {
       expect(response.status).toBe(401);
     }
     expect(minted).toBe(false);
+  });
+});
+
+/** The slice of an Elysia app a test serves */
+interface Listenable {
+  listen(options: { port: number; hostname: string }): {
+    server: { port?: number } | null;
+    stop(): Promise<unknown>;
+  };
+}
+
+/** Serve an app on a free loopback port for one test, then stop it */
+const serving = async <T>(
+  app: Listenable,
+  run: (base: string) => Promise<T>,
+): Promise<T> => {
+  const listening = app.listen({ port: 0, hostname: "127.0.0.1" });
+  try {
+    return await run(`http://127.0.0.1:${listening.server?.port}`);
+  } finally {
+    await listening.stop();
+  }
+};
+
+const mintRequest = (base: string, path = "publisher/site-demo.git") =>
+  fetch(`${base}/internal/repositories/${path}/read-tokens`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer arbor_pat_service",
+    },
+    body: JSON.stringify({ organizationId: "idp-ws-1", ttlSeconds: 3600 }),
+  });
+
+describe("listeners", () => {
+  test("the internal listener serves the mint route, and nothing else", async () => {
+    const app = createInternalApp({
+      authenticate: async () => caller,
+      mint: async () => minted,
+    });
+
+    await serving(app, async (base) => {
+      const response = await mintRequest(base);
+      expect(response.status).toBe(200);
+      expect((await response.json()).token).toBe("arbor_pat_minted");
+
+      // health and every other path stay on the public listener
+      expect((await fetch(`${base}/health`)).status).toBe(404);
+      expect((await fetch(`${base}/graphql`, { method: "POST" })).status).toBe(
+        404,
+      );
+    });
+  });
+
+  test("the internal listener still demands the minter's credential", async () => {
+    const app = createInternalApp({
+      authenticate: async () => null,
+      mint: async () => minted,
+    });
+
+    await serving(app, async (base) => {
+      const response = await mintRequest(base);
+      expect(response.status).toBe(401);
+    });
+  });
+
+  test("the public listener refuses every /internal path, whatever it mounts", async () => {
+    let mintCalls = 0;
+    // even with the internal routes mounted by mistake, and a catch-all
+    // behind them, the refusal answers first
+    const app = new Elysia()
+      .use(refuseInternalRoutes)
+      .get("/health", () => ({ status: "ok" }))
+      .use(
+        createInternalRoutes({
+          authenticate: async () => caller,
+          mint: async () => {
+            mintCalls++;
+            return minted;
+          },
+        }),
+      )
+      .all("*", () => "public");
+
+    await serving(app, async (base) => {
+      const refused = await mintRequest(base);
+      expect(refused.status).toBe(404);
+      expect(await refused.json()).toEqual({
+        error: "Not found",
+        code: "NOT_FOUND",
+      });
+      for (const [method, path] of [
+        ["GET", "/internal"],
+        ["GET", "/internal/"],
+        ["POST", "/internal/anything"],
+        ["DELETE", "/internal/repositories/a/b/read-tokens"],
+      ] as const) {
+        expect((await fetch(`${base}${path}`, { method })).status).toBe(404);
+      }
+      expect(mintCalls).toBe(0);
+
+      // only that prefix: health and look-alike paths are untouched
+      expect((await fetch(`${base}/health`)).status).toBe(200);
+      expect(await (await fetch(`${base}/internals`)).text()).toBe("public");
+    });
   });
 });

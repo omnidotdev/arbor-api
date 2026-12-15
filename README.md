@@ -90,10 +90,10 @@ Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at 
 
 ### Build read tokens
 
-A build platform reads a workspace's repository with a short-lived token minted for that repository and workspace, not with its own credential. Only a service user whose definition sets `mintsRepositoryReadTokens` (today `fractal-token-minter`, never a credential a tenant can read) can mint, with its own unconfined token:
+A build platform reads a workspace's repository with a short-lived token minted for that repository and workspace, not with its own credential. Only a service user whose definition sets `mintsRepositoryReadTokens` (today `fractal-token-minter`, never a credential a tenant can read) can mint, with its own unconfined token. The route is served only on the internal listener (`INTERNAL_PORT`, default 4001), which a cluster-only Service exposes inside the cluster and nothing routes from outside; the public listener (`PORT`) answers 404 for every `/internal` path, and health stays on the public listener. The token is still checked on the internal listener, since the network boundary is defense in depth:
 
 ```sh
-curl -X POST https://<api host>/internal/repositories/<owner>/<repo>/read-tokens \
+curl -X POST http://<internal service>:4001/internal/repositories/<owner>/<repo>/read-tokens \
   -H "Authorization: Bearer <fractal-token-minter PAT>" \
   -H "Content-Type: application/json" \
   -d '{ "organizationId": "<workspace id>", "ttlSeconds": 3600 }'

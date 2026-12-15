@@ -23,6 +23,7 @@ import appConfig from "lib/config/app.config";
 import {
   ALLOW_RLS_BYPASS,
   CORS_ALLOWED_ORIGINS,
+  INTERNAL_PORT,
   PORT,
   VORTEX_API_KEY,
   VORTEX_API_URL,
@@ -55,7 +56,10 @@ import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
-import internalRoutes from "routes/internal.routes";
+import {
+  createInternalApp,
+  refuseInternalRoutes,
+} from "routes/internal.routes";
 
 const commit = (() => {
   try {
@@ -192,6 +196,8 @@ const app = new Elysia({
     },
   }),
 })
+  // Service-to-service routes live on the internal listener only
+  .use(refuseInternalRoutes)
   .get("/health", () => ({ status: "ok", commit }))
   .use(
     cors({
@@ -236,8 +242,6 @@ const app = new Elysia({
   )
   // public applicant counter (unauthenticated, outside the GraphQL beta gate)
   .use(applyRoutes)
-  // service-to-service: build read tokens, for a flagged service user's token only
-  .use(internalRoutes)
   .use(gitRoutes)
   .use(mcpRoutes)
   .use(
@@ -279,6 +283,11 @@ const app = new Elysia({
   )
   .listen(PORT);
 
+// Service-to-service listener (build read tokens, for a flagged service
+// user's token only), reached in-cluster only. Plain HTTP: it never leaves
+// the cluster network
+const internalApp = createInternalApp().listen(INTERNAL_PORT);
+
 // Ensure the local git repositories directory exists, only for in-process git:
 // with arbor-git configured the repositories live on its volume instead
 if (!isArborGitEnabled()) {
@@ -316,6 +325,10 @@ console.info(
 
 console.info(`🌳 ${appConfig.name} Git API running at ${app.server?.url}git`);
 
+console.info(
+  `🔒 ${appConfig.name} internal API (in-cluster only) running at ${internalApp.server?.url}internal`,
+);
+
 if (mcpEnabled) {
   console.info(
     `🤖 ${appConfig.name} MCP server mounted at ${app.server?.url}mcp`,
@@ -328,6 +341,7 @@ const shutdown = (signal: string) => {
   console.info(`[Server] Received ${signal}, shutting down...`);
   pgSubscriber.release();
   app.stop();
+  internalApp.stop();
   process.exit(0);
 };
 
