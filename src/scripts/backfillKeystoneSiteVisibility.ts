@@ -8,9 +8,12 @@
  * short-lived read token minted per build (`POST /internal/repositories/...
  * /read-tokens`). This flips the repositories created before that to private.
  *
- * A Keystone site repository is one whose slug starts with `site-` and on
- * which the `keystone` service user is a collaborator (the grant
- * `createWorkspaceRepository` gives it). Nothing else is touched.
+ * A Keystone site repository is a workspace repository (one with an
+ * `organizationId`) whose slug starts with `site-` and on which the `keystone`
+ * service user is a collaborator (the grant `createWorkspaceRepository` gives
+ * it). Nothing else is touched: a personal repository never qualifies, since
+ * Keystone never creates one and a person may have granted the service user
+ * access to a repository of their own.
  *
  * Dry run by default: it prints what it would change and writes nothing. Pass
  * `--apply` to write. It prints counts only, never repository contents or any
@@ -24,12 +27,13 @@
  *   DATABASE_URL=<arbor db url> bun run src/scripts/backfillKeystoneSiteVisibility.ts
  *   DATABASE_URL=<arbor db url> bun run src/scripts/backfillKeystoneSiteVisibility.ts --apply
  *
- * Make sure Fractal builds mint read tokens before applying: a build that
- * still clones anonymously fails once its repository is private.
+ * Make sure Fractal builds clone with minted read tokens before applying.
+ * Until then they clone with the shared `fractal-builds` token, which reads
+ * public repositories only, so a build fails once its repository is private.
  * ========================================================================
  */
 
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, like } from "drizzle-orm";
 
 import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
 import { dbPool, pgPool } from "lib/db/db";
@@ -81,12 +85,15 @@ const run = async () => {
         eq(repositoryCollaboratorTable.userId, keystone.id),
       ),
     )
-    .where(like(repositoryTable.slug, `${SITE_SLUG_PREFIX}%`));
+    .where(
+      and(
+        isNotNull(repositoryTable.organizationId),
+        like(repositoryTable.slug, `${SITE_SLUG_PREFIX}%`),
+      ),
+    );
 
   const toChange = sites.filter((site) => site.visibility !== "private");
-  const workspaces = new Set(
-    toChange.map((site) => site.organizationId ?? "personal"),
-  );
+  const workspaces = new Set(toChange.map((site) => site.organizationId));
 
   console.info(
     [
@@ -107,9 +114,12 @@ const run = async () => {
     .update(repositoryTable)
     .set({ visibility: "private", updatedAt: new Date().toISOString() })
     .where(
-      inArray(
-        repositoryTable.id,
-        toChange.map((site) => site.id),
+      and(
+        inArray(
+          repositoryTable.id,
+          toChange.map((site) => site.id),
+        ),
+        isNotNull(repositoryTable.organizationId),
       ),
     )
     .returning();

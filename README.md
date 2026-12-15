@@ -106,14 +106,14 @@ The token is read-only and confined to that one repository, which it reads (priv
 
 ### Making Keystone site repositories private
 
-Site repositories Keystone created before builds minted read tokens are public. `bun db:backfill-site-visibility` makes every repository whose slug starts with `site-` and on which the `keystone` service user is a collaborator private. It is a dry run by default and prints only counts (found, already private, to change, workspaces affected); add `--apply` to write:
+Site repositories Keystone created before builds minted read tokens are public. `bun db:backfill-site-visibility` makes every workspace repository whose slug starts with `site-` and on which the `keystone` service user is a collaborator private (personal repositories are never touched). It is a dry run by default and prints only counts (found, already private, to change, workspaces affected); add `--apply` to write:
 
 ```sh
 bun db:backfill-site-visibility           # dry run
 bun db:backfill-site-visibility --apply   # write
 ```
 
-The workspace plan's private-repository limit is not applied to this migration. Apply it only once Fractal builds mint read tokens, since a build that still clones anonymously fails on a private repository.
+The workspace plan's private-repository limit is not applied to this migration. Apply it only once Fractal builds clone with minted read tokens: until then they clone with the shared `fractal-builds` token, which reads public repositories only, so a build fails once its repository is private.
 
 ## Dev commands
 
