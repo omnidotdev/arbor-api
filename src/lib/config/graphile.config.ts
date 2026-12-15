@@ -43,6 +43,7 @@ import {
   RepositoryDeletePlugin,
   RepositoryRenamePlugin,
   RepositoryTransferPlugin,
+  RepositoryVisibilityPlugin,
   WorkspaceRepositoryCreatePlugin,
   WorkspaceRepositoryTransferPlugin,
   WorkspaceRepositoryVisibilityPlugin,
@@ -126,6 +127,9 @@ const graphilePreset: GraphileConfig.Preset = {
     MovedRepositoryPlugin,
     // Member-facing repository transfer between workspaces
     RepositoryTransferPlugin,
+    // Member-facing visibility change (the only write, so a failed update
+    // can never leave a repository half-changed)
+    RepositoryVisibilityPlugin,
     // Git storage cleanup on delete (removes the on-disk bare repository)
     RepositoryDeletePlugin,
     // Repository rename (moves the on-disk bare repository with the slug)

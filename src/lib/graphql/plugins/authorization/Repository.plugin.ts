@@ -11,10 +11,6 @@ import {
   toRepositoryOwnership,
 } from "lib/auth/repositoryAuthority";
 import { isWithinLimit } from "lib/entitlements";
-import {
-  PRIVATE_REPOSITORY_LIMIT_MESSAGE,
-  makeWorkspaceRepositoryPrivate,
-} from "lib/repository/privateRepositoryLimit";
 import { FEATURE_KEYS, billingBypassOrgIds } from "./constants";
 import { repositoryPatchChangesOwnership } from "./repositoryOwnership";
 
@@ -34,21 +30,19 @@ export const REPOSITORY_MUTATION_INPUTS = {
   deleteRepository: { rowId: "rowId", patch: null },
 } as const satisfies Record<string, { rowId: string; patch: string | null }>;
 
-/** Whether a repository patch makes the repository private */
-export const repositoryPatchMakesPrivate = (patch: unknown): boolean =>
+/** Whether a repository patch sets visibility at all */
+export const repositoryPatchSetsVisibility = (patch: unknown): boolean =>
   !!patch &&
   typeof patch === "object" &&
-  "visibility" in patch &&
-  String((patch as { visibility: unknown }).visibility).toLowerCase() ===
-    "private";
+  (patch as { visibility?: unknown }).visibility !== undefined;
 
 /**
  * Validate repository permissions for update/delete.
  *
  * - Update and rename: the repository's owner (for a workspace repository,
  *   while still a member), an owner or admin of its workspace, or an admin
- *   collaborator, but never changing the owner or organization (a transfer).
- *   Making a workspace repository private must fit the workspace's plan
+ *   collaborator, but never changing the owner or organization (a transfer)
+ *   or the visibility (`setRepositoryVisibility`)
  * - Delete: the owner (while a member, for a workspace repository) or an
  *   owner or admin of its workspace
  */
@@ -65,11 +59,9 @@ const validatePermissions = (
       context,
       sideEffect,
       repositoryPatchChangesOwnership,
-      repositoryPatchMakesPrivate,
+      repositoryPatchSetsVisibility,
       toRepositoryOwnership,
       administersRepository,
-      makeWorkspaceRepositoryPrivate,
-      PRIVATE_REPOSITORY_LIMIT_MESSAGE,
       propName,
       patchName,
       scope,
@@ -96,6 +88,17 @@ const validatePermissions = (
             // from RepositoryPatch (SmartTag.plugin.ts); this is the backstop
             if (repositoryPatchChangesOwnership(patch)) {
               throw new Error("Repository ownership cannot be changed");
+            }
+
+            // Making a workspace repository private is counted and written in
+            // its own locked transaction, which would commit even if the rest
+            // of this update then failed. setRepositoryVisibility makes it the
+            // only write; the schema hides the field from RepositoryPatch
+            // (SmartTag.plugin.ts) and this is the backstop
+            if (repositoryPatchSetsVisibility(patch)) {
+              throw new Error(
+                "Set a repository's visibility with setRepositoryVisibility",
+              );
             }
 
             // Update or delete
@@ -125,28 +128,6 @@ const validatePermissions = (
               if (!administers && !isAdminCollaborator)
                 throw new Error("Unauthorized");
             }
-
-            // The private-repository limit governs every way a workspace
-            // repository becomes private, not only creation. The change is
-            // made here, counted and written under the workspace's lock, so
-            // racing requests cannot together exceed the plan; the update
-            // that follows writes the same visibility again
-            if (
-              repositoryPatchMakesPrivate(patch) &&
-              repository.visibility !== "private" &&
-              repository.organizationId
-            ) {
-              const outcome = await makeWorkspaceRepositoryPrivate(db, {
-                organizationId: repository.organizationId,
-                repositoryId: repository.id,
-              });
-              if (outcome.status === "limit_reached") {
-                throw new Error(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
-              }
-              if (outcome.status === "not_found") {
-                throw new Error("Unauthorized");
-              }
-            }
           },
         );
 
@@ -157,11 +138,9 @@ const validatePermissions = (
       context,
       sideEffect,
       repositoryPatchChangesOwnership,
-      repositoryPatchMakesPrivate,
+      repositoryPatchSetsVisibility,
       toRepositoryOwnership,
       administersRepository,
-      makeWorkspaceRepositoryPrivate,
-      PRIVATE_REPOSITORY_LIMIT_MESSAGE,
       propName,
       patchName,
       scope,

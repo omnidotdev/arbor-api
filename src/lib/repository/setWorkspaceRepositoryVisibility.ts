@@ -1,18 +1,21 @@
-import { and, eq } from "drizzle-orm";
-
 import { organizationRepositoryCreateDenial } from "lib/auth/organizationRoles";
-import { repositoryTable } from "lib/db/schema";
-import { indexRepository, isSearchEnabled } from "lib/search";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
+import { PRIVATE_REPOSITORY_LIMIT_MESSAGE } from "./privateRepositoryLimit";
 import {
-  PRIVATE_REPOSITORY_LIMIT_MESSAGE,
-  makeWorkspaceRepositoryPrivate,
-} from "./privateRepositoryLimit";
+  changeRepositoryVisibility,
+  failure,
+  isVisibility,
+  reindexRepository,
+} from "./setRepositoryVisibility";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectRepository, SelectUser } from "lib/db/schema";
 import type { PrivateRepositoryLimitCheck } from "./privateRepositoryLimit";
+import type {
+  RepositoryVisibility,
+  SetRepositoryVisibilityResult,
+} from "./setRepositoryVisibility";
 
 /**
  * Set a workspace repository's visibility, for a first-party product acting
@@ -33,8 +36,6 @@ import type { PrivateRepositoryLimitCheck } from "./privateRepositoryLimit";
  * already at the requested visibility is reported unchanged.
  */
 
-type RepositoryVisibility = "public" | "private";
-
 interface SetWorkspaceRepositoryVisibilityInput {
   /** The workspace the repository is in, as its identity-provider id */
   idpOrganizationId: string;
@@ -42,12 +43,8 @@ interface SetWorkspaceRepositoryVisibilityInput {
   visibility: RepositoryVisibility;
 }
 
-export interface SetWorkspaceRepositoryVisibilityResult {
-  rowId: string | null;
-  slug: string | null;
-  visibility: RepositoryVisibility | null;
-  error: string | null;
-}
+export type SetWorkspaceRepositoryVisibilityResult =
+  SetRepositoryVisibilityResult;
 
 export interface SetWorkspaceRepositoryVisibilityArgs {
   /** The calling product's service user (the authenticated observer) */
@@ -67,22 +64,6 @@ export interface SetWorkspaceRepositoryVisibilityArgs {
 /** Shown to a member who is not an owner or admin of the workspace */
 export const VISIBILITY_ROLE_MESSAGE =
   "Only workspace owners and admins can change a repository's visibility";
-
-const failure = (error: string): SetWorkspaceRepositoryVisibilityResult => ({
-  rowId: null,
-  slug: null,
-  visibility: null,
-  error,
-});
-
-const isVisibility = (value: unknown): value is RepositoryVisibility =>
-  value === "public" || value === "private";
-
-/** Refresh the search entry, which carries visibility, when search is on */
-const reindexRepository = async (repository: SelectRepository) => {
-  if (isSearchEnabled && repository.organizationId)
-    await indexRepository(repository, repository.organizationId);
-};
 
 export const setWorkspaceRepositoryVisibility = async ({
   observer,
@@ -146,38 +127,20 @@ export const setWorkspaceRepositoryVisibility = async ({
     visibility: input.visibility,
     error: null,
   };
-  if (repository.visibility === input.visibility) return result;
-
-  let updated: SelectRepository | undefined;
-  if (input.visibility === "private") {
-    const outcome = await makeWorkspaceRepositoryPrivate(
-      db,
-      { organizationId: organization.id, repositoryId: repository.id },
-      checkLimit,
-    );
-    if (outcome.status === "limit_reached") {
-      return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
-    }
-    if (outcome.status === "not_found") return failure("Repository not found");
-    // Made private by a concurrent request in the meantime
-    if (outcome.status === "already_private") return result;
-    updated = outcome.repository;
-  } else {
-    [updated] = await db
-      .update(repositoryTable)
-      .set({ visibility: "public", updatedAt: new Date().toISOString() })
-      .where(
-        and(
-          eq(repositoryTable.id, repository.id),
-          eq(repositoryTable.organizationId, organization.id),
-        ),
-      )
-      .returning();
+  const change = await changeRepositoryVisibility(
+    db,
+    { ...repository, organizationId: organization.id },
+    input.visibility,
+    checkLimit,
+  );
+  if (change.status === "limit_reached") {
+    return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
   }
-  if (!updated) return failure("Repository not found");
+  if (change.status === "not_found") return failure("Repository not found");
+  if (change.status === "unchanged") return result;
 
   // Best-effort: search catches up on the next update if this fails
-  await reindex(updated).catch((error) =>
+  await reindex(change.repository).catch((error) =>
     console.error("[Repository] Visibility reindex failed:", error),
   );
 

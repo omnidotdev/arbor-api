@@ -7,9 +7,10 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
 
 import * as schema from "lib/db/schema";
-import { repositoryPatchMakesPrivate } from "lib/graphql/plugins/authorization/Repository.plugin";
+import { repositoryPatchSetsVisibility } from "lib/graphql/plugins/authorization/Repository.plugin";
 import { createRepository } from "./createRepository";
 import { makeWorkspaceRepositoryPrivate } from "./privateRepositoryLimit";
+import { setRepositoryVisibility } from "./setRepositoryVisibility";
 import { transferRepository } from "./transferRepository";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
@@ -131,14 +132,14 @@ describe("makeWorkspaceRepositoryPrivate", () => {
   });
 });
 
-describe("repositoryPatchMakesPrivate", () => {
-  test("only a patch that sets private visibility", () => {
-    expect(repositoryPatchMakesPrivate({ visibility: "private" })).toBe(true);
-    expect(repositoryPatchMakesPrivate({ visibility: "PRIVATE" })).toBe(true);
-    expect(repositoryPatchMakesPrivate({ visibility: "public" })).toBe(false);
-    expect(repositoryPatchMakesPrivate({ description: "x" })).toBe(false);
-    expect(repositoryPatchMakesPrivate(null)).toBe(false);
-    expect(repositoryPatchMakesPrivate(undefined)).toBe(false);
+describe("repositoryPatchSetsVisibility", () => {
+  test("any patch that names a visibility, which updateRepository refuses", () => {
+    expect(repositoryPatchSetsVisibility({ visibility: "PRIVATE" })).toBe(true);
+    expect(repositoryPatchSetsVisibility({ visibility: "PUBLIC" })).toBe(true);
+    expect(repositoryPatchSetsVisibility({ visibility: null })).toBe(true);
+    expect(repositoryPatchSetsVisibility({ description: "x" })).toBe(false);
+    expect(repositoryPatchSetsVisibility(null)).toBe(false);
+    expect(repositoryPatchSetsVisibility(undefined)).toBe(false);
   });
 });
 
@@ -404,5 +405,40 @@ describe.skipIf(!TEST_DATABASE_URL)("private limit against Postgres", () => {
       1,
     );
     expect(await privateIn(target.id)).toBe(1);
+  });
+
+  test("two members making repositories private for the last slot: exactly one lands", async () => {
+    const workspace = await freshWorkspace("race-visibility");
+    const [a, b] = await db
+      .insert(schema.repositoryTable)
+      .values(
+        ["visibility-a", "visibility-b"].map((slug) => ({
+          name: slug,
+          slug,
+          visibility: "public" as const,
+          ownerId: ids.owner,
+          organizationId: workspace.id,
+        })),
+      )
+      .returning();
+
+    const results = await Promise.all(
+      [a!, b!].map((repository) =>
+        setRepositoryVisibility({
+          observer: { id: ids.owner },
+          organizations: [ownerOf(workspace.idpOrganizationId)],
+          input: { rowId: repository.id, visibility: "private" },
+          db: realDb() as never,
+          checkLimit: oneAllowed,
+          reindex: async () => {},
+        }),
+      ),
+    );
+
+    expect(results.filter((result) => result.error === null)).toHaveLength(1);
+    expect(results.map((result) => result.error)).toContain(
+      "Maximum number of private repositories reached for your plan",
+    );
+    expect(await privateIn(workspace.id)).toBe(1);
   });
 });

@@ -107,8 +107,10 @@ const MUTATION_RULES: Record<string, string> = {
   initializeRepository:
     "custom: repository administrator or admin collaborator",
   renameRepository: "custom: repository administrator or admin collaborator",
+  setRepositoryVisibility:
+    "custom: repository administrator or admin collaborator (private limit, its only write)",
   updateRepository:
-    "repository administrator or admin collaborator; owner and organization fixed; private limit",
+    "repository administrator or admin collaborator; owner, organization, and visibility fixed",
   deleteRepository: "repository administrator",
   createRepositoryCollaborator:
     "repository administrator or admin collaborator",
@@ -277,6 +279,13 @@ describe("mutation surface", () => {
     for (const field of ["state", "number", "mergedAt", "mergeCommitSha"]) {
       expect(patch).not.toMatch(new RegExp(`^\\s+${field}:`, "m"));
     }
+  });
+
+  test("visibility is not patchable, so a failed update cannot leave a repository private", () => {
+    const patch = schema.match(/^input RepositoryPatch \{([^}]*)\}/m)?.[1];
+    expect(patch).toBeDefined();
+    expect(patch).not.toMatch(/^\s+visibility:/m);
+    expect(schema).toMatch(/^\s+setRepositoryVisibility\(/m);
   });
 
   test("organization identity and billing linkage are not client-writable", () => {

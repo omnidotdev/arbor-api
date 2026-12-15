@@ -34,9 +34,12 @@ const SmartTagPlugin = jsonPgSmartTags({
           behavior: "-insert -query:resource:single -node",
         },
         attribute: {
+          // Changed only through setRepositoryVisibility, where making a
+          // workspace repository private is the mutation's only write (it is
+          // committed under the workspace's private-limit lock)
           visibility: {
             tags: {
-              behavior: "+orderBy",
+              behavior: "+orderBy -update",
             },
           },
           // Ownership is fixed at creation. Patching either column moved a
