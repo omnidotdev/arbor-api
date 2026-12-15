@@ -1,0 +1,3 @@
+ALTER TABLE "personal_access_token" ADD COLUMN "bound_organization_id" uuid;--> statement-breakpoint
+ALTER TABLE "personal_access_token" ADD CONSTRAINT "personal_access_token_bound_organization_id_organization_id_fk" FOREIGN KEY ("bound_organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "personal_access_token_bound_organization_id_index" ON "personal_access_token" USING btree ("bound_organization_id");

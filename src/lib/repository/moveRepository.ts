@@ -16,8 +16,20 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
+import {
+  lockWorkspacePrivateRepositories,
+  roomForPrivateRepository,
+} from "./privateRepositoryLimit";
 
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
+
+/** Shown when the target workspace's plan has no room for a private repository */
+const TARGET_PRIVATE_LIMIT_MESSAGE =
+  "The target workspace has reached its plan's private repository limit";
+
+/** Thrown inside the move's transaction to roll it back at the private limit */
+class TargetPrivateLimitReached extends Error {}
 
 /** Result of moving a repository; `error` is null on success */
 export interface MoveRepositoryResult {
@@ -54,6 +66,11 @@ export interface MoveRepositoryIntoArgs {
   member: { id: string; username: string | null };
   /** Organization memberships to mirror for the member's later git access */
   memberships: Array<{ organizationId: string; roles: string[] }>;
+  /**
+   * Where the claims behind `memberships` came from. Only claims the identity
+   * provider vouched for are mirrored; null (unknown) mirrors nothing
+   */
+  claimsSource: ClaimsSource | null;
   /** The organization the repository leaves (null for a personal repository) */
   sourceOrganizationId: string | null;
   /** The organization it moves into; null only for a dry run before it exists */
@@ -93,6 +110,7 @@ export const moveRepositoryInto = async ({
   repository,
   member,
   memberships,
+  claimsSource,
   sourceOrganizationId,
   target,
   targetSlug,
@@ -139,23 +157,15 @@ export const moveRepositoryInto = async ({
     }
   }
 
-  // The private-repository limit governs the target like a new repository
-  if (repository.visibility === "private" && target) {
-    const privateCount = (
-      await db.query.repositoryTable.findMany({
-        where: (table, { eq: eqOp, and: andOp }) =>
-          andOp(
-            eqOp(table.organizationId, target.id),
-            eqOp(table.visibility, "private"),
-          ),
-        columns: { id: true },
-      })
-    ).length;
-    if (!(await checkLimit(target.id, privateCount))) {
-      return moveFailure(
-        "The target workspace has reached its plan's private repository limit",
-      );
-    }
+  // The private-repository limit governs the target like a new repository.
+  // Checked here to refuse early (and for a dry run), and again under the
+  // target's lock in the move's own transaction, which is what holds
+  if (
+    repository.visibility === "private" &&
+    target &&
+    !(await roomForPrivateRepository(db, target.id, checkLimit))
+  ) {
+    return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
   }
 
   // The target's storage limit governs the move like a push into it: the
@@ -191,18 +201,29 @@ export const moveRepositoryInto = async ({
 
   if (dryRun || !target) return outcome;
 
-  // Mirror memberships now, so the member's later git access resolves the
-  // organizations without waiting for the next sign-in
-  for (const { organizationId, roles } of memberships) {
+  // Mirror missing memberships now, so the member's later git access resolves
+  // the organizations without waiting for the next sign-in. Only from claims
+  // the identity provider vouched for: an access token's claims were read
+  // from this very mirror, so writing them back could re-create a membership
+  // a removal deleted mid-request, stamped as session-confirmed. An existing
+  // row is left to the session sync
+  const confirmedAt = new Date().toISOString();
+  const mirrored = claimsSource === "identity" ? memberships : [];
+  for (const { organizationId, roles } of mirrored) {
     await db
       .insert(organizationMemberTable)
-      .values({ userId: member.id, organizationId, roles })
-      .onConflictDoUpdate({
+      .values({
+        userId: member.id,
+        organizationId,
+        roles,
+        syncedAt: confirmedAt,
+        sessionConfirmedAt: confirmedAt,
+      })
+      .onConflictDoNothing({
         target: [
           organizationMemberTable.userId,
           organizationMemberTable.organizationId,
         ],
-        set: { roles, syncedAt: new Date().toISOString() },
       });
   }
 
@@ -216,6 +237,25 @@ export const moveRepositoryInto = async ({
 
   try {
     await db.transaction(async (tx) => {
+      // Count the target's private repositories and move under its lock, so
+      // racing moves, creations, or make-privates cannot together pass the
+      // plan. The workspace lock comes first and the repository's row lock
+      // second, the order every path holding both takes them in, so they
+      // cannot deadlock; the row lock keeps the visibility read here from
+      // changing before the move writes
+      await lockWorkspacePrivateRepositories(tx, target.id);
+      const [current] = await tx
+        .select({ visibility: repositoryTable.visibility })
+        .from(repositoryTable)
+        .where(eq(repositoryTable.id, repository.id))
+        .for("update");
+      if (
+        current?.visibility === "private" &&
+        !(await roomForPrivateRepository(tx, target.id, checkLimit))
+      ) {
+        throw new TargetPrivateLimitReached();
+      }
+
       await tx
         .update(repositoryTable)
         .set({
@@ -259,6 +299,9 @@ export const moveRepositoryInto = async ({
   } catch (error) {
     // Put storage back where the unchanged row says it is
     if (ownerChanges) await relocate(newOwner, repository.slug, previousOwner);
+    if (error instanceof TargetPrivateLimitReached) {
+      return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
+    }
     console.error("[arbor] repository transfer failed", error);
     return moveFailure("Failed to move the repository");
   }

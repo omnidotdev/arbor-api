@@ -6,6 +6,7 @@ import {
   scopeAllowsRef,
   scopeAllowsRepository,
   scopeAllowsWrite,
+  scopeBindingAllowsRead,
   scopeBoundsForRepository,
   scopeCoversRepository,
 } from "./tokenScope";
@@ -217,5 +218,46 @@ describe("scopeCoversRepository", () => {
       repositories: [bound("repo-1")],
     };
     expect(scopeCoversRepository(scope, "repo-2")).toBe(false);
+  });
+});
+
+describe("scopeBindingAllowsRead", () => {
+  const minted: TokenScope = {
+    permission: "read",
+    repositories: [bound("repo-1")],
+    boundOrganizationId: "org-1",
+  };
+
+  test("reads its one repository while it belongs to the bound organization", () => {
+    expect(
+      scopeBindingAllowsRead(minted, { id: "repo-1", organizationId: "org-1" }),
+    ).toBe(true);
+  });
+
+  test("reads nothing once the repository is in another organization", () => {
+    expect(
+      scopeBindingAllowsRead(minted, { id: "repo-1", organizationId: "org-2" }),
+    ).toBe(false);
+    expect(
+      scopeBindingAllowsRead(minted, { id: "repo-1", organizationId: null }),
+    ).toBe(false);
+  });
+
+  test("never reaches another repository of the same organization", () => {
+    expect(
+      scopeBindingAllowsRead(minted, { id: "repo-2", organizationId: "org-1" }),
+    ).toBe(false);
+  });
+
+  test("grants nothing to a credential without a binding", () => {
+    const repo = { id: "repo-1", organizationId: "org-1" };
+    expect(scopeBindingAllowsRead(UNRESTRICTED_SCOPE, repo)).toBe(false);
+    expect(
+      scopeBindingAllowsRead(
+        { permission: "read", repositories: [bound("repo-1")] },
+        repo,
+      ),
+    ).toBe(false);
+    expect(scopeBindingAllowsRead(null, repo)).toBe(false);
   });
 });

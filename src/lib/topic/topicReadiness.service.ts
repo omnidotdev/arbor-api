@@ -82,7 +82,8 @@ export const topicReadiness = async (args: {
       if (!repo) return false;
       return (
         repo.visibility === "public" ||
-        repo.ownerId === userId ||
+        // A workspace repository's owner reads it as a member, below
+        (repo.ownerId === userId && repo.organizationId === null) ||
         (repo.organizationId !== null &&
           memberOrgIds.includes(repo.organizationId)) ||
         repo.collaborators.length > 0

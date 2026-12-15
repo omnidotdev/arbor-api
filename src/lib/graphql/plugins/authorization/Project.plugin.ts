@@ -2,8 +2,13 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
+import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
 import { canAdministerProject, canCreateProject } from "./projectAuthorization";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { PlanWrapperFn } from "postgraphile/utils";
 import type { ProjectRecord } from "./projectAuthorization";
 
@@ -46,35 +51,21 @@ const resolveOrganizationIdpId = async (
 };
 
 /**
- * Whether the caller owns, or has write/admin on, a repository. A confined
- * access token narrows this further at its own enforcement points; here we
- * check the user's underlying permission, matching the repository-relationship
- * write gate.
+ * Whether the caller may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin. A confined
+ * access token narrows this further at its own enforcement points; here the
+ * user's underlying permission is checked, matching the
+ * repository-relationship write gate
  */
 const hasRepoWriteAccess = async (
   db: typeof import("lib/db/db").dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq }) => eq(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq }) => eq(table.userId, userId),
-      },
-    },
-  });
-
-  if (!repository) return false;
-
-  const isOwner = repository.ownerId === userId;
-  const collaborator = repository.collaborators[0];
-  const hasWritePermission =
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin";
-
-  return isOwner || hasWritePermission;
-};
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
+  );
 
 /**
  * Gate `createProject`. A caller may only create a project they own, and an
@@ -209,6 +200,7 @@ const validateMembershipCreate = EXPORTABLE(
             db,
             repositoryId as string,
             observer.id,
+            organizations,
           );
           if (!canWrite) throw new Error("Unauthorized");
         },

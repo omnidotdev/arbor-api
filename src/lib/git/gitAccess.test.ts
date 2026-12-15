@@ -89,6 +89,7 @@ describe("authenticateGitRequest scope", () => {
           { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
         ],
       },
+      claimsSource: "mirror",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -111,6 +112,7 @@ describe("authenticateGitRequest scope", () => {
       user,
       organizations: [orgClaim("idp-org-1", ["admin"])],
       scope: UNRESTRICTED_SCOPE,
+      claimsSource: "mirror",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -121,6 +123,9 @@ describe("authenticateGitRequest scope", () => {
     // needed by callers that make membership decisions, e.g. creating a
     // repository inside an organization over MCP
     expect(result?.organizations.map((org) => org.id)).toEqual(["idp-org-1"]);
+    // and where they came from, so such a caller never writes a token's
+    // mirror-served claims back into the mirror
+    expect(result?.claimsSource).toBe("mirror");
 
     __setResolveUserFromPatForTests(null);
   });
@@ -131,6 +136,7 @@ describe("authenticateGitRequest scope", () => {
       user,
       organizations: [],
       scope: { permission: "write", repositories: null },
+      claimsSource: "identity",
     }));
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -140,6 +146,7 @@ describe("authenticateGitRequest scope", () => {
 
     expect(result?.scope.permission).toBe("write");
     expect(result?.scope.repositories).toBeNull();
+    expect(result?.claimsSource).toBe("identity");
 
     __setResolveUserFromTokenForTests(null);
   });
@@ -157,7 +164,12 @@ describe("authenticateGitRequest", () => {
     let seenToken: string | null = null;
     __setResolveUserFromTokenForTests(async (token) => {
       seenToken = token;
-      return { user, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -176,7 +188,12 @@ describe("authenticateGitRequest", () => {
     let seenToken: string | null = null;
     __setResolveUserFromTokenForTests(async (token) => {
       seenToken = token;
-      return { user, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     // git sends base64(username:password); password is the access token
@@ -210,7 +227,12 @@ describe("authenticateGitRequest", () => {
     let jwtCalled = false;
     __setResolveUserFromPatForTests(async (token) => {
       patToken = token;
-      return { user: patUser, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user: patUser,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "mirror",
+      };
     });
     __setResolveUserFromTokenForTests(async () => {
       jwtCalled = true;
@@ -242,7 +264,12 @@ describe("authenticateGitRequest", () => {
     });
     __setResolveUserFromTokenForTests(async (token) => {
       jwtToken = token;
-      return { user: jwtUser, organizations: [], scope: UNRESTRICTED_SCOPE };
+      return {
+        user: jwtUser,
+        organizations: [],
+        scope: UNRESTRICTED_SCOPE,
+        claimsSource: "identity",
+      };
     });
 
     const req = new Request("http://localhost/git/foo/bar/info/refs", {
@@ -269,6 +296,44 @@ describe("authenticateGitRequest", () => {
     expect(result).toBeNull();
 
     __setResolveUserFromPatForTests(null);
+  });
+});
+
+describe("canReadRepository with a workspace-bound read token", () => {
+  const minted = {
+    permission: "read" as const,
+    repositories: [
+      { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+    ],
+    boundOrganizationId: "org-row-1",
+  };
+  // the build reader: no owner, collaborator, or membership rights anywhere
+  const builds = makeUser({ id: "fractal-builds" });
+
+  test("reads the private repository it was minted for", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-1" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      true,
+    );
+  });
+
+  test("reads nothing once the repository is in another workspace", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-2" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      false,
+    );
+  });
+
+  test("never reads another private repository of the workspace", async () => {
+    const repo = makeRepo({ id: "repo-2", organizationId: "org-row-1" });
+    expect(await canReadRepository(builds, repo, makeDb({}), minted)).toBe(
+      false,
+    );
+  });
+
+  test("never stands in for write access", async () => {
+    const repo = makeRepo({ id: "repo-1", organizationId: "org-row-1" });
+    expect(await canWriteRepository(builds, repo, makeDb({}))).toBe(false);
   });
 });
 
@@ -316,6 +381,21 @@ describe("canReadRepository", () => {
     const user = makeUser({ id: "stranger-1" });
     const repo = makeRepo({ visibility: "private", ownerId: "owner-1" });
     expect(await canReadRepository(user, repo, makeDb({}))).toBe(false);
+  });
+
+  test("a workspace repository's owner reads it only while a member", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+    });
+
+    const member = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(member, [orgClaim("idp-org-1", ["member"])]);
+    expect(await canReadRepository(member, repo, db)).toBe(true);
+
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    expect(await canReadRepository(departed, repo, db)).toBe(false);
   });
 });
 
@@ -366,6 +446,32 @@ describe("canWriteRepository", () => {
       organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
     });
     expect(await canWriteRepository(user, repo, db)).toBe(true);
+  });
+
+  test("a workspace repository's owner writes only while a member", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+    });
+
+    const member = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(member, [orgClaim("idp-org-1", ["member"])]);
+    expect(await canWriteRepository(member, repo, db)).toBe(true);
+
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    expect(await canWriteRepository(departed, repo, db)).toBe(false);
+  });
+
+  test("a departed owner still writes through a collaborator grant", async () => {
+    const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+    const departed = makeUser({ id: "owner-1" });
+    __setOrganizationsForUser(departed, []);
+    const db = makeDb({
+      organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
+      collaborators: [{ userId: "owner-1", permission: "write" }],
+    });
+    expect(await canWriteRepository(departed, repo, db)).toBe(true);
   });
 
   test("NOT writable by an org member with only member role (fail closed)", async () => {

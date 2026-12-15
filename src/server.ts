@@ -16,11 +16,14 @@ import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import { startStaleMembershipSweep } from "lib/auth/organizationMembership";
+import { startRepositoryReadTokenSweep } from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
   ALLOW_RLS_BYPASS,
   CORS_ALLOWED_ORIGINS,
+  INTERNAL_PORT,
   PORT,
   VORTEX_API_KEY,
   VORTEX_API_URL,
@@ -53,6 +56,10 @@ import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
+import {
+  createInternalApp,
+  refuseInternalRoutes,
+} from "routes/internal.routes";
 
 const commit = (() => {
   try {
@@ -189,6 +196,8 @@ const app = new Elysia({
     },
   }),
 })
+  // Service-to-service routes live on the internal listener only
+  .use(refuseInternalRoutes)
   .get("/health", () => ({ status: "ok", commit }))
   .use(
     cors({
@@ -274,6 +283,11 @@ const app = new Elysia({
   )
   .listen(PORT);
 
+// Service-to-service listener (build read tokens, for a flagged service
+// user's token only), reached in-cluster only. Plain HTTP: it never leaves
+// the cluster network
+const internalApp = createInternalApp().listen(INTERNAL_PORT);
+
 // Ensure the local git repositories directory exists, only for in-process git:
 // with arbor-git configured the repositories live on its volume instead
 if (!isArborGitEnabled()) {
@@ -288,6 +302,11 @@ if (!isArborGitEnabled()) {
 initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
 });
+
+// Delete expired build read tokens and unconfirmed workspace memberships now
+// and every so often. Not awaited, and a failed pass only logs
+startRepositoryReadTokenSweep();
+startStaleMembershipSweep();
 
 // Initialize search indexes if search is enabled
 if (search) {
@@ -306,6 +325,10 @@ console.info(
 
 console.info(`🌳 ${appConfig.name} Git API running at ${app.server?.url}git`);
 
+console.info(
+  `🔒 ${appConfig.name} internal API (in-cluster only) running at ${internalApp.server?.url}internal`,
+);
+
 if (mcpEnabled) {
   console.info(
     `🤖 ${appConfig.name} MCP server mounted at ${app.server?.url}mcp`,
@@ -318,6 +341,7 @@ const shutdown = (signal: string) => {
   console.info(`[Server] Received ${signal}, shutting down...`);
   pgSubscriber.release();
   app.stop();
+  internalApp.stop();
   process.exit(0);
 };
 

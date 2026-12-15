@@ -4,7 +4,7 @@ import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { repositoryTable } from "lib/db/schema";
+import { organizationMemberTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService, resolveStorageOwner } from "lib/git";
 import {
@@ -12,8 +12,14 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
+import {
+  PRIVATE_REPOSITORY_LIMIT_MESSAGE,
+  lockWorkspacePrivateRepositories,
+  roomForPrivateRepository,
+} from "./privateRepositoryLimit";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 
 /**
@@ -44,6 +50,11 @@ export interface CreateRepositoryArgs {
   observer: { id: string } | null;
   /** Organization claims the caller acts under */
   organizations: OrganizationClaim[];
+  /**
+   * Where `organizations` came from. Only claims the identity provider vouched
+   * for are mirrored; null (unknown) mirrors nothing
+   */
+  claimsSource: ClaimsSource | null;
   input: CreateRepositoryInput;
   db: typeof dbPool;
   /** Seam for tests; defaults to real on-disk initialization */
@@ -75,6 +86,7 @@ const failure = (error: string): CreateRepositoryResult => ({
 export const createRepository = async ({
   observer,
   organizations,
+  claimsSource,
   input,
   db,
   initStorage = (owner, slug) => repositoryService.init(owner, slug),
@@ -100,7 +112,6 @@ export const createRepository = async ({
   if (organizationId) {
     const organization = await db.query.organizationTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, organizationId),
-      with: { repositories: true },
     });
 
     if (!organization) return failure("Workspace not found");
@@ -117,34 +128,69 @@ export const createRepository = async ({
       return failure(INSUFFICIENT_ROLE_MESSAGE);
     }
 
-    // The catalog limit governs private repositories only, so public ones are
-    // unlimited and are not counted
-    if (visibility === "private") {
-      const privateRepoCount = organization.repositories.filter(
-        (repo: { visibility: string }) => repo.visibility === "private",
-      ).length;
-
-      if (!(await checkLimit(organizationId, privateRepoCount))) {
-        return failure(
-          "Maximum number of private repositories reached for your plan",
-        );
-      }
+    // Mirror the creator's membership now. A workspace repository is read
+    // through membership (its creator included, see repositoryAuthority), and
+    // the GraphQL read filter and access tokens read the mirror, which would
+    // otherwise wait for the creator's next membership sync. Only from claims
+    // the identity provider vouched for: an access token's claims were read
+    // from this very mirror, so writing them back could re-create a
+    // membership a removal deleted mid-request, stamped as session-confirmed
+    const claim =
+      claimsSource === "identity"
+        ? organizations.find((org) => org.id === organization.idpOrganizationId)
+        : undefined;
+    if (claim) {
+      // Only a missing row is added; an existing one is left to the session
+      // sync, which keeps its roles and timestamps current
+      const confirmedAt = new Date().toISOString();
+      await db
+        .insert(organizationMemberTable)
+        .values({
+          userId: observer.id,
+          organizationId,
+          roles: claim.roles,
+          syncedAt: confirmedAt,
+          sessionConfirmedAt: confirmedAt,
+        })
+        .onConflictDoNothing({
+          target: [
+            organizationMemberTable.userId,
+            organizationMemberTable.organizationId,
+          ],
+        });
     }
   }
 
-  const [repository] = await db
-    .insert(repositoryTable)
-    .values({
-      name,
-      slug,
-      description,
-      visibility,
-      defaultBranch,
-      ownerId: observer.id,
-      organizationId: organizationId || null,
-    })
-    .returning();
+  // The catalog limit governs private repositories only, so public ones are
+  // unlimited and are not counted. A private one is counted and inserted under
+  // the workspace's lock, so racing creations (or a make-private, or a move
+  // in) cannot together pass the plan
+  const repository = await db.transaction(async (tx) => {
+    if (organizationId && visibility === "private") {
+      await lockWorkspacePrivateRepositories(tx, organizationId);
+      if (!(await roomForPrivateRepository(tx, organizationId, checkLimit))) {
+        return "limit_reached" as const;
+      }
+    }
 
+    const [row] = await tx
+      .insert(repositoryTable)
+      .values({
+        name,
+        slug,
+        description,
+        visibility,
+        defaultBranch,
+        ownerId: observer.id,
+        organizationId: organizationId || null,
+      })
+      .returning();
+    return row ?? null;
+  });
+
+  if (repository === "limit_reached") {
+    return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
+  }
   if (!repository) return failure("Failed to create repository");
 
   const fullRepository = await db.query.repositoryTable.findFirst({

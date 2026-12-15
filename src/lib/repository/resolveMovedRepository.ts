@@ -111,7 +111,9 @@ export const resolveMovedRepository = async ({
   const readable =
     moved.visibility === "public" ||
     (observer !== null &&
-      (moved.ownerId === observer.id ||
+      // The owner reads a personal repository; a workspace repository's
+      // owner reads it as a member, like everyone else in the workspace
+      ((moved.ownerId === observer.id && moved.organizationIdpId === null) ||
         organizations.some((org) => org.id === moved.organizationIdpId) ||
         (
           await db

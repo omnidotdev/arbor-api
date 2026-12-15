@@ -4,6 +4,11 @@
 export const {
   NODE_ENV,
   PORT = 4000,
+  // Port of the service-to-service listener (`/internal/*`, build read-token
+  // minting). Never exposed publicly: only a cluster-internal Service routes
+  // to it, and the public listener on PORT refuses every `/internal` path.
+  // 4091 is clear of every other fleet service's local port
+  INTERNAL_PORT = 4091,
   HOST = "0.0.0.0",
   DATABASE_URL,
   // Optional. Connection used only for GraphQL query execution, so it can be
@@ -89,6 +94,14 @@ export const isDevEnv = NODE_ENV === "development",
   betaGateEnabled = ARBOR_BETA_GATE_ENABLED === "true",
   /** Whether arbor is launched. When false, only founders reach the app */
   arborLaunched = ARBOR_LAUNCHED !== "false";
+
+// Both listeners bind on boot, so one port for both cannot work. Fail loudly
+// rather than let the second bind error obscure the cause
+if (Number(INTERNAL_PORT) === Number(PORT)) {
+  throw new Error(
+    `INTERNAL_PORT (${INTERNAL_PORT}) must differ from PORT (${PORT}): the internal listener is never public`,
+  );
+}
 
 /**
  * User IDs allowed through the closed-beta gate without an approved application,

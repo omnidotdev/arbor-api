@@ -2,7 +2,7 @@ import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
+import { isServiceUserWith } from "lib/auth/serviceUsers";
 import {
   organizationMemberTable,
   organizationTable,
@@ -75,12 +75,7 @@ const failure = (error: string): WorkspaceRepositoryResult => ({
 /** Whether a user is a first-party product that may act for members */
 export const isFirstPartyServiceUser = (
   user: Pick<SelectUser, "identityProviderId"> | null,
-): boolean =>
-  !!user &&
-  FIRST_PARTY_SERVICE_USERS.some(
-    (def) =>
-      def.actsForMembers && def.identityProviderId === user.identityProviderId,
-  );
+): boolean => isServiceUserWith(user, "actsForMembers");
 
 /**
  * Find or create the Arbor organization row for a workspace. Organization
@@ -157,21 +152,32 @@ export const createWorkspaceRepository = async ({
   const organization = await ensureOrganization(db, claim);
 
   // Mirror this membership now, so the member's later token or git access
-  // resolves the new organization without waiting for the next sign-in
-  await db
-    .insert(organizationMemberTable)
-    .values({
-      userId: member.user.id,
-      organizationId: organization.id,
-      roles: claim.roles,
-    })
-    .onConflictDoUpdate({
-      target: [
-        organizationMemberTable.userId,
-        organizationMemberTable.organizationId,
-      ],
-      set: { roles: claim.roles, syncedAt: new Date().toISOString() },
-    });
+  // resolves the new organization without waiting for the next sign-in. The
+  // member token's claims confirm it, as a session sync's would, but only when
+  // the identity provider vouched for them: claims read from the mirror must
+  // never be written back into it
+  const confirmedAt = new Date().toISOString();
+  if (member.claimsSource === "identity")
+    await db
+      .insert(organizationMemberTable)
+      .values({
+        userId: member.user.id,
+        organizationId: organization.id,
+        roles: claim.roles,
+        syncedAt: confirmedAt,
+        sessionConfirmedAt: confirmedAt,
+      })
+      .onConflictDoUpdate({
+        target: [
+          organizationMemberTable.userId,
+          organizationMemberTable.organizationId,
+        ],
+        set: {
+          roles: claim.roles,
+          syncedAt: confirmedAt,
+          sessionConfirmedAt: confirmedAt,
+        },
+      });
 
   // Re-publish: the workspace already has this repository
   const existing = await db.query.repositoryTable.findFirst({
@@ -207,6 +213,7 @@ export const createWorkspaceRepository = async ({
   const result = await create({
     observer: member.user,
     organizations: member.organizations,
+    claimsSource: member.claimsSource,
     input: {
       name: input.name,
       slug: input.slug,

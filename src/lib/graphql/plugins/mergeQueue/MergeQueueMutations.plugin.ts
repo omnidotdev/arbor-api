@@ -2,6 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { mergeQueueService } from "lib/mergeQueue";
 
 import type { FieldArgs } from "postgraphile/grafast";
@@ -239,16 +243,30 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
       Mutation: {
         plans: {
           enqueueStack: EXPORTABLE(
-            (lambda, object, context, mergeQueueService, enqueueErrorMessage) =>
+            (
+              lambda,
+              object,
+              context,
+              mergeQueueService,
+              enqueueErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { success: false, error: "Unauthorized" };
@@ -264,6 +282,9 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                       with: {
                         repository: {
                           with: {
+                            organization: {
+                              columns: { idpOrganizationId: true },
+                            },
                             collaborators: {
                               where: (table: any, { eq }: any) =>
                                 eq(table.userId, observer.id),
@@ -278,13 +299,19 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const repository = stack.repository;
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         error: "Unauthorized - requires write access",
@@ -312,20 +339,41 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, mergeQueueService, enqueueErrorMessage],
+            [
+              lambda,
+              object,
+              context,
+              mergeQueueService,
+              enqueueErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
 
           processMergeQueue: EXPORTABLE(
-            (lambda, object, context, mergeQueueService) =>
+            (
+              lambda,
+              object,
+              context,
+              mergeQueueService,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { success: false, error: "Unauthorized" };
@@ -339,6 +387,9 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                         where: (table: any, { eq }: any) =>
                           eq(table.id, repositoryId),
                         with: {
+                          organization: {
+                            columns: { idpOrganizationId: true },
+                          },
                           collaborators: {
                             where: (table: any, { eq }: any) =>
                               eq(table.userId, observer.id),
@@ -351,13 +402,19 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                       return { success: false, error: "Repository not found" };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         error: "Unauthorized - requires write access",
@@ -377,7 +434,14 @@ const MergeQueueMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, mergeQueueService],
+            [
+              lambda,
+              object,
+              context,
+              mergeQueueService,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
         },
       },

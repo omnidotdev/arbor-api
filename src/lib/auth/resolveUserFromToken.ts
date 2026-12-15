@@ -1,4 +1,4 @@
-import { extractOrgClaims } from "@omnidotdev/providers";
+import { OMNI_CLAIMS_NAMESPACE, extractOrgClaims } from "@omnidotdev/providers";
 import { QueryClient } from "@tanstack/query-core";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import ms from "ms";
@@ -38,10 +38,23 @@ class AuthenticationError extends Error {
   }
 }
 
+/**
+ * Where a caller's organization claims came from. `identity`: the identity
+ * provider vouched for them on this request (a signed-in session token).
+ * `mirror`: they were read from Arbor's membership mirror, as for every
+ * personal access token and Arbor-minted token, which carry no claims of
+ * their own. Only identity claims may be written back into the mirror: a
+ * mirror-sourced write would let a token re-create a membership a removal had
+ * just deleted, stamped as if a session had confirmed it
+ */
+export type ClaimsSource = "identity" | "mirror";
+
 /** Result of resolving an access token to an Arbor user */
 export interface ResolvedUser {
   user: SelectUser;
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from (see `ClaimsSource`) */
+  claimsSource: ClaimsSource;
   /**
    * How far the presented credential may go. An IDP session token carries the
    * user's full authority; a personal access token may be narrower (see
@@ -250,12 +263,23 @@ export const resolveUserFromToken = async (
     if (!user) return null;
 
     // Mirror membership so a personal access token, which carries no claims,
-    // can still act on this user's organization repositories. Fire and forget:
-    // authentication must not depend on the mirror
-    void syncOrganizationMemberships(user.id, organizations, dbPool);
+    // can still act on this user's organization repositories, and drop the
+    // workspaces the user has left. A session with no organization claim at
+    // all proves nothing about membership, so it prunes nothing. Fire and
+    // forget: authentication must not depend on the mirror
+    void syncOrganizationMemberships(
+      user.id,
+      Array.isArray(claims[OMNI_CLAIMS_NAMESPACE]) ? organizations : null,
+      dbPool,
+    );
 
     // A session token from the IDP carries the user's full authority
-    return { user, organizations, scope: UNRESTRICTED_SCOPE };
+    return {
+      user,
+      organizations,
+      scope: UNRESTRICTED_SCOPE,
+      claimsSource: "identity",
+    };
   } catch (err) {
     if (err instanceof AuthenticationError) {
       console.error(`[Auth] ${err.code}: ${err.message}`);

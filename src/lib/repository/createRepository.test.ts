@@ -21,12 +21,18 @@ const makeDb = (opts: {
     repositories: { visibility: string }[];
   } | null;
   insertFails?: boolean;
-  captured?: { values?: Record<string, unknown>; deleted?: string[] };
+  captured?: {
+    values?: Record<string, unknown>;
+    membership?: Record<string, unknown>;
+    deleted?: string[];
+    /** Whether the workspace's private-repository lock was taken */
+    locked?: boolean;
+  };
 }) => {
   const deleted: string[] = [];
   if (opts.captured) opts.captured.deleted = deleted;
 
-  return {
+  const db = {
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
@@ -38,10 +44,23 @@ const makeDb = (opts: {
           owner: { username: "alice" },
           organization: null,
         }),
+        // the workspace's private repositories, counted under its lock
+        findMany: async () =>
+          (opts.organization?.repositories ?? []).filter(
+            (repo) => repo.visibility === "private",
+          ),
       },
+    },
+    execute: async () => {
+      if (opts.captured) opts.captured.locked = true;
     },
     insert: () => ({
       values: (values: Record<string, unknown>) => {
+        // the membership mirror insert, not the repository insert
+        if ("roles" in values) {
+          if (opts.captured) opts.captured.membership = values;
+          return { onConflictDoNothing: async () => {} };
+        }
         if (opts.captured) opts.captured.values = values;
         return {
           returning: async () =>
@@ -55,6 +74,11 @@ const makeDb = (opts: {
         return Promise.resolve();
       },
     }),
+  };
+
+  return {
+    ...db,
+    transaction: async (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
   } as unknown as Parameters<typeof createRepository>[0]["db"];
 };
 
@@ -67,6 +91,7 @@ const baseInput = {
 describe("createRepository", () => {
   test("rejects an unauthenticated caller", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: null,
       organizations: [],
       input: baseInput,
@@ -82,6 +107,7 @@ describe("createRepository", () => {
     const initialized: string[] = [];
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [],
       input: baseInput,
@@ -101,6 +127,7 @@ describe("createRepository", () => {
 
   test("refuses an organization the caller is not a member of", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-other")],
       input: { ...baseInput, organizationId: "org-1" },
@@ -122,6 +149,7 @@ describe("createRepository", () => {
     let initialized = false;
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["member"])],
       input: { ...baseInput, organizationId: "org-1" },
@@ -147,6 +175,7 @@ describe("createRepository", () => {
 
   test("a non-member is refused before the role is considered", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       // owner of a different organization
       organizations: [orgClaim("idp-other", ["owner"])],
@@ -167,6 +196,7 @@ describe("createRepository", () => {
 
   test("a caller with no organization claims (a delegated service user) cannot create in an organization", async () => {
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "svc-keystone" },
       organizations: [],
       input: { ...baseInput, organizationId: "org-1" },
@@ -188,6 +218,7 @@ describe("createRepository", () => {
       const captured: { values?: Record<string, unknown> } = {};
 
       const result = await createRepository({
+        claimsSource: "identity",
         observer: { id: "user-1" },
         organizations: [orgClaim("idp-org-1", [role])],
         input: { ...baseInput, organizationId: "org-1" },
@@ -208,8 +239,94 @@ describe("createRepository", () => {
     });
   }
 
-  test("refuses a private repository over the plan limit", async () => {
+  test("mirrors the creator's membership, so the new repository is readable at once", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      membership?: Record<string, unknown>;
+    } = {};
+
+    await createRepository({
+      observer: { id: "user-1" },
+      organizations: [orgClaim("idp-org-1", ["admin"])],
+      claimsSource: "identity",
+      input: { ...baseInput, organizationId: "org-1" },
+      db: makeDb({
+        organization: {
+          id: "org-1",
+          idpOrganizationId: "idp-org-1",
+          repositories: [],
+        },
+        captured,
+      }),
+      initStorage: async () => true,
+    });
+
+    expect(captured.membership).toMatchObject({
+      userId: "user-1",
+      organizationId: "org-1",
+      roles: ["admin"],
+    });
+    // a new row counts as confirmed by the caller's claims now
+    expect(captured.membership?.sessionConfirmedAt).toBe(
+      captured.membership?.syncedAt,
+    );
+  });
+
+  // An access token's claims are read from the mirror itself, so writing
+  // them back could re-create a membership a removal just deleted, stamped as
+  // if a session had confirmed it
+  for (const claimsSource of ["mirror", null] as const) {
+    test(`claims from ${claimsSource ?? "an unknown source"} create the repository but mirror no membership`, async () => {
+      const captured: {
+        values?: Record<string, unknown>;
+        membership?: Record<string, unknown>;
+      } = {};
+
+      const result = await createRepository({
+        observer: { id: "user-1" },
+        organizations: [orgClaim("idp-org-1", ["admin"])],
+        claimsSource,
+        input: { ...baseInput, organizationId: "org-1" },
+        db: makeDb({
+          organization: {
+            id: "org-1",
+            idpOrganizationId: "idp-org-1",
+            repositories: [],
+          },
+          captured,
+        }),
+        initStorage: async () => true,
+      });
+
+      expect(result.error).toBeNull();
+      expect(captured.values?.organizationId).toBe("org-1");
+      expect(captured.membership).toBeUndefined();
+    });
+  }
+
+  test("a personal repository mirrors no membership", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      membership?: Record<string, unknown>;
+    } = {};
+
+    await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [orgClaim("idp-org-1", ["admin"])],
+      input: baseInput,
+      db: makeDb({ captured }),
+      initStorage: async () => true,
+    });
+
+    expect(captured.membership).toBeUndefined();
+  });
+
+  test("refuses a private repository over the plan limit, counted under the workspace's lock", async () => {
+    const captured: Parameters<typeof makeDb>[0]["captured"] = {};
+    const counts: number[] = [];
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["admin"])],
       input: { ...baseInput, visibility: "private", organizationId: "org-1" },
@@ -217,20 +334,29 @@ describe("createRepository", () => {
         organization: {
           id: "org-1",
           idpOrganizationId: "idp-org-1",
-          repositories: [{ visibility: "private" }],
+          repositories: [{ visibility: "private" }, { visibility: "public" }],
         },
+        captured,
       }),
       initStorage: async () => true,
-      checkLimit: async () => false,
+      checkLimit: async (_organizationId, count) => {
+        counts.push(count);
+        return false;
+      },
     });
 
     expect(result.error).toMatch(/private repositories/i);
+    expect(captured.locked).toBe(true);
+    expect(counts).toEqual([1]);
+    // nothing inserted
+    expect(captured.values).toBeUndefined();
   });
 
   test("a public repository does not count against the private limit", async () => {
     let limitChecked = false;
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [orgClaim("idp-org-1", ["owner"])],
       input: { ...baseInput, visibility: "public", organizationId: "org-1" },
@@ -257,6 +383,7 @@ describe("createRepository", () => {
       {};
 
     const result = await createRepository({
+      claimsSource: "identity",
       observer: { id: "user-1" },
       organizations: [],
       input: baseInput,

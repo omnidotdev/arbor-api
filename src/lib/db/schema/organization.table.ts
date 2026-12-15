@@ -92,8 +92,18 @@ export const organizationMemberTable = pgTable(
       .references(() => organizationTable.id, { onDelete: "cascade" }),
     // Roles as claimed by the IDP, e.g. ["owner"], ["admin"], ["member"]
     roles: jsonb().$type<string[]>().notNull().default([]),
-    // When this membership was last confirmed by a session token
+    // When this membership was last confirmed, by a session token or by the
+    // workspace directory; it is honored for MEMBERSHIP_TTL_MS after this
     syncedAt: generateDefaultDate(),
+    // When this membership was last confirmed from identity-provider claims (a
+    // session, or a member token on the workspace-repository paths). The
+    // directory may re-confirm a row only for a limited time after this, so a
+    // stale directory entry cannot keep a membership alive indefinitely
+    sessionConfirmedAt: timestamp({
+      precision: 6,
+      mode: "string",
+      withTimezone: true,
+    }),
   },
   (table) => [
     uniqueIndex().on(table.userId, table.organizationId),

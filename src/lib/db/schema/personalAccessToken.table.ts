@@ -10,6 +10,7 @@ import {
 
 import { generateDefaultDate, generateDefaultId } from "lib/db/util";
 import { agentTable } from "./agent.table";
+import { organizationTable } from "./organization.table";
 import { repositoryTable } from "./repository.table";
 import { userTable } from "./user.table";
 
@@ -44,6 +45,14 @@ export const personalAccessTokenTable = pgTable(
     // Furthest operation the token may perform: "read" or "write". Defaults to
     // "write" so tokens minted before scoping existed keep their full authority
     permission: text().notNull().default("write"),
+    // Set only on a repository read token a build platform minted for a
+    // workspace (lib/auth/repositoryReadToken): the workspace's organization.
+    // Such a token reads its one repository, private ones included, only while
+    // that repository still belongs to this organization, and is deleted by
+    // the expired-token sweep once it lapses
+    boundOrganizationId: uuid().references(() => organizationTable.id, {
+      onDelete: "cascade",
+    }),
     lastUsedAt: timestamp({
       precision: 6,
       mode: "string",
@@ -60,6 +69,7 @@ export const personalAccessTokenTable = pgTable(
     uniqueIndex().on(table.tokenHash),
     index().on(table.userId),
     index().on(table.agentId),
+    index().on(table.boundOrganizationId),
   ],
 );
 

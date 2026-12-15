@@ -2,6 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { stackService } from "lib/stack";
 
 import type { FieldArgs } from "postgraphile/grafast";
@@ -212,16 +216,30 @@ const StackMutationsPlugin = extendSchema((_build) => {
       Mutation: {
         plans: {
           mergeChange: EXPORTABLE(
-            (lambda, object, context, stackService, mergeErrorMessage) =>
+            (
+              lambda,
+              object,
+              context,
+              stackService,
+              mergeErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -262,13 +280,19 @@ const StackMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const repository = change.repository;
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         deferred: false,
@@ -302,7 +326,15 @@ const StackMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, stackService, mergeErrorMessage],
+            [
+              lambda,
+              object,
+              context,
+              stackService,
+              mergeErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
         },
       },

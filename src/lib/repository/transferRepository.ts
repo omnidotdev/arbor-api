@@ -16,6 +16,7 @@ import {
 } from "./transferWorkspaceRepository";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
 import type { MoveRepositoryResult } from "./moveRepository";
@@ -31,8 +32,10 @@ import type { MoveRepositoryResult } from "./moveRepository";
  */
 export interface TransferRepositoryArgs {
   observer: Pick<SelectUser, "id" | "username"> | null;
-  /** Organizations the member acts under (session claims) */
+  /** Organizations the member acts under */
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from; only identity claims are mirrored */
+  claimsSource: ClaimsSource | null;
   input: {
     /** The repository row id */
     rowId: string;
@@ -62,6 +65,7 @@ export interface TransferRepositoryArgs {
 export const transferRepository = async ({
   observer,
   organizations,
+  claimsSource,
   input,
   db,
   relocate = (owner, slug, newOwner) =>
@@ -146,6 +150,7 @@ export const transferRepository = async ({
           { organizationId: target.id, roles: toClaim.roles },
         ]
       : [],
+    claimsSource,
     sourceOrganizationId: source?.id ?? null,
     target: target ? { id: target.id, slug: target.slug ?? null } : null,
     targetSlug: toClaim.slug ?? null,

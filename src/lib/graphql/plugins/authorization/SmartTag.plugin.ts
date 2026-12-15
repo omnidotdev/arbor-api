@@ -34,9 +34,12 @@ const SmartTagPlugin = jsonPgSmartTags({
           behavior: "-insert -query:resource:single -node",
         },
         attribute: {
+          // Changed only through setRepositoryVisibility, where making a
+          // workspace repository private is the mutation's only write (it is
+          // committed under the workspace's private-limit lock)
           visibility: {
             tags: {
-              behavior: "+orderBy",
+              behavior: "+orderBy -update",
             },
           },
           // Ownership is fixed at creation. Patching either column moved a
@@ -82,6 +85,13 @@ const SmartTagPlugin = jsonPgSmartTags({
           // read, and push in that organization's repositories. Reads stay
           // (RepositoryRead.plugin.ts scopes them)
           behavior: "-insert -update -delete",
+        },
+        attribute: {
+          // Server bookkeeping for how long the workspace directory may
+          // re-confirm the row, not part of the membership
+          session_confirmed_at: {
+            tags: { behavior: "-*" },
+          },
         },
       },
       organization: {
@@ -265,8 +275,23 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-*",
             },
           },
+          // Set only on a build read token minted through the internal route,
+          // never by a client. Which workspace a service token reads for is
+          // not API surface, and it must never be writable
+          bound_organization_id: {
+            tags: {
+              behavior: "-*",
+            },
+          },
         },
         constraint: {
+          // Hide the Organization -> bound tokens reverse relation for the same
+          // reason: a workspace's members must not enumerate service tokens
+          personal_access_token_bound_organization_id_organization_id_fk: {
+            tags: {
+              behavior: "-*",
+            },
+          },
           // Hide the User -> personalAccessTokens reverse relation. Users read
           // their own tokens only through the observer-scoped root connection;
           // without this a caller could read another user's token metadata via

@@ -6,6 +6,10 @@ import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { isWithinLimit } from "lib/entitlements";
 import { FEATURE_KEYS, billingBypassOrgIds } from "./constants";
 import { repositoryPatchChangesOwnership } from "./repositoryOwnership";
@@ -26,12 +30,21 @@ export const REPOSITORY_MUTATION_INPUTS = {
   deleteRepository: { rowId: "rowId", patch: null },
 } as const satisfies Record<string, { rowId: string; patch: string | null }>;
 
+/** Whether a repository patch sets visibility at all */
+export const repositoryPatchSetsVisibility = (patch: unknown): boolean =>
+  !!patch &&
+  typeof patch === "object" &&
+  (patch as { visibility?: unknown }).visibility !== undefined;
+
 /**
  * Validate repository permissions for update/delete.
  *
- * - Update: Owner or admin collaborator can update, but never the owner or
- *   organization (a transfer)
- * - Delete: Owner only
+ * - Update and rename: the repository's owner (for a workspace repository,
+ *   while still a member), an owner or admin of its workspace, or an admin
+ *   collaborator, but never changing the owner or organization (a transfer)
+ *   or the visibility (`setRepositoryVisibility`)
+ * - Delete: the owner (while a member, for a workspace repository) or an
+ *   owner or admin of its workspace
  */
 const validatePermissions = (
   {
@@ -46,6 +59,9 @@ const validatePermissions = (
       context,
       sideEffect,
       repositoryPatchChangesOwnership,
+      repositoryPatchSetsVisibility,
+      toRepositoryOwnership,
+      administersRepository,
       propName,
       patchName,
       scope,
@@ -57,11 +73,12 @@ const validatePermissions = (
           ? fieldArgs.getRaw(["input", patchName])
           : constant(null);
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
         const $db = context().get("db");
 
         sideEffect(
-          [$input, $patch, $observer, $db],
-          async ([input, patch, observer, db]) => {
+          [$input, $patch, $observer, $organizations, $db],
+          async ([input, patch, observer, organizations, db]) => {
             if (!observer) throw new Error("Unauthorized");
 
             // Ownership is fixed at creation. Moving a repository to another
@@ -73,10 +90,22 @@ const validatePermissions = (
               throw new Error("Repository ownership cannot be changed");
             }
 
+            // Making a workspace repository private is counted and written in
+            // its own locked transaction, which would commit even if the rest
+            // of this update then failed. setRepositoryVisibility makes it the
+            // only write; the schema hides the field from RepositoryPatch
+            // (SmartTag.plugin.ts) and this is the backstop
+            if (repositoryPatchSetsVisibility(patch)) {
+              throw new Error(
+                "Set a repository's visibility with setRepositoryVisibility",
+              );
+            }
+
             // Update or delete
             const repository = await db.query.repositoryTable.findFirst({
               where: (table, { eq }) => eq(table.id, input),
               with: {
+                organization: { columns: { idpOrganizationId: true } },
                 collaborators: {
                   where: (table, { eq }) => eq(table.userId, observer.id),
                 },
@@ -85,16 +114,18 @@ const validatePermissions = (
 
             if (!repository) throw new Error("Unauthorized");
 
-            const isOwner = repository.ownerId === observer.id;
+            const administers = administersRepository(
+              toRepositoryOwnership(repository),
+              observer.id,
+              organizations ?? [],
+            );
             const collaborator = repository.collaborators[0];
             const isAdminCollaborator = collaborator?.permission === "admin";
 
             if (scope === "delete") {
-              // Only owner can delete
-              if (!isOwner) throw new Error("Unauthorized");
+              if (!administers) throw new Error("Unauthorized");
             } else if (scope === "update") {
-              // Owner or admin collaborator can update
-              if (!isOwner && !isAdminCollaborator)
+              if (!administers && !isAdminCollaborator)
                 throw new Error("Unauthorized");
             }
           },
@@ -107,6 +138,9 @@ const validatePermissions = (
       context,
       sideEffect,
       repositoryPatchChangesOwnership,
+      repositoryPatchSetsVisibility,
+      toRepositoryOwnership,
+      administersRepository,
       propName,
       patchName,
       scope,
@@ -217,9 +251,12 @@ const createRepositoryWrapper = EXPORTABLE(
  *
  * - Create: Any authenticated user for a personal repository; an organization
  *   repository needs an owner or admin role there (plus tier limits)
- * - Update: Owner or admin collaborator, never changing owner or organization
- * - Rename: Owner or admin collaborator (update-level permission)
- * - Delete: Owner only
+ * - Update: Owner (a member, for a workspace repository), workspace owner or
+ *   admin, or admin collaborator, never changing owner or organization, and
+ *   within the private-repository limit
+ * - Rename: As update
+ * - Delete: Owner (a member, for a workspace repository) or workspace owner or
+ *   admin
  */
 const RepositoryPlugin = wrapPlans({
   Mutation: {

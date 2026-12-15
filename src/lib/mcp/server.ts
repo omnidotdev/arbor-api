@@ -644,6 +644,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           // For an access token these come from the membership mirror, which is
           // what lets a token create inside an organization at all
           organizations: caller.organizations,
+          claimsSource: caller.claimsSource,
           input: {
             name,
             slug,
@@ -688,6 +689,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       try {
         const result = await discoverDependencies({
           observer: { id: caller.user.id },
+          organizations: caller.organizations,
           db: dbPool,
           input: { repositoryId: gate.id },
         });
@@ -722,6 +724,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       try {
         const result = await reconcileProjectMembership({
           observer: { id: caller.user.id },
+          organizations: caller.organizations,
           db: dbPool,
           input: { repositoryId: gate.id },
         });

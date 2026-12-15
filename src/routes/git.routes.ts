@@ -137,7 +137,14 @@ const gateRead = async (
     return { authorized: false, body: NOT_FOUND };
   }
 
-  if (!(await canReadRepository(caller?.user ?? null, repository))) {
+  if (
+    !(await canReadRepository(
+      caller?.user ?? null,
+      repository,
+      dbPool,
+      caller?.scope ?? null,
+    ))
+  ) {
     // Do not reveal existence of private repos
     set.status = 404;
     return { authorized: false, body: NOT_FOUND };
@@ -793,6 +800,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       if (advancedDefaultBranch) {
         void discoverDependencies({
           observer: { id: gate.caller.user.id },
+          organizations: gate.caller.organizations,
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
@@ -800,6 +808,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
         );
         void reconcileProjectMembership({
           observer: { id: gate.caller.user.id },
+          organizations: gate.caller.organizations,
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>

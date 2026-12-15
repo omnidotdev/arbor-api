@@ -8,11 +8,11 @@ import type { PlanWrapperFn } from "postgraphile/utils";
 import type { MutationScope } from "./types";
 
 /**
- * Validate organization permissions via PDP.
+ * Validate organization permissions.
  *
  * - Create: User must belong to the specified organization in IDP
- * - Update: Admin+ permission required
- * - Delete: Owner permission required
+ * - Update: Admin+ of the workspace in Warden (see lib/authz/organizationChange)
+ * - Delete, or an update that sets the deletion marker: Owner in Warden
  *
  * NOTE: Functions that use native globals (fetch, AbortSignal) are imported
  * dynamically inside sideEffect to avoid graphile-export serialization issues.
@@ -27,14 +27,19 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       scope,
     ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
-        const $input = fieldArgs.getRaw(["input", propName]);
+        // Update and delete read the whole input: the row id names the
+        // organization and an update's patch may soft-delete it
+        const $input = fieldArgs.getRaw(
+          scope === "create" ? ["input", propName] : ["input"],
+        );
         const $observer = context().get("observer");
         const $organizations = context().get("organizations");
         const $authzCache = context().get("authzCache");
+        const $db = context().get("db");
 
         sideEffect(
-          [$input, $observer, $organizations, $authzCache],
-          async ([input, observer, organizations, authzCache]) => {
+          [$input, $observer, $organizations, $authzCache, $db],
+          async ([input, observer, organizations, authzCache, db]) => {
             if (!observer) throw new Error("Unauthorized");
 
             if (scope === "create") {
@@ -69,20 +74,25 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
 
               // Org ID is valid, allow organization record creation
             } else {
-              // For update/delete, check PDP permissions via dynamic import
-              // (checkPermission uses native globals that can't be serialized by graphile-export)
-              const { checkPermission, AUTHZ_API_URL } = await import(
-                "lib/authz"
-              );
-              const requiredPermission = scope === "delete" ? "owner" : "admin";
-              const allowed = await checkPermission(
-                AUTHZ_API_URL,
-                observer.id,
-                "organization",
-                input as string,
-                requiredPermission,
+              // Dynamic import: the Warden check uses native globals that
+              // graphile-export cannot serialize
+              const { mayChangeOrganization, patchDeletesOrganization } =
+                await import("lib/authz/organizationChange");
+              const { [propName]: organizationId, patch } = (input ??
+                {}) as Record<string, unknown>;
+
+              const allowed = await mayChangeOrganization({
+                db,
+                observer,
+                organizations,
+                organizationId:
+                  typeof organizationId === "string" ? organizationId : "",
+                change:
+                  scope === "delete" || patchDeletesOrganization(patch)
+                    ? "delete"
+                    : "update",
                 authzCache,
-              );
+              });
               if (!allowed) throw new Error("Unauthorized");
             }
           },
@@ -98,7 +108,7 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
  *
  * - Create: Any authenticated user (with org membership validation)
  * - Update: Admin+ role required
- * - Delete: Owner only
+ * - Delete, or soft-delete through an update: Owner only
  */
 const OrganizationPlugin = wrapPlans({
   Mutation: {

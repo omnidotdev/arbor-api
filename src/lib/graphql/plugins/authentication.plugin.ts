@@ -21,6 +21,7 @@ import type { Plugin } from "@envelop/core";
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { DocumentNode, GraphQLSchema } from "graphql";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
@@ -30,6 +31,13 @@ import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
  * Used to pass organizations from resolveUser to context extension.
  */
 const requestOrganizationsCache = new WeakMap<Request, OrganizationClaim[]>();
+
+/**
+ * Request-scoped cache for where the organization claims came from, so a plan
+ * writes the membership mirror only from claims the identity provider vouched
+ * for, never from claims the mirror itself served
+ */
+const requestClaimsSourceCache = new WeakMap<Request, ClaimsSource>();
 
 /**
  * Request-scoped cache for the resolved observer id.
@@ -118,8 +126,10 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
 
   if (!resolved) return null;
 
-  // Store organizations in request-scoped cache for context extension
+  // Store organizations in request-scoped cache for context extension, with
+  // where they came from
   requestOrganizationsCache.set(ctx.request, resolved.organizations);
+  requestClaimsSourceCache.set(ctx.request, resolved.claimsSource);
   // and the identity the Postgres session runs under
   requestObserverIdCache.set(ctx.request, resolved.user.id);
   // and the credential's scope, so the operation guard can refuse a mutation
@@ -140,12 +150,14 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
 };
 
 /**
- * Context extension plugin to add organizations from IDP claims.
+ * Context extension plugin to add organizations from IDP claims, and where
+ * they came from (null when no credential was resolved).
  * Must be used after useGenericAuth to have access to the request.
  */
 const organizationsContextPlugin = useExtendContext(
   ({ request }: { request: Request }) => ({
     organizations: requestOrganizationsCache.get(request) ?? [],
+    claimsSource: requestClaimsSourceCache.get(request) ?? null,
   }),
 );
 

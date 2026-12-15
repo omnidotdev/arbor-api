@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import {
   PAT_PREFIX,
@@ -7,6 +7,7 @@ import {
   hashPersonalAccessToken,
   isPersonalAccessToken,
   resolveUserFromPat,
+  resolveUserFromPatOrThrow,
 } from "./personalAccessToken";
 import { UNRESTRICTED_SCOPE } from "./tokenScope";
 
@@ -104,8 +105,69 @@ describe("resolveUserFromPat", () => {
     expect(resolved?.user.id).toBe(user.id);
     // PATs carry no IDP org claims
     expect(resolved?.organizations).toEqual([]);
+    // whatever claims a token acts under are served from the mirror, so they
+    // are never written back into it
+    expect(resolved?.claimsSource).toBe("mirror");
     // lastUsedAt best-effort write attempted
     expect(updated).toBe(true);
+  });
+
+  test("starts a refresh of the owner's memberships without waiting on it", async () => {
+    const user = makeUser();
+    const refreshed: string[] = [];
+    const db = makeResolveDb({
+      id: "pat-1",
+      userId: user.id,
+      expiresAt: null,
+      user,
+    });
+    let finishRefresh = () => {};
+    const slowRefresh = (owner: { id: string }) => {
+      refreshed.push(owner.id);
+      return new Promise<void>((resolve) => {
+        finishRefresh = resolve;
+      });
+    };
+
+    // Resolves while the refresh is still running
+    const resolved = await resolveUserFromPat(
+      `${PAT_PREFIX}refresh`,
+      db,
+      slowRefresh,
+    );
+
+    expect(resolved?.user.id).toBe(user.id);
+    expect(refreshed).toEqual([user.id]);
+    finishRefresh();
+  });
+
+  test("a failed refresh never fails the token's request", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const user = makeUser();
+      const db = makeResolveDb({
+        id: "pat-1",
+        userId: user.id,
+        expiresAt: null,
+        user,
+      });
+
+      const resolved = await resolveUserFromPat(
+        `${PAT_PREFIX}refresh`,
+        db,
+        async () => {
+          throw new Error("Warden down");
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(resolved?.user.id).toBe(user.id);
+      expect(String(warn.mock.calls.at(-1)?.[0])).toContain(
+        "Workspace directory refresh failed",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("returns null for an unknown token", async () => {
@@ -513,5 +575,289 @@ describe("createPersonalAccessTokenRecord", () => {
     });
 
     expect(captured.values?.expiresAt).toBeNull();
+  });
+
+  test("computes an absolute expiresAt from expiresInSeconds, over expiresInDays", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+    const db = makeInsertDb(captured);
+
+    await createPersonalAccessTokenRecord({
+      observer: { id: "observer-1" },
+      name: "short",
+      expiresInSeconds: 900,
+      expiresInDays: 30,
+      db,
+    });
+
+    const expiresAt = new Date(captured.values?.expiresAt as string).getTime();
+    expect(Math.abs(expiresAt - (Date.now() + 900_000))).toBeLessThan(5_000);
+  });
+
+  test("rejects a lifetime in seconds that is not a positive number", async () => {
+    for (const expiresInSeconds of [
+      0,
+      -60,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const captured: { values?: Record<string, unknown> } = {};
+      await expect(
+        createPersonalAccessTokenRecord({
+          observer: { id: "observer-1" },
+          name: "bad lifetime",
+          expiresInSeconds,
+          db: makeInsertDb(captured),
+        }),
+      ).rejects.toThrow("Invalid lifetime");
+      expect(captured.values).toBeUndefined();
+    }
+  });
+
+  test("stores the binding of a read token confined to one whole repository", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+    const scoped: Record<string, unknown>[] = [];
+    const db = makeInsertDbWithScopes(captured, scoped);
+
+    await createPersonalAccessTokenRecord({
+      observer: { id: "fractal-builds" },
+      name: "build read",
+      permission: "read",
+      repositoryIds: ["repo-1"],
+      expiresInSeconds: 3600,
+      boundOrganizationId: "org-row-1",
+      db,
+    });
+
+    expect(captured.values?.boundOrganizationId).toBe("org-row-1");
+    expect(scoped.map((row) => row.repositoryId)).toEqual(["repo-1"]);
+  });
+
+  test("leaves the binding out of an ordinary token's row", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+    const db = makeInsertDb(captured);
+
+    await createPersonalAccessTokenRecord({
+      observer: { id: "observer-1" },
+      name: "ci token",
+      db,
+    });
+
+    expect(captured.values).not.toHaveProperty("boundOrganizationId");
+  });
+
+  test("refuses a binding on anything but a read token for one whole repository", async () => {
+    // a binding reads private repositories on its own, so it must never widen
+    // into write, several repositories, or an unconfined token
+    const cases: Array<
+      Partial<Parameters<typeof createPersonalAccessTokenRecord>[0]>
+    > = [
+      { permission: "write", repositoryIds: ["repo-1"] },
+      { permission: "read" },
+      { permission: "read", repositoryIds: ["repo-1", "repo-2"] },
+      {
+        permission: "read",
+        repositoryScopes: [
+          { repositoryId: "repo-1", refPatterns: ["refs/heads/main"] },
+        ],
+      },
+    ];
+
+    for (const overrides of cases) {
+      const captured: { values?: Record<string, unknown> } = {};
+      await expect(
+        createPersonalAccessTokenRecord({
+          observer: { id: "fractal-builds" },
+          name: "bad binding",
+          boundOrganizationId: "org-row-1",
+          db: makeInsertDbWithScopes(captured, []),
+          ...overrides,
+        }),
+      ).rejects.toThrow("A bound token must read exactly one repository");
+      expect(captured.values).toBeUndefined();
+    }
+  });
+});
+
+describe("resolveUserFromPat with a workspace-bound read token", () => {
+  /** A minted build read token row for repo-1, bound to org-row-1 */
+  const boundRow = (
+    user: SelectUser,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    id: "pat-bound",
+    userId: user.id,
+    expiresAt: isoOffset(60_000),
+    permission: "read",
+    boundOrganizationId: "org-row-1",
+    repositories: [
+      { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+    ],
+    user,
+    ...overrides,
+  });
+
+  /**
+   * Stub db serving the token row and the bound repository's current home.
+   * `membershipReads` counts reads of the organization membership mirror
+   */
+  const makeBoundDb = (
+    row: unknown,
+    repository: unknown,
+    counters: { membershipReads: number; repositoryReads: number } = {
+      membershipReads: 0,
+      repositoryReads: 0,
+    },
+  ) =>
+    ({
+      query: {
+        personalAccessTokenTable: { findFirst: async () => row },
+        repositoryTable: {
+          findFirst: async () => {
+            counters.repositoryReads++;
+            return repository;
+          },
+        },
+        organizationMemberTable: {
+          findMany: async () => {
+            counters.membershipReads++;
+            return [];
+          },
+        },
+      },
+      update: () => ({
+        set: () => ({ where: () => Promise.resolve() }),
+      }),
+    }) as unknown as Parameters<typeof resolveUserFromPat>[1];
+
+  const inWorkspace = {
+    organizationId: "org-row-1",
+    organization: { deletedAt: null },
+  };
+
+  test("carries the binding while the repository is still in the workspace", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+    const counters = { membershipReads: 0, repositoryReads: 0 };
+    const db = makeBoundDb(boundRow(user), inWorkspace, counters);
+
+    const refreshed: string[] = [];
+    const resolved = await resolveUserFromPat(
+      `${PAT_PREFIX}bound`,
+      db,
+      async (owner) => {
+        refreshed.push(owner.id);
+      },
+    );
+
+    expect(resolved?.scope).toEqual({
+      permission: "read",
+      repositories: [
+        { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+      ],
+      boundOrganizationId: "org-row-1",
+    });
+    // checked against the repository's current home on this very use
+    expect(counters.repositoryReads).toBe(1);
+    // the binding is its only authority: no memberships of its owner
+    expect(resolved?.organizations).toEqual([]);
+    expect(counters.membershipReads).toBe(0);
+    expect(refreshed).toEqual([]);
+  });
+
+  test("is dead once the repository moved to another workspace", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+    const db = makeBoundDb(boundRow(user), {
+      organizationId: "org-row-2",
+      organization: { deletedAt: null },
+    });
+
+    expect(await resolveUserFromPat(`${PAT_PREFIX}moved`, db)).toBeNull();
+  });
+
+  test("is dead once the repository became personal or was deleted", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+
+    const personal = makeBoundDb(boundRow(user), {
+      organizationId: null,
+      organization: null,
+    });
+    expect(
+      await resolveUserFromPat(`${PAT_PREFIX}personal`, personal),
+    ).toBeNull();
+
+    const deleted = makeBoundDb(boundRow(user), undefined);
+    expect(
+      await resolveUserFromPat(`${PAT_PREFIX}deleted`, deleted),
+    ).toBeNull();
+  });
+
+  test("is dead once the workspace was deleted", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+    const db = makeBoundDb(boundRow(user), {
+      organizationId: "org-row-1",
+      organization: { deletedAt: new Date().toISOString() },
+    });
+
+    expect(await resolveUserFromPat(`${PAT_PREFIX}gone`, db)).toBeNull();
+  });
+
+  test("is dead once expired, before any repository lookup", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+    const counters = { membershipReads: 0, repositoryReads: 0 };
+    const db = makeBoundDb(
+      boundRow(user, { expiresAt: isoOffset(-1000) }),
+      inWorkspace,
+      counters,
+    );
+
+    expect(await resolveUserFromPat(`${PAT_PREFIX}expired`, db)).toBeNull();
+    expect(counters.repositoryReads).toBe(0);
+  });
+
+  test("fails closed on a bound row of any other shape", async () => {
+    const user = makeUser({ id: "fractal-builds" });
+    const shapes = [
+      { permission: "write" },
+      { repositories: [] },
+      {
+        repositories: [
+          { repositoryId: "repo-1", refPatterns: null, pathPatterns: null },
+          { repositoryId: "repo-2", refPatterns: null, pathPatterns: null },
+        ],
+      },
+      {
+        repositories: [
+          {
+            repositoryId: "repo-1",
+            refPatterns: ["refs/heads/main"],
+            pathPatterns: null,
+          },
+        ],
+      },
+    ];
+
+    for (const shape of shapes) {
+      const db = makeBoundDb(boundRow(user, shape), inWorkspace);
+      expect(await resolveUserFromPat(`${PAT_PREFIX}odd`, db)).toBeNull();
+    }
+  });
+});
+
+describe("resolveUserFromPatOrThrow", () => {
+  test("throws on a lookup failure instead of reading it as a bad token", async () => {
+    const db = {
+      query: {
+        personalAccessTokenTable: {
+          findFirst: async () => {
+            throw new Error("database unreachable");
+          },
+        },
+      },
+    } as unknown as Parameters<typeof resolveUserFromPatOrThrow>[1];
+
+    await expect(
+      resolveUserFromPatOrThrow(`${PAT_PREFIX}any`, db),
+    ).rejects.toThrow("database unreachable");
+    // the lenient variant reads the same failure as an invalid token
+    expect(await resolveUserFromPat(`${PAT_PREFIX}any`, db)).toBeNull();
   });
 });

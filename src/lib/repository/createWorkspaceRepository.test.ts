@@ -18,11 +18,15 @@ const product = {
 const claim = (id: string, roles = ["member"]): OrganizationClaim =>
   ({ id, name: "Acme", slug: "acme", type: "team", roles, teams: [] }) as const;
 
-const member = (orgs: OrganizationClaim[]): ResolvedUser =>
+const member = (
+  orgs: OrganizationClaim[],
+  claimsSource: ResolvedUser["claimsSource"] = "identity",
+): ResolvedUser =>
   ({
     user: { id: "member-1", username: "alice" },
     organizations: orgs,
     scope: { permission: "write", repositories: null },
+    claimsSource,
   }) as unknown as ResolvedUser;
 
 interface Recorded {
@@ -218,6 +222,8 @@ describe("createWorkspaceRepository", () => {
     // created by the member, in the workspace's (new) organization row
     expect(createdWith?.observer).toMatchObject({ id: "member-1" });
     expect(createdWith?.input.organizationId).toBe("org-new");
+    // the member's session vouched for these claims
+    expect(createdWith?.claimsSource).toBe("identity");
     expect(recorded.inserts.map((i) => i.table)).toEqual([
       "organization",
       "organization_member",
@@ -228,6 +234,30 @@ describe("createWorkspaceRepository", () => {
       userId: "svc-local",
       permission: "write",
     });
+  });
+
+  test("a member whose claims came from the mirror mirrors no membership", async () => {
+    const recorded: Recorded = { inserts: [] };
+    let createdWith: Parameters<typeof createRepository>[0] | undefined;
+    const result = await createWorkspaceRepository({
+      observer: product,
+      memberToken: "t",
+      input,
+      db: makeDb({ organization: null, recorded }),
+      resolveMember: async () =>
+        member([claim("idp-acme", ["owner"])], "mirror"),
+      create: (async (args: Parameters<typeof createRepository>[0]) => {
+        createdWith = args;
+        return okCreate(args);
+      }) as typeof createRepository,
+    });
+
+    expect(result.error).toBeNull();
+    expect(createdWith?.claimsSource).toBe("mirror");
+    expect(recorded.inserts.map((i) => i.table)).toEqual([
+      "organization",
+      "repository_collaborator",
+    ]);
   });
 
   test("returns the existing repository the product already writes to", async () => {
