@@ -16375,6 +16375,37 @@ type TransferWorkspaceRepositoryPayload {
   error: String
 }
 
+"""
+Input for setting a workspace repository's visibility on a member's behalf.
+"""
+input SetWorkspaceRepositoryVisibilityInput {
+  """
+  The workspace the repository is in, as its identity-provider organization id.
+  """
+  idpOrganizationId: String!
+
+  """The repository slug."""
+  slug: String!
+
+  """The visibility to set."""
+  visibility: Visibility!
+}
+
+"""Result of setting a workspace repository's visibility."""
+type SetWorkspaceRepositoryVisibilityPayload {
+  """The repository row ID."""
+  rowId: UUID
+
+  """The repository slug."""
+  slug: String
+
+  """The repository's visibility after the change."""
+  visibility: Visibility
+
+  """Error message, if the change failed."""
+  error: String
+}
+
 """Where a repository lives."""
 type RepositoryLocation {
   """The owning workspace's slug, or the owner's username."""
@@ -18497,6 +18528,18 @@ type Mutation {
     """
     input: TransferWorkspaceRepositoryInput!
   ): TransferWorkspaceRepositoryPayload
+
+  """
+  Make a repository a first-party product manages private or public, for a
+  member (token in the X-Arbor-Member-Token header) who is an owner or
+  admin of its workspace. Making it private must fit the workspace's plan.
+  """
+  setWorkspaceRepositoryVisibility(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: SetWorkspaceRepositoryVisibilityInput!
+  ): SetWorkspaceRepositoryVisibilityPayload
 
   """
   Move a repository to another workspace. Takes an owner or admin of the

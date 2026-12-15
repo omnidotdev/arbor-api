@@ -65,6 +65,23 @@ The same product can move such a repository to another of the member's workspace
 
 A workspace repository belongs to the workspace, whoever created it. Its recorded owner keeps owner powers (and owner access) only while still a member of the workspace, and the workspace's owners and admins administer every repository in it: settings, visibility, collaborators, branch protection, and delete. A plain member reads it, and collaborators keep their own grant. Owners of personal repositories are unaffected. Making a workspace repository private, through `updateRepository` or any other path, must fit the workspace plan's private-repository limit (`max_private_repos`).
 
+The same product can set such a repository's visibility with `setWorkspaceRepositoryVisibility` (same header), for a member who is an owner or admin of the workspace, when the product holds write on the repository:
+
+```graphql
+mutation {
+  setWorkspaceRepositoryVisibility(
+    input: { idpOrganizationId: "<workspace id>", slug: "site-demo", visibility: private }
+  ) {
+    rowId
+    slug
+    visibility
+    error
+  }
+}
+```
+
+It is idempotent (an unchanged visibility succeeds without a write). Refusals come back in `error`: `Unauthorized` (not a product acting for members, an unresolvable member token, or a member outside the workspace), `A member token is required`, `Only workspace owners and admins can change a repository's visibility`, `Repository not found` (no such repository in the workspace, or one the product does not manage), and `Maximum number of private repositories reached for your plan`.
+
 Members can move a repository themselves with `transferRepository` (from the repository's settings in Arbor): an owner or admin of the workspace it is in (or the owner of a personal repository) who is also an owner or admin of the target. The move is the same as a product's. Every move keeps the old path in `repository_redirect`, so old links into the previous workspace redirect too: `movedRepository(ownerSlug, repoSlug)` answers where a repository that moved away from a path lives now, only to callers who may read it, and the app redirects old `/@<workspace>/<repo>` links there.
 
 Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at the permission the definition declares (`patPermission`): the Fractal build reader (`fractal-builds`) is read-only, and Fractal uses it only to mint build read tokens (below).
@@ -85,6 +102,17 @@ curl -X POST https://<api host>/internal/repositories/<owner>/<repo>/read-tokens
 
 The token is read-only and confined to that one repository, which it reads (private or not) over git smart HTTP as the Basic-auth password with any username, and as a bearer token on the repository's REST reads. It never pushes, never runs a mutation, and cannot mint another token. Its workspace is checked on every use, so moving the repository to another workspace revokes it at once. Expired minted tokens are deleted every 15 minutes. The database-backed tests for this run when `READ_TOKEN_TEST_DATABASE_URL` points at a throwaway database (its tables are truncated).
 
+### Making Keystone site repositories private
+
+Site repositories Keystone created before builds minted read tokens are public. `bun db:backfill-site-visibility` makes every repository whose slug starts with `site-` and on which the `keystone` service user is a collaborator private. It is a dry run by default and prints only counts (found, already private, to change, workspaces affected); add `--apply` to write:
+
+```sh
+bun db:backfill-site-visibility           # dry run
+bun db:backfill-site-visibility --apply   # write
+```
+
+The workspace plan's private-repository limit is not applied to this migration. Apply it only once Fractal builds mint read tokens, since a build that still clones anonymously fails on a private repository.
+
 ## Dev commands
 
 | Command | Description |
@@ -96,6 +124,7 @@ The token is read-only and confined to that one repository, which it reads (priv
 | `bun db:generate` | Generate migrations from schema changes |
 | `bun db:migrate` | Apply pending migrations, then regenerate the GraphQL schema |
 | `bun graphql:generate` | Regenerate `schema.graphql` from the database |
+| `bun db:backfill-site-visibility` | Make Keystone site repositories private (dry run unless `--apply`) |
 
 ## Diagnostics
 

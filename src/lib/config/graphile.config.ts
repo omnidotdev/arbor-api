@@ -45,6 +45,7 @@ import {
   RepositoryTransferPlugin,
   WorkspaceRepositoryCreatePlugin,
   WorkspaceRepositoryTransferPlugin,
+  WorkspaceRepositoryVisibilityPlugin,
 } from "lib/graphql/plugins/git";
 import { MergeQueueMutationsPlugin } from "lib/graphql/plugins/mergeQueue";
 import ObserverPlugin from "lib/graphql/plugins/observer.plugin";
@@ -119,6 +120,8 @@ const graphilePreset: GraphileConfig.Preset = {
     WorkspaceRepositoryCreatePlugin,
     // Workspace repository transfer (moves storage, keeps the old path)
     WorkspaceRepositoryTransferPlugin,
+    // Workspace repository visibility, for a member who administers it
+    WorkspaceRepositoryVisibilityPlugin,
     // Where a moved repository lives now (old web links redirect)
     MovedRepositoryPlugin,
     // Member-facing repository transfer between workspaces

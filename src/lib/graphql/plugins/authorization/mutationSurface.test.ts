@@ -102,6 +102,8 @@ const MUTATION_RULES: Record<string, string> = {
     "custom: owner/admin of the source workspace (or personal repo owner) and of the target",
   transferWorkspaceRepository:
     "custom: trusted product service on behalf of an owner/admin of both organizations",
+  setWorkspaceRepositoryVisibility:
+    "custom: trusted product service managing the repository, on behalf of an owner/admin of its organization (private limit)",
   initializeRepository:
     "custom: repository administrator or admin collaborator",
   renameRepository: "custom: repository administrator or admin collaborator",

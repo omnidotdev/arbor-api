@@ -28,6 +28,7 @@
     "db:seed": "NODE_ENV=development bun run --env-file .env.local src/scripts/db/seedDatabase.ts",
     "db:seed-service-users": "bun run --env-file .env.local src/scripts/db/seedServiceUsers.ts",
     "db:mint-service-pat": "bun run --env-file .env.local src/scripts/mintServiceUserPat.ts",
+    "db:backfill-site-visibility": "bun run --env-file .env.local src/scripts/backfillKeystoneSiteVisibility.ts",
     "db:studio": "bun --env-file .env.local drizzle-kit studio --config src/lib/config/drizzle.config.ts",
     "db:up": "bun --env-file .env.local drizzle-kit up --config src/lib/config/drizzle.config.ts",
     "graphql:generate": "GRAPHILE_ENV=development bun run --env-file .env.local src/scripts/generateGraphqlSchema.ts",

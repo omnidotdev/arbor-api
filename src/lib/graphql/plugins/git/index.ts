@@ -9,3 +9,4 @@ export { default as RepositoryRenamePlugin } from "./RepositoryRename.plugin";
 export { default as RepositoryTransferPlugin } from "./RepositoryTransfer.plugin";
 export { default as WorkspaceRepositoryCreatePlugin } from "./WorkspaceRepositoryCreate.plugin";
 export { default as WorkspaceRepositoryTransferPlugin } from "./WorkspaceRepositoryTransfer.plugin";
+export { default as WorkspaceRepositoryVisibilityPlugin } from "./WorkspaceRepositoryVisibility.plugin";
