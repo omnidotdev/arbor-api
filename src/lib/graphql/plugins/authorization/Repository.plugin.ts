@@ -13,7 +13,7 @@ import {
 import { isWithinLimit } from "lib/entitlements";
 import {
   PRIVATE_REPOSITORY_LIMIT_MESSAGE,
-  allowsAnotherPrivateRepository,
+  makeWorkspaceRepositoryPrivate,
 } from "lib/repository/privateRepositoryLimit";
 import { FEATURE_KEYS, billingBypassOrgIds } from "./constants";
 import { repositoryPatchChangesOwnership } from "./repositoryOwnership";
@@ -68,7 +68,7 @@ const validatePermissions = (
       repositoryPatchMakesPrivate,
       toRepositoryOwnership,
       administersRepository,
-      allowsAnotherPrivateRepository,
+      makeWorkspaceRepositoryPrivate,
       PRIVATE_REPOSITORY_LIMIT_MESSAGE,
       propName,
       patchName,
@@ -127,17 +127,25 @@ const validatePermissions = (
             }
 
             // The private-repository limit governs every way a workspace
-            // repository becomes private, not only creation
+            // repository becomes private, not only creation. The change is
+            // made here, counted and written under the workspace's lock, so
+            // racing requests cannot together exceed the plan; the update
+            // that follows writes the same visibility again
             if (
               repositoryPatchMakesPrivate(patch) &&
               repository.visibility !== "private" &&
-              repository.organizationId &&
-              !(await allowsAnotherPrivateRepository(
-                db,
-                repository.organizationId,
-              ))
+              repository.organizationId
             ) {
-              throw new Error(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
+              const outcome = await makeWorkspaceRepositoryPrivate(db, {
+                organizationId: repository.organizationId,
+                repositoryId: repository.id,
+              });
+              if (outcome.status === "limit_reached") {
+                throw new Error(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
+              }
+              if (outcome.status === "not_found") {
+                throw new Error("Unauthorized");
+              }
             }
           },
         );
@@ -152,7 +160,7 @@ const validatePermissions = (
       repositoryPatchMakesPrivate,
       toRepositoryOwnership,
       administersRepository,
-      allowsAnotherPrivateRepository,
+      makeWorkspaceRepositoryPrivate,
       PRIVATE_REPOSITORY_LIMIT_MESSAGE,
       propName,
       patchName,

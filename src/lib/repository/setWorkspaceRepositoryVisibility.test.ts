@@ -47,6 +47,8 @@ interface World {
   organizations: Row[];
   repositories: Row[];
   updates: Row[];
+  /** Workspace locks taken, one per transaction that took one */
+  locks: number;
 }
 
 const makeDb = (world: World) => {
@@ -71,10 +73,13 @@ const makeDb = (world: World) => {
       rows.filter((r) => matches(r, opts.where(columns, ops))),
   });
 
-  return {
+  const db = {
     query: {
       organizationTable: find(world.organizations),
       repositoryTable: find(world.repositories),
+    },
+    execute: async () => {
+      world.locks += 1;
     },
     update: () => ({
       set: (values: Row) => ({
@@ -87,6 +92,11 @@ const makeDb = (world: World) => {
         }),
       }),
     }),
+  };
+
+  return {
+    ...db,
+    transaction: async (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
   } as unknown as SetWorkspaceRepositoryVisibilityArgs["db"];
 };
 
@@ -104,6 +114,7 @@ const world = (overrides: Partial<World> = {}): World => ({
     },
   ],
   updates: [],
+  locks: 0,
   ...overrides,
 });
 
@@ -148,6 +159,8 @@ describe("setWorkspaceRepositoryVisibility", () => {
     });
     expect(w.updates).toHaveLength(1);
     expect(w.updates[0]?.visibility).toBe("private");
+    // counted and written under the workspace's lock
+    expect(w.locks).toBe(1);
     expect(reindexed).toEqual(["repo-site"]);
   });
 

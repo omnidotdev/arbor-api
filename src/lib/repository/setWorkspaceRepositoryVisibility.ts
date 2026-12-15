@@ -6,7 +6,7 @@ import { indexRepository, isSearchEnabled } from "lib/search";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
 import {
   PRIVATE_REPOSITORY_LIMIT_MESSAGE,
-  allowsAnotherPrivateRepository,
+  makeWorkspaceRepositoryPrivate,
 } from "./privateRepositoryLimit";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -27,8 +27,10 @@ import type { PrivateRepositoryLimitCheck } from "./privateRepositoryLimit";
  * manages, and only when a member who controls the workspace asks.
  *
  * Making a repository private must fit the workspace's plan
- * (`max_private_repos`), exactly as creating a private one does. Idempotent:
- * a repository already at the requested visibility is reported unchanged.
+ * (`max_private_repos`), exactly as creating a private one does, and is
+ * counted and written atomically (`makeWorkspaceRepositoryPrivate`), so
+ * concurrent requests cannot together exceed it. Idempotent: a repository
+ * already at the requested visibility is reported unchanged.
  */
 
 type RepositoryVisibility = "public" | "private";
@@ -146,23 +148,32 @@ export const setWorkspaceRepositoryVisibility = async ({
   };
   if (repository.visibility === input.visibility) return result;
 
-  if (
-    input.visibility === "private" &&
-    !(await allowsAnotherPrivateRepository(db, organization.id, checkLimit))
-  ) {
-    return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
+  let updated: SelectRepository | undefined;
+  if (input.visibility === "private") {
+    const outcome = await makeWorkspaceRepositoryPrivate(
+      db,
+      { organizationId: organization.id, repositoryId: repository.id },
+      checkLimit,
+    );
+    if (outcome.status === "limit_reached") {
+      return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
+    }
+    if (outcome.status === "not_found") return failure("Repository not found");
+    // Made private by a concurrent request in the meantime
+    if (outcome.status === "already_private") return result;
+    updated = outcome.repository;
+  } else {
+    [updated] = await db
+      .update(repositoryTable)
+      .set({ visibility: "public", updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          eq(repositoryTable.id, repository.id),
+          eq(repositoryTable.organizationId, organization.id),
+        ),
+      )
+      .returning();
   }
-
-  const [updated] = await db
-    .update(repositoryTable)
-    .set({ visibility: input.visibility, updatedAt: new Date().toISOString() })
-    .where(
-      and(
-        eq(repositoryTable.id, repository.id),
-        eq(repositoryTable.organizationId, organization.id),
-      ),
-    )
-    .returning();
   if (!updated) return failure("Repository not found");
 
   // Best-effort: search catches up on the next update if this fails
