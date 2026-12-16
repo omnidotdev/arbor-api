@@ -16463,6 +16463,7 @@ input GrantRepositoryToProductInput {
 
 input SetProductGrantLandingInput {
   repositoryId: UUID!
+  grantId: UUID!
   enabled: Boolean!
 }
 
@@ -18645,8 +18646,8 @@ type Mutation {
   ): ProductRepositoryGrantPayload
 
   """
-  Let the calling product merge its changes once every required check
-  passes, or stop it, for a member who administers the repository.
+  Let a connected product merge its own changes once every required check
+  passes, or stop it. Only a repository administrator, signed in.
   """
   setProductGrantLanding(
     """

@@ -27,6 +27,7 @@ const tableName = (table: unknown) =>
 const makeDb = (
   repository: Row | null,
   writes: Array<{ op: string; table: string; values?: Row }>,
+  grants: Row[] = [],
 ) => {
   let repoReads = 0;
   const writer = (op: string) => (table: unknown) => ({
@@ -61,7 +62,10 @@ const makeDb = (
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) =>
       fn({
-        query: { repositoryTable: { findMany: async () => [] } },
+        query: {
+          repositoryTable: { findMany: async () => [] },
+          productRepositoryGrantTable: { findMany: async () => grants },
+        },
         // the target workspace's private-repository lock
         execute: async () => undefined,
         // the moving repository's row, locked for the move
@@ -98,6 +102,7 @@ const run = (
     who?: { id: string; username: string };
     checkStorage?: Parameters<typeof transferRepository>[0]["checkStorage"];
     claimsSource?: Parameters<typeof transferRepository>[0]["claimsSource"];
+    grants?: Row[];
   } = {},
 ) => {
   const writes: Array<{ op: string; table: string; values?: Row }> = [];
@@ -112,7 +117,7 @@ const run = (
       toIdpOrganizationId: "idp-b",
       dryRun: opts.dryRun,
     },
-    db: makeDb(repository, writes),
+    db: makeDb(repository, writes, opts.grants),
     relocate: async (owner, slug, newOwner) => {
       moves.push(`${owner}/${slug} -> ${newOwner}/${slug}`);
       return true;
@@ -148,6 +153,38 @@ describe("transferRepository", () => {
       organizationId: "org-a",
       repositoryId: "repo-1",
     });
+  });
+
+  test("revokes the repository's product grants with the move", async () => {
+    const { result, writes } = run(
+      orgRepo(),
+      [claim("idp-a", ["admin"]), claim("idp-b")],
+      {
+        grants: [
+          { id: "grant-1", serviceUserId: "halcyon", revokedAt: null },
+          { id: "grant-0", serviceUserId: "halcyon", revokedAt: "earlier" },
+        ],
+      },
+    );
+    expect((await result).error).toBeNull();
+
+    const revoked = writes.filter(
+      (w) => w.op === "update" && w.table === "product_repository_grant",
+    );
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0]?.values).toMatchObject({ landWhenChecksPass: false });
+    expect(revoked[0]?.values?.revokedAt).toBeString();
+  });
+
+  test("a repository with no grants writes no grant change", async () => {
+    const { result, writes } = run(orgRepo(), [
+      claim("idp-a", ["admin"]),
+      claim("idp-b"),
+    ]);
+    expect((await result).error).toBeNull();
+    expect(writes.some((w) => w.table === "product_repository_grant")).toBe(
+      false,
+    );
   });
 
   test("mirrors the mover's memberships when a session vouched for them", async () => {

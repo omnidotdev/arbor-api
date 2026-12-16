@@ -54,7 +54,10 @@ import {
   PersonalAccessTokenCreatePlugin,
   PersonalAccessTokenPlugin,
 } from "lib/graphql/plugins/personalAccessToken";
-import { ProductGrantPlugin } from "lib/graphql/plugins/productGrant";
+import {
+  ProductGrantPlugin,
+  ProductWriteGuardPlugin,
+} from "lib/graphql/plugins/productGrant";
 import {
   OpenPullRequestPlugin,
   SetPullRequestStatePlugin,
@@ -126,6 +129,8 @@ const graphilePreset: GraphileConfig.Preset = {
     WorkspaceRepositoryVisibilityPlugin,
     // First-party products granted an existing repository by its administrator
     ProductGrantPlugin,
+    // a granted product never reports checks or reviews over GraphQL
+    ProductWriteGuardPlugin,
     // Where a moved repository lives now (old web links redirect)
     MovedRepositoryPlugin,
     // Member-facing repository transfer between workspaces

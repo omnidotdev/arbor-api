@@ -16,6 +16,10 @@ import {
   revokeProductRepositoryGrant,
   setProductGrantLanding,
 } from "./productGrant.service";
+import {
+  emitProductGrantsRevokedOnMove,
+  revokeProductGrantsOnMove,
+} from "./revokeOnMove";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -393,23 +397,81 @@ describe.skipIf(!TEST_DATABASE_URL)("product grants against Postgres", () => {
     ).toBe("Unauthorized");
   });
 
-  test("landing is set by a repository administrator only", async () => {
+  test("landing is set only by a repository administrator in a signed-in session", async () => {
+    const [grant] = await repositoryProductGrants({
+      observer: users.admin,
+      organizations: [claim("idp-acme", ["admin"])],
+      repositoryId: repos.site.id,
+      db,
+    });
+    const asAdmin = {
+      observer: users.admin,
+      scope: { permission: "write", repositories: null } as TokenScope,
+      claimsSource: "identity" as const,
+      organizations: [claim("idp-acme", ["admin"])],
+      repositoryId: repos.site.id,
+      grantId: grant!.rowId,
+      enabled: true,
+      db,
+    };
+
+    // the product itself, even relaying an administrator's token
     expect(
       (
         await setProductGrantLanding({
-          ...asProduct(plainMember),
-          repositoryId: repos.site.id,
-          enabled: true,
+          ...asAdmin,
+          observer: users.halcyon,
+          scope: UNCONFINED,
+        })
+      ).error,
+    ).toBe("Unauthorized");
+    // the administrator, but on a personal access token
+    expect(
+      (await setProductGrantLanding({ ...asAdmin, claimsSource: "mirror" }))
+        .error,
+    ).toBe("Unauthorized");
+    // the administrator, on a token confined to the repository
+    expect(
+      (
+        await setProductGrantLanding({
+          ...asAdmin,
+          scope: {
+            permission: "write",
+            repositories: [
+              {
+                repositoryId: repos.site.id,
+                refPatterns: null,
+                pathPatterns: null,
+              },
+            ],
+          },
+        })
+      ).error,
+    ).toBe("Unauthorized");
+    // a member who does not administer the repository
+    expect(
+      (
+        await setProductGrantLanding({
+          ...asAdmin,
+          observer: users.member,
+          organizations: [claim("idp-acme", ["member"])],
         })
       ).error,
     ).toBe("Repository not found");
+    // a grant on another repository
+    expect(
+      (
+        await setProductGrantLanding({
+          ...asAdmin,
+          grantId: crypto.randomUUID(),
+        })
+      ).error,
+    ).toBe("This repository is not connected");
 
-    const on = await setProductGrantLanding({
-      ...asProduct(admin),
-      repositoryId: repos.site.id,
-      enabled: true,
-    });
+    const on = await setProductGrantLanding(asAdmin);
     expect(on.grant?.landWhenChecksPass).toBe(true);
+    const off = await setProductGrantLanding({ ...asAdmin, enabled: false });
+    expect(off.grant?.landWhenChecksPass).toBe(false);
   });
 
   test("the repository's administrators see its connected products; nobody else does", async () => {
@@ -534,6 +596,46 @@ describe.skipIf(!TEST_DATABASE_URL)("product grants against Postgres", () => {
         db,
       }),
     ).toEqual([]);
+  });
+
+  test("moving a repository to another workspace revokes its active grants", async () => {
+    const granted = await grantRepositoryToProduct({
+      ...asProduct(admin),
+      repositoryId: repos.docs.id,
+      emit,
+    });
+    expect(granted.grant?.revokedAt).toBeNull();
+
+    const revoked = await revokeProductGrantsOnMove(db, repos.docs.id);
+    expect(revoked.map((grant) => grant.id)).toEqual([granted.grant!.rowId]);
+    expect(
+      await canReadRepository(users.halcyon, summary(repos.docs), db),
+    ).toBe(false);
+
+    // nothing left to revoke a second time
+    expect(await revokeProductGrantsOnMove(db, repos.docs.id)).toEqual([]);
+
+    const moved: Array<{ type: string; data: Record<string, unknown> }> = [];
+    emitProductGrantsRevokedOnMove(
+      revoked,
+      {
+        repositoryId: repos.docs.id,
+        sourceOrganizationId: "org-acme",
+        movedById: users.admin.id,
+      },
+      async (event) => {
+        moved.push(event as never);
+      },
+    );
+    expect(moved).toEqual([
+      expect.objectContaining({
+        type: "arbor.product_grant.revoked",
+        data: expect.objectContaining({
+          grantId: granted.grant!.rowId,
+          reason: "repository-moved",
+        }),
+      }),
+    ]);
   });
 
   test("granting again reactivates the grant with landing off", async () => {

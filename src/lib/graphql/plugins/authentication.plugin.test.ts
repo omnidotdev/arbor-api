@@ -95,12 +95,24 @@ describe("isProductControlOperation", () => {
     expect(
       isProductControlOperation(
         op(
-          'mutation { a: setProductGrantLanding(input: { repositoryId: "r", enabled: true }) { error } b: revokeProductRepositoryGrant(input: { repositoryId: "r" }) { error } }',
+          'mutation { a: grantRepositoryToProduct(input: { repositoryId: "r" }) { error } b: revokeProductRepositoryGrant(input: { repositoryId: "r" }) { error } }',
         ),
         halcyon,
         readScope,
       ),
     ).toBe(true);
+  });
+
+  test("never lets a product turn its own landing on", () => {
+    expect(
+      isProductControlOperation(
+        op(
+          'mutation { setProductGrantLanding(input: { repositoryId: "r", grantId: "g", enabled: true }) { error } }',
+        ),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(false);
   });
 
   test("refuses any other mutation, even alongside a grant mutation", () => {

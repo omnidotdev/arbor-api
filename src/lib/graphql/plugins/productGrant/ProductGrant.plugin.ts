@@ -18,9 +18,9 @@ import type { FieldArgs } from "postgraphile/grafast";
  *
  * A first-party product, with its own service credential and a member's
  * token in `X-Arbor-Member-Token`, lists the repositories the member could
- * grant it, grants one, and turns landing on or off. The product or a
- * repository administrator revokes a grant, and an administrator sees which
- * products hold the repository. Authorization lives in
+ * grant it and grants one. The product or a repository administrator revokes
+ * a grant. An administrator sees which products hold the repository and,
+ * signed in, turns a product's landing on or off. Authorization lives in
  * `lib/productGrant/productGrant.service.ts`
  */
 const ProductGrantPlugin = extendSchema(() => ({
@@ -92,6 +92,7 @@ const ProductGrantPlugin = extendSchema(() => ({
 
     input SetProductGrantLandingInput {
       repositoryId: UUID!
+      grantId: UUID!
       enabled: Boolean!
     }
 
@@ -131,8 +132,8 @@ const ProductGrantPlugin = extendSchema(() => ({
       ): ProductRepositoryGrantPayload
 
       """
-      Let the calling product merge its changes once every required check
-      passes, or stop it, for a member who administers the repository.
+      Let a connected product merge its own changes once every required check
+      passes, or stop it. Only a repository administrator, signed in.
       """
       setProductGrantLanding(
         input: SetProductGrantLandingInput!
@@ -237,7 +238,7 @@ const ProductGrantPlugin = extendSchema(() => ({
           [lambda, object, context, grantRepositoryToProduct, readMemberToken],
         ),
         setProductGrantLanding: EXPORTABLE(
-          (lambda, object, context, setProductGrantLanding, readMemberToken) =>
+          (lambda, object, context, setProductGrantLanding) =>
             (_$root: any, fieldArgs: FieldArgs) =>
               lambda(
                 object({
@@ -245,19 +246,22 @@ const ProductGrantPlugin = extendSchema(() => ({
                   db: context().get("db"),
                   observer: context().get("observer"),
                   scope: context().get("tokenScope"),
-                  request: context().get("request"),
+                  claimsSource: context().get("claimsSource"),
+                  organizations: context().get("organizations"),
                 }),
                 async (args: any) =>
                   setProductGrantLanding({
                     observer: args.observer,
                     scope: args.scope,
-                    memberToken: readMemberToken(args.request),
+                    claimsSource: args.claimsSource,
+                    organizations: args.organizations,
                     repositoryId: args.input.repositoryId,
+                    grantId: args.input.grantId,
                     enabled: args.input.enabled,
                     db: args.db,
                   }),
               ),
-          [lambda, object, context, setProductGrantLanding, readMemberToken],
+          [lambda, object, context, setProductGrantLanding],
         ),
         revokeProductRepositoryGrant: EXPORTABLE(
           (lambda, object, context, revokeProductRepositoryGrant) =>

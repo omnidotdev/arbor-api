@@ -15,7 +15,7 @@ import { productRepositoryGrantTable } from "lib/db/schema";
 import events from "lib/providers";
 
 import type { RoleClaim } from "lib/auth/repositoryAuthority";
-import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
+import type { ClaimsSource, ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { ServiceUserDef } from "lib/auth/serviceUsers";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { dbPool } from "lib/db/db";
@@ -403,34 +403,61 @@ export const grantRepositoryToProduct = async (
   return { grant: await loadGrantPayload(db, grantId), error: null };
 };
 
-/**
- * Turn on or off the product's permission to land changes on branches outside
- * its refs once checks pass, for a member who administers the repository
- */
-export const setProductGrantLanding = async (
-  args: MemberArgs & { repositoryId: string; enabled: boolean },
-): Promise<ProductGrantResult> => {
-  const resolved = await resolveProductAndMember(args);
-  if (resolved.error !== null) return failure(resolved.error);
-  const { observer, member } = resolved;
-  const { db, repositoryId, enabled } = args;
+interface SetLandingArgs {
+  observer: Pick<SelectUser, "id" | "identityProviderId"> | null;
+  scope: TokenScope | null | undefined;
+  /** Where the caller's claims came from: `identity` for a signed-in session */
+  claimsSource: ClaimsSource | null | undefined;
+  organizations: RoleClaim[] | null | undefined;
+  repositoryId: string;
+  grantId: string;
+  enabled: unknown;
+  db: Db;
+}
 
+/**
+ * Turn a product's landing (merging its own changes once every required check
+ * passes) on or off. Only a repository administrator decides this, in person:
+ * a signed-in session with its full authority, never a service user, a member
+ * token relayed by the product, or a personal access token
+ */
+export const setProductGrantLanding = async ({
+  observer,
+  scope,
+  claimsSource,
+  organizations,
+  repositoryId,
+  grantId,
+  enabled,
+  db,
+}: SetLandingArgs): Promise<ProductGrantResult> => {
+  if (!observer || claimsSource !== "identity") return failure(UNAUTHORIZED);
+  if (productByUserIdentity(observer.identityProviderId))
+    return failure(UNAUTHORIZED);
+  if (
+    !scope ||
+    scope.permission !== "write" ||
+    scope.repositories !== null ||
+    scope.boundOrganizationId
+  )
+    return failure(UNAUTHORIZED);
   if (typeof enabled !== "boolean") return failure("Invalid value");
 
-  const repository = await administeredWorkspaceRepository(
+  const standing = await loadRepositoryStanding(
     db,
     repositoryId,
-    member,
+    observer.id,
+    organizations,
   );
-  if (!repository) return failure(NOT_FOUND);
+  if (!standingAdministers(standing)) return failure(NOT_FOUND);
 
   const [row] = await db
     .update(productRepositoryGrantTable)
     .set({ landWhenChecksPass: enabled, updatedAt: new Date().toISOString() })
     .where(
       and(
-        eq(productRepositoryGrantTable.repositoryId, repository.id),
-        eq(productRepositoryGrantTable.serviceUserId, observer.id),
+        eq(productRepositoryGrantTable.id, grantId),
+        eq(productRepositoryGrantTable.repositoryId, repositoryId),
         isNull(productRepositoryGrantTable.revokedAt),
       ),
     )
