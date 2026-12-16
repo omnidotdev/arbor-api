@@ -59,8 +59,6 @@ describe("grantedLandingRefusal refuses before reaching the database", () => {
     commitSha: HEAD,
     pullRequestId: null,
     baseBranch: "master",
-    createdAt: "2026-12-16T00:00:00.000Z",
-    updatedAt: "2026-12-16T00:00:00.000Z",
   };
 
   test("a caller that is not a grantable product", async () => {
@@ -127,6 +125,14 @@ describe.skipIf(!TEST_DATABASE_URL)(
         grantId,
         enabled,
         db,
+      });
+
+    const approve = (user: SelectUser, commitSha: string | null) =>
+      db.insert(schema.pullRequestReviewTable).values({
+        pullRequestId: change.pullRequestId!,
+        reviewerId: user.id,
+        state: "approved",
+        commitSha,
       });
 
     const addCheck = (
@@ -266,8 +272,6 @@ describe.skipIf(!TEST_DATABASE_URL)(
         commitSha: row!.commitSha,
         pullRequestId: row!.pullRequestId,
         baseBranch: "master",
-        createdAt: row!.createdAt,
-        updatedAt: row!.updatedAt,
       };
       tip = HEAD;
     });
@@ -330,44 +334,33 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       expect(await refusal()).toBe("branch-protected");
 
-      // the product's own approval does not count
-      await db.insert(schema.pullRequestReviewTable).values({
-        pullRequestId: change.pullRequestId!,
-        reviewerId: halcyon.id,
-        state: "approved",
-      });
+      // the product's own approval of the commit does not count
+      await approve(halcyon, HEAD);
       expect(await refusal()).toBe("branch-protected");
 
-      // a person's approval does
-      await db.insert(schema.pullRequestReviewTable).values({
-        pullRequestId: change.pullRequestId!,
-        reviewerId: reviewer.id,
-        state: "approved",
-      });
+      // a person's approval of the commit does
+      await approve(reviewer, HEAD);
       expect(await refusal()).toBeNull();
-
-      // until the change takes a new commit: the approval was of the old one
-      change = {
-        ...change,
-        updatedAt: new Date(Date.now() + 60_000).toISOString(),
-      };
-      expect(await refusal()).toBe("branch-protected");
     });
 
-    test("an approval from before the change took its commit never counts", async () => {
+    test("counts only approvals given on the commit that lands", async () => {
       await addCheck("build", "passed");
       await db.insert(schema.branchProtectionRuleTable).values({
         repositoryId,
         refPattern: "master",
         requiredApprovals: 1,
       });
-      await db.insert(schema.pullRequestReviewTable).values({
-        pullRequestId: change.pullRequestId!,
-        reviewerId: reviewer.id,
-        state: "approved",
-        submittedAt: new Date(Date.parse(change.createdAt) - 60_000),
-      });
 
+      // The change is on HEAD. The product pushes a harmless tip, a person
+      // approves while the pull request shows it, then the product moves the
+      // branch back to HEAD: that approval was of other code
+      const HARMLESS = "e".repeat(40);
+      await approve(reviewer, HARMLESS);
+      tip = HEAD;
+      expect(await refusal()).toBe("branch-protected");
+
+      // nor does an approval whose head could not be resolved
+      await approve(reviewer, null);
       expect(await refusal()).toBe("branch-protected");
     });
 

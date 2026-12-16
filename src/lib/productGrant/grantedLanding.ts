@@ -23,7 +23,7 @@ import type { QueueGateVerdict } from "lib/mergeQueue/queueGate";
  *   check of it passed (a repository with no checks never counts as verified,
  *   and a check of another commit never counts)
  * - the base branch's protection rules allow it, counting only approvals
- *   given since the change took its commit, never the product's own
+ *   given on that very commit (`recordReviewedCommit`), never the product's own
  *
  * This is the only way a product lands work: never by pushing to the base
  * branch, and never through `mergePullRequest`, whose write check does not
@@ -48,8 +48,6 @@ export interface LandingChange {
   commitSha: string | null;
   pullRequestId: string | null;
   baseBranch: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
 type ReadDb = Pick<typeof dbPool, "query">;
@@ -75,33 +73,34 @@ export const grantedCheckVerdict = async (
 };
 
 /**
- * The approvals a granted landing counts: distinct people who approved the
- * change's pull request since the change took its commit (its last write),
- * never the product itself. A review records no commit, so an approval from
- * before then may have been of other code
+ * The approvals a granted landing counts: distinct people whose approval of
+ * the change's pull request was given on the change's commit, never the
+ * product itself. An approval of another head, or of one that could not be
+ * resolved, was of other code
  */
 export const grantedApprovals = async (
   db: ReadDb,
-  change: Pick<LandingChange, "pullRequestId" | "createdAt" | "updatedAt">,
+  change: Pick<LandingChange, "pullRequestId" | "commitSha">,
   productUserId: string,
 ): Promise<number> => {
-  const pullRequestId = change.pullRequestId;
-  if (!pullRequestId) return 0;
+  const { pullRequestId, commitSha } = change;
+  if (!pullRequestId || !commitSha) return 0;
 
-  const at = (value: string | Date) => new Date(value).getTime();
-  const since = Math.max(at(change.createdAt), at(change.updatedAt));
   const reviews = await db.query.pullRequestReviewTable.findMany({
     where: (table, { and, eq }) =>
-      and(eq(table.pullRequestId, pullRequestId), eq(table.state, "approved")),
-    columns: { reviewerId: true, submittedAt: true, createdAt: true },
+      and(
+        eq(table.pullRequestId, pullRequestId),
+        eq(table.state, "approved"),
+        eq(table.commitSha, commitSha),
+      ),
+    columns: { reviewerId: true, commitSha: true },
   });
 
   return new Set(
     reviews
       .filter(
         (review) =>
-          review.reviewerId !== productUserId &&
-          at(review.submittedAt ?? review.createdAt) >= since,
+          review.reviewerId !== productUserId && review.commitSha === commitSha,
       )
       .map((review) => review.reviewerId),
   ).size;

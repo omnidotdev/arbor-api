@@ -1474,8 +1474,6 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             headBranch: true,
             commitSha: true,
             pullRequestId: true,
-            createdAt: true,
-            updatedAt: true,
           },
           with: {
             stack: { columns: { baseBranch: true } },
@@ -1511,8 +1509,6 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
               commitSha: current.commitSha,
               pullRequestId: current.pullRequestId,
               baseBranch: current.stack.baseBranch,
-              createdAt: current.createdAt,
-              updatedAt: current.updatedAt,
             },
             db: dbPool,
             resolveBranchTip: async (branch) => {

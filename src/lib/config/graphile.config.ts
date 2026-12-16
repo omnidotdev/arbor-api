@@ -20,6 +20,7 @@ import {
   RepositoryPlugin,
   RepositoryReadPlugin,
   RepositoryRelationshipPlugin,
+  ReviewedCommitPlugin,
   ServerOnlyMutationsPlugin,
   SmartTagPlugin,
   StackPlugin,
@@ -97,6 +98,7 @@ const graphilePreset: GraphileConfig.Preset = {
     PullRequestPlugin,
     PullRequestCommentPlugin,
     PullRequestReviewPlugin,
+    ReviewedCommitPlugin,
     RepositoryPlugin,
     // Read authorization: scope repository connections to what the caller may see
     RepositoryReadPlugin,

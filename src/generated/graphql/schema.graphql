@@ -3893,6 +3893,9 @@ input PullRequestReviewFilter {
   """Filter by the object’s `updatedAt` field."""
   updatedAt: DatetimeFilter
 
+  """Filter by the object’s `commitSha` field."""
+  commitSha: StringFilter
+
   """Filter by the object’s `pullRequest` relation."""
   pullRequest: PullRequestFilter
 
@@ -3931,6 +3934,7 @@ input PullRequestReviewDistinctCountAggregateFilter {
   submittedAt: BigIntFilter
   createdAt: BigIntFilter
   updatedAt: BigIntFilter
+  commitSha: BigIntFilter
 }
 
 """
@@ -8352,6 +8356,8 @@ enum PullRequestOrderBy {
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_CREATED_AT_DESC
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_ASC
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_DESC
+  PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_DESC
   CHANGES_COUNT_ASC
   CHANGES_COUNT_DESC
   CHANGES_SUM_POSITION_ASC
@@ -12288,6 +12294,7 @@ type PullRequestReview implements Node {
   submittedAt: Datetime
   createdAt: Datetime!
   updatedAt: Datetime!
+  commitSha: String
 
   """
   Reads a single `PullRequest` that is related to this `PullRequestReview`.
@@ -12340,6 +12347,9 @@ type PullRequestReviewDistinctCountAggregates {
 
   """Distinct count of updatedAt across the matching connection"""
   updatedAt: BigInt
+
+  """Distinct count of commitSha across the matching connection"""
+  commitSha: BigInt
 }
 
 """Grouping methods for `PullRequestReview` for usage during aggregation."""
@@ -12357,6 +12367,7 @@ enum PullRequestReviewGroupBy {
   UPDATED_AT
   UPDATED_AT_TRUNCATED_TO_HOUR
   UPDATED_AT_TRUNCATED_TO_DAY
+  COMMIT_SHA
 }
 
 """Conditions for `PullRequestReview` aggregates."""
@@ -12456,6 +12467,9 @@ input PullRequestReviewCondition {
 
   """Checks for equality with the object’s `updatedAt` field."""
   updatedAt: Datetime
+
+  """Checks for equality with the object’s `commitSha` field."""
+  commitSha: String
 }
 
 """Methods to use when ordering `PullRequestReview`."""
@@ -12479,6 +12493,8 @@ enum PullRequestReviewOrderBy {
   CREATED_AT_DESC
   UPDATED_AT_ASC
   UPDATED_AT_DESC
+  COMMIT_SHA_ASC
+  COMMIT_SHA_DESC
 }
 
 """A connection to a list of `TesterApplication` values."""
@@ -13496,53 +13512,6 @@ input AgentInput {
   updatedAt: Datetime
 }
 
-"""The output of our create `PullRequestReview` mutation."""
-type CreatePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was created by this mutation."""
-  pullRequestReview: PullRequestReview
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the create `PullRequestReview` mutation."""
-input CreatePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` to be created by this mutation."""
-  pullRequestReview: PullRequestReviewInput!
-}
-
-"""An input for mutations affecting `PullRequestReview`"""
-input PullRequestReviewInput {
-  rowId: UUID
-  pullRequestId: UUID!
-  reviewerId: UUID!
-  state: String
-  body: String
-  submittedAt: Datetime
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our create `Stack` mutation."""
 type CreateStackPayload {
   """
@@ -13638,6 +13607,53 @@ input PullRequestCommentInput {
   side: String
   commitSha: String
   replyToId: UUID
+  createdAt: Datetime
+  updatedAt: Datetime
+}
+
+"""The output of our create `PullRequestReview` mutation."""
+type CreatePullRequestReviewPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `PullRequestReview` that was created by this mutation."""
+  pullRequestReview: PullRequestReview
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
+}
+
+"""All input for the create `PullRequestReview` mutation."""
+input CreatePullRequestReviewInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+
+  """The `PullRequestReview` to be created by this mutation."""
+  pullRequestReview: PullRequestReviewInput!
+}
+
+"""An input for mutations affecting `PullRequestReview`"""
+input PullRequestReviewInput {
+  rowId: UUID
+  pullRequestId: UUID!
+  reviewerId: UUID!
+  state: String
+  body: String
+  submittedAt: Datetime
   createdAt: Datetime
   updatedAt: Datetime
 }
@@ -14458,6 +14474,8 @@ enum UserOrderBy {
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_CREATED_AT_DESC
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_ASC
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_DESC
+  REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_DESC
   AUTHORED_PULL_REQUESTS_COUNT_ASC
   AUTHORED_PULL_REQUESTS_COUNT_DESC
   AUTHORED_PULL_REQUESTS_SUM_NUMBER_ASC
@@ -14732,55 +14750,6 @@ input AgentPatch {
   updatedAt: Datetime
 }
 
-"""The output of our update `PullRequestReview` mutation."""
-type UpdatePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was updated by this mutation."""
-  pullRequestReview: PullRequestReview
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the `updatePullRequestReview` mutation."""
-input UpdatePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-
-  """
-  An object where the defined keys will be set on the `PullRequestReview` being updated.
-  """
-  patch: PullRequestReviewPatch!
-}
-
-"""
-Represents an update to a `PullRequestReview`. Fields that are set will be updated.
-"""
-input PullRequestReviewPatch {
-  state: String
-  body: String
-  submittedAt: Datetime
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our update `Stack` mutation."""
 type UpdateStackPayload {
   """
@@ -14878,6 +14847,55 @@ input PullRequestCommentPatch {
   line: Int
   side: String
   commitSha: String
+  createdAt: Datetime
+  updatedAt: Datetime
+}
+
+"""The output of our update `PullRequestReview` mutation."""
+type UpdatePullRequestReviewPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `PullRequestReview` that was updated by this mutation."""
+  pullRequestReview: PullRequestReview
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
+}
+
+"""All input for the `updatePullRequestReview` mutation."""
+input UpdatePullRequestReviewInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+
+  """
+  An object where the defined keys will be set on the `PullRequestReview` being updated.
+  """
+  patch: PullRequestReviewPatch!
+}
+
+"""
+Represents an update to a `PullRequestReview`. Fields that are set will be updated.
+"""
+input PullRequestReviewPatch {
+  state: String
+  body: String
+  submittedAt: Datetime
   createdAt: Datetime
   updatedAt: Datetime
 }
@@ -15584,40 +15602,6 @@ input DeleteAgentInput {
   rowId: UUID!
 }
 
-"""The output of our delete `PullRequestReview` mutation."""
-type DeletePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was deleted by this mutation."""
-  pullRequestReview: PullRequestReview
-  deletedPullRequestReviewId: ID
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the `deletePullRequestReview` mutation."""
-input DeletePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-}
-
 """The output of our delete `Stack` mutation."""
 type DeleteStackPayload {
   """
@@ -15711,6 +15695,40 @@ type DeletePullRequestCommentPayload {
 
 """All input for the `deletePullRequestComment` mutation."""
 input DeletePullRequestCommentInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+}
+
+"""The output of our delete `PullRequestReview` mutation."""
+type DeletePullRequestReviewPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `PullRequestReview` that was deleted by this mutation."""
+  pullRequestReview: PullRequestReview
+  deletedPullRequestReviewId: ID
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
+}
+
+"""All input for the `deletePullRequestReview` mutation."""
+input DeletePullRequestReviewInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
@@ -16944,9 +16962,6 @@ type Query implements Node {
   """Get a single `Agent`."""
   agent(rowId: UUID!): Agent
 
-  """Get a single `PullRequestReview`."""
-  pullRequestReview(rowId: UUID!): PullRequestReview
-
   """Get a single `Stack`."""
   stack(rowId: UUID!): Stack
 
@@ -16955,6 +16970,9 @@ type Query implements Node {
 
   """Get a single `PullRequestComment`."""
   pullRequestComment(rowId: UUID!): PullRequestComment
+
+  """Get a single `PullRequestReview`."""
+  pullRequestReview(rowId: UUID!): PullRequestReview
 
   """Get a single `RepositoryRelationship`."""
   repositoryRelationship(rowId: UUID!): RepositoryRelationship
@@ -17070,14 +17088,6 @@ type Query implements Node {
     id: ID!
   ): Agent
 
-  """Reads a single `PullRequestReview` using its globally unique `ID`."""
-  pullRequestReviewById(
-    """
-    The globally unique `ID` to be used in selecting a single `PullRequestReview`.
-    """
-    id: ID!
-  ): PullRequestReview
-
   """Reads a single `Stack` using its globally unique `ID`."""
   stackById(
     """The globally unique `ID` to be used in selecting a single `Stack`."""
@@ -17099,6 +17109,14 @@ type Query implements Node {
     """
     id: ID!
   ): PullRequestComment
+
+  """Reads a single `PullRequestReview` using its globally unique `ID`."""
+  pullRequestReviewById(
+    """
+    The globally unique `ID` to be used in selecting a single `PullRequestReview`.
+    """
+    id: ID!
+  ): PullRequestReview
 
   """
   Reads a single `RepositoryRelationship` using its globally unique `ID`.
@@ -17570,40 +17588,6 @@ type Query implements Node {
     orderBy: [AgentOrderBy!] = [PRIMARY_KEY_ASC]
   ): AgentConnection
 
-  """Reads and enables pagination through a set of `PullRequestReview`."""
-  pullRequestReviews(
-    """Only read the first `n` values of the set."""
-    first: Int
-
-    """Only read the last `n` values of the set."""
-    last: Int
-
-    """
-    Skip the first `n` values from our `after` cursor, an alternative to cursor
-    based pagination. May not be used with `last`.
-    """
-    offset: Int
-
-    """Read all values in the set before (above) this cursor."""
-    before: Cursor
-
-    """Read all values in the set after (below) this cursor."""
-    after: Cursor
-
-    """
-    A condition to be used in determining which values should be returned by the collection.
-    """
-    condition: PullRequestReviewCondition
-
-    """
-    A filter to be used in determining which values should be returned by the collection.
-    """
-    filter: PullRequestReviewFilter
-
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!] = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewConnection
-
   """Reads and enables pagination through a set of `Stack`."""
   stacks(
     """Only read the first `n` values of the set."""
@@ -17739,6 +17723,40 @@ type Query implements Node {
     """The method to use when ordering `PullRequestComment`."""
     orderBy: [PullRequestCommentOrderBy!] = [PRIMARY_KEY_ASC]
   ): PullRequestCommentConnection
+
+  """Reads and enables pagination through a set of `PullRequestReview`."""
+  pullRequestReviews(
+    """Only read the first `n` values of the set."""
+    first: Int
+
+    """Only read the last `n` values of the set."""
+    last: Int
+
+    """
+    Skip the first `n` values from our `after` cursor, an alternative to cursor
+    based pagination. May not be used with `last`.
+    """
+    offset: Int
+
+    """Read all values in the set before (above) this cursor."""
+    before: Cursor
+
+    """Read all values in the set after (below) this cursor."""
+    after: Cursor
+
+    """
+    A condition to be used in determining which values should be returned by the collection.
+    """
+    condition: PullRequestReviewCondition
+
+    """
+    A filter to be used in determining which values should be returned by the collection.
+    """
+    filter: PullRequestReviewFilter
+
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!] = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewConnection
 
   """
   Reads and enables pagination through a set of `RepositoryRelationship`.
@@ -18154,14 +18172,6 @@ type Mutation {
     input: CreateAgentInput!
   ): CreateAgentPayload
 
-  """Creates a single `PullRequestReview`."""
-  createPullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: CreatePullRequestReviewInput!
-  ): CreatePullRequestReviewPayload
-
   """Creates a single `Stack`."""
   createStack(
     """
@@ -18177,6 +18187,14 @@ type Mutation {
     """
     input: CreatePullRequestCommentInput!
   ): CreatePullRequestCommentPayload
+
+  """Creates a single `PullRequestReview`."""
+  createPullRequestReview(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: CreatePullRequestReviewInput!
+  ): CreatePullRequestReviewPayload
 
   """Creates a single `RepositoryRelationship`."""
   createRepositoryRelationship(
@@ -18306,14 +18324,6 @@ type Mutation {
     input: UpdateAgentInput!
   ): UpdateAgentPayload
 
-  """Updates a single `PullRequestReview` using a unique key and a patch."""
-  updatePullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: UpdatePullRequestReviewInput!
-  ): UpdatePullRequestReviewPayload
-
   """Updates a single `Stack` using a unique key and a patch."""
   updateStack(
     """
@@ -18329,6 +18339,14 @@ type Mutation {
     """
     input: UpdatePullRequestCommentInput!
   ): UpdatePullRequestCommentPayload
+
+  """Updates a single `PullRequestReview` using a unique key and a patch."""
+  updatePullRequestReview(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: UpdatePullRequestReviewInput!
+  ): UpdatePullRequestReviewPayload
 
   """
   Updates a single `RepositoryRelationship` using a unique key and a patch.
@@ -18468,14 +18486,6 @@ type Mutation {
     input: DeleteAgentInput!
   ): DeleteAgentPayload
 
-  """Deletes a single `PullRequestReview` using a unique key."""
-  deletePullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: DeletePullRequestReviewInput!
-  ): DeletePullRequestReviewPayload
-
   """Deletes a single `Stack` using a unique key."""
   deleteStack(
     """
@@ -18499,6 +18509,14 @@ type Mutation {
     """
     input: DeletePullRequestCommentInput!
   ): DeletePullRequestCommentPayload
+
+  """Deletes a single `PullRequestReview` using a unique key."""
+  deletePullRequestReview(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: DeletePullRequestReviewInput!
+  ): DeletePullRequestReviewPayload
 
   """Deletes a single `RepositoryRelationship` using a unique key."""
   deleteRepositoryRelationship(

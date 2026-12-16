@@ -210,6 +210,18 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      pull_request_review: {
+        attribute: {
+          // The commit a review was given on is recorded by the server
+          // (ReviewedCommit.plugin.ts); a client value would let an approval
+          // claim code its reviewer never saw
+          commit_sha: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
+        },
+      },
       pull_request_comment: {
         attribute: {
           // A reply belongs to its thread. The column carries no foreign key, so

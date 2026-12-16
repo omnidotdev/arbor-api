@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * `stackService.mergeChange` on a granted product's landing: only required
- * checks of the change's commit count, only approvals since the change took
- * its commit count (never the product's), and the grant is decided again just
+ * checks of the change's commit count, only approvals given on that commit
+ * count (never the product's), and the grant is decided again just
  * before the base branch moves. The database and git are stubbed at their
  * modules; the landing decision itself is tested against Postgres in
  * lib/productGrant/grantedLanding.test.ts
@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 const COMMIT = "c".repeat(40);
 const OTHER_COMMIT = "d".repeat(40);
 const PRODUCT = "halcyon-user";
-const CHANGE_AT = "2026-12-16T12:00:00.000Z";
 
 type Check = {
   name: string;
@@ -23,8 +22,7 @@ type Check = {
 type Review = {
   reviewerId: string;
   state: string;
-  submittedAt: string | null;
-  createdAt: string;
+  commitSha: string | null;
 };
 
 const state = {
@@ -48,8 +46,6 @@ const change = {
   description: null,
   commitSha: COMMIT,
   pullRequestId: "pr-1",
-  createdAt: CHANGE_AT,
-  updatedAt: CHANGE_AT,
   stack: { baseBranch: "master" },
   repository: {
     slug: "site",
@@ -123,11 +119,10 @@ const check = (overrides: Partial<Check> = {}): Check => ({
   ...overrides,
 });
 
-const review = (reviewerId: string, at: string): Review => ({
+const review = (reviewerId: string, commitSha: string | null): Review => ({
   reviewerId,
   state: "approved",
-  submittedAt: at,
-  createdAt: at,
+  commitSha,
 });
 
 const merge = (recheck: () => Promise<string | null> = async () => null) =>
@@ -162,7 +157,7 @@ describe("mergeChange for a granted landing", () => {
     expect(state.merges).toHaveLength(1);
   });
 
-  test("counts only approvals since the change took its commit, never the product's", async () => {
+  test("counts only approvals given on the change's commit, never the product's", async () => {
     state.checks = [check()];
     state.rules = [
       {
@@ -173,10 +168,11 @@ describe("mergeChange for a granted landing", () => {
     ];
 
     state.reviews = [
-      // before the change took its commit: may have been of other code
-      review("a-person", "2026-12-16T11:59:59.000Z"),
+      // given on another head, or on one that could not be resolved
+      review("a-person", OTHER_COMMIT),
+      review("a-person", null),
       // the product approving itself
-      review(PRODUCT, "2026-12-16T13:00:00.000Z"),
+      review(PRODUCT, COMMIT),
     ];
     expect(await merge()).toMatchObject({
       ok: false,
@@ -184,7 +180,7 @@ describe("mergeChange for a granted landing", () => {
     });
 
     changeReads = 0;
-    state.reviews.push(review("a-person", CHANGE_AT));
+    state.reviews.push(review("a-person", COMMIT));
     expect(await merge()).toMatchObject({ ok: true });
   });
 
@@ -219,7 +215,7 @@ describe("mergeChange for everyone else", () => {
         requirePassingChecks: true,
       },
     ];
-    state.reviews = [review("a-person", "2026-12-16T11:00:00.000Z")];
+    state.reviews = [review("a-person", null)];
 
     expect(await stackService.mergeChange(change.id, "a-person")).toMatchObject(
       { ok: true },

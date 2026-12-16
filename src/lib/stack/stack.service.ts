@@ -55,7 +55,7 @@ interface MergeChangeOptions {
   /**
    * A granted product's landing, with no human in the loop: only required
    * checks of the change's commit count and at least one must exist, only
-   * approvals since the change took its commit count (never the product's),
+   * approvals given on the change's commit count (never the product's),
    * and `recheck` re-runs the grant's landing decision just before the base
    * branch moves, returning why not or null
    */
