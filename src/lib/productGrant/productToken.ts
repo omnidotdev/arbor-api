@@ -27,6 +27,25 @@ import type { SelectUser } from "lib/db/schema";
 /** How long a minted job token lives */
 export const PRODUCT_TOKEN_TTL_SECONDS = 3600;
 
+/**
+ * The paths a job token may write: everything but build, check and ownership
+ * configuration. Root dot-files and dot-directories hold CI configuration by
+ * the standard forge convention, CODEOWNERS names who must review, and
+ * `fractal.yaml` is how a repository builds and deploys. A product that
+ * could edit those could change what its own changes are checked against
+ */
+export const PRODUCT_JOB_PATH_PATTERNS = [
+  "**",
+  "!.*",
+  "!.*/**",
+  "!CODEOWNERS",
+  "!**/CODEOWNERS",
+  "!fractal.yaml",
+  "!fractal.yml",
+  "!**/fractal.yaml",
+  "!**/fractal.yml",
+];
+
 export interface MintProductRepositoryTokenResult {
   token: string | null;
   expiresAt: string | null;
@@ -56,8 +75,8 @@ interface MintArgs {
 
 /**
  * Mint a one-hour token for a repository the calling product holds an active
- * grant on, `read` or `write`, confined to that repository and the grant's
- * refs. Only the product's own unconfined token mints; only its hash is stored
+ * grant on, `read` or `write`, confined to that repository, the grant's refs
+ * and `PRODUCT_JOB_PATH_PATTERNS`. Only the product's own unconfined token mints; only its hash is stored
  */
 export const mintProductRepositoryToken = async ({
   observer,
@@ -85,7 +104,11 @@ export const mintProductRepositoryToken = async ({
     name: `${caller.product.username} ${permission} job`,
     permission,
     repositoryScopes: [
-      { repositoryId, refPatterns: grant.refPatterns, pathPatterns: null },
+      {
+        repositoryId,
+        refPatterns: grant.refPatterns,
+        pathPatterns: PRODUCT_JOB_PATH_PATTERNS,
+      },
     ],
     expiresInSeconds: PRODUCT_TOKEN_TTL_SECONDS,
     callerScope: scope,

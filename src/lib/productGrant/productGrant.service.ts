@@ -482,6 +482,35 @@ interface RevokeArgs extends ProductCaller {
 }
 
 /**
+ * Delete a product's live job tokens for one repository. They go with the
+ * grant: inert without it, but nothing should outlive a revoke. A product's
+ * own long-lived token has no expiry and is left alone
+ */
+export const deleteProductJobTokens = async (
+  db: Pick<Db, "delete" | "select">,
+  serviceUserId: string,
+  repositoryId: string,
+): Promise<void> => {
+  await db.delete(personalAccessTokenTable).where(
+    and(
+      eq(personalAccessTokenTable.userId, serviceUserId),
+      isNotNull(personalAccessTokenTable.expiresAt),
+      inArray(
+        personalAccessTokenTable.id,
+        db
+          .select({
+            id: personalAccessTokenRepositoryTable.personalAccessTokenId,
+          })
+          .from(personalAccessTokenRepositoryTable)
+          .where(
+            eq(personalAccessTokenRepositoryTable.repositoryId, repositoryId),
+          ),
+      ),
+    ),
+  );
+};
+
+/**
  * Revoke a product's grant: the product revoking its own (no member token),
  * or a repository administrator revoking any product's grant on it.
  * Idempotent: an already revoked grant is returned as it is
@@ -548,25 +577,7 @@ export const revokeProductRepositoryGrant = async ({
     });
 
   if (revoked) {
-    // The product's live job tokens for this repository go with the grant.
-    // They are inert without it, but nothing should outlive the revoke
-    await db.delete(personalAccessTokenTable).where(
-      and(
-        eq(personalAccessTokenTable.userId, revoked.serviceUserId),
-        isNotNull(personalAccessTokenTable.expiresAt),
-        inArray(
-          personalAccessTokenTable.id,
-          db
-            .select({
-              id: personalAccessTokenRepositoryTable.personalAccessTokenId,
-            })
-            .from(personalAccessTokenRepositoryTable)
-            .where(
-              eq(personalAccessTokenRepositoryTable.repositoryId, repositoryId),
-            ),
-        ),
-      ),
-    );
+    await deleteProductJobTokens(db, revoked.serviceUserId, repositoryId);
 
     const repository = await db.query.repositoryTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, repositoryId),

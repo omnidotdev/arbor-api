@@ -2,6 +2,7 @@ import { and, inArray, isNull } from "drizzle-orm";
 
 import { productRepositoryGrantTable } from "lib/db/schema";
 import events from "lib/providers";
+import { deleteProductJobTokens } from "./productGrant.service";
 
 import type { dbPool } from "lib/db/db";
 
@@ -12,7 +13,7 @@ import type { dbPool } from "lib/db/db";
  * did not make it; the product asks again there
  */
 
-type Tx = Pick<typeof dbPool, "query" | "update">;
+type Tx = Pick<typeof dbPool, "query" | "update" | "delete" | "select">;
 
 interface RevokedOnMove {
   id: string;
@@ -20,8 +21,9 @@ interface RevokedOnMove {
 }
 
 /**
- * Revoke every active grant on the repository, inside the move's own
- * transaction so the move and the revocation land together
+ * Revoke every active grant on the repository and delete the products' live
+ * job tokens for it, inside the move's own transaction so the move and the
+ * revocation land together
  * @returns The grants revoked, for `emitProductGrantsRevokedOnMove`
  */
 export const revokeProductGrantsOnMove = async (
@@ -48,6 +50,9 @@ export const revokeProductGrantsOnMove = async (
         isNull(productRepositoryGrantTable.revokedAt),
       ),
     );
+
+  for (const serviceUserId of new Set(active.map((g) => g.serviceUserId)))
+    await deleteProductJobTokens(tx, serviceUserId, repositoryId);
 
   return active.map(({ id, serviceUserId }) => ({ id, serviceUserId }));
 };

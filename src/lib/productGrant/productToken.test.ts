@@ -11,21 +11,25 @@ import {
   resolveUserFromPat,
 } from "lib/auth/personalAccessToken";
 import {
+  scopeAllowsPath,
   scopeAllowsRef,
   scopeAllowsRepository,
   scopeBoundsForRepository,
 } from "lib/auth/tokenScope";
 import * as schema from "lib/db/schema";
 import { canReadRepository, canWriteRepository } from "lib/git/gitAccess";
+import { evaluateReceivePack } from "lib/git/receivePackGuard";
 import {
   grantRepositoryToProduct,
   revokeProductRepositoryGrant,
 } from "./productGrant.service";
 import {
+  PRODUCT_JOB_PATH_PATTERNS,
   PRODUCT_TOKEN_TTL_SECONDS,
   mintProductRepositoryToken,
   sweepExpiredProductTokens,
 } from "./productToken";
+import { revokeProductGrantsOnMove } from "./revokeOnMove";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
@@ -247,7 +251,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
           {
             repositoryId: repos.site.id,
             refPatterns: ["refs/heads/halcyon/**"],
-            pathPatterns: null,
+            pathPatterns: PRODUCT_JOB_PATH_PATTERNS,
           },
         ],
       });
@@ -255,7 +259,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       // push: these are the bounds git.routes injects into the pre-receive hook
       expect(scopeBoundsForRepository(scope, repos.site.id)).toEqual({
         refPatterns: ["refs/heads/halcyon/**"],
-        pathPatterns: null,
+        pathPatterns: PRODUCT_JOB_PATH_PATTERNS,
       });
 
       // the MCP ref gate (gateRefWrite): write access, then the ref itself
@@ -272,6 +276,62 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(scopeAllowsRef(scope, repos.site.id, "refs/heads/master")).toBe(
         false,
       );
+    });
+
+    test("a write token cannot change CI, ownership or build configuration", async () => {
+      const minted = await mint(repos.site.id, "write");
+      const scope = (await resolve(minted.token!))!.scope;
+
+      for (const path of [
+        "index.html",
+        "src/app.css",
+        "public/.well-known/security.txt",
+      ])
+        expect([path, scopeAllowsPath(scope, repos.site.id, path)]).toEqual([
+          path,
+          true,
+        ]);
+      for (const path of [
+        ".ci/deploy.yml",
+        ".gitlab-ci.yml",
+        ".env",
+        "CODEOWNERS",
+        "docs/CODEOWNERS",
+        "fractal.yaml",
+        "apps/web/fractal.yml",
+      ])
+        expect([path, scopeAllowsPath(scope, repos.site.id, path)]).toEqual([
+          path,
+          false,
+        ]);
+
+      // the same bounds refuse the push that carries such a path
+      const bounds = scopeBoundsForRepository(scope, repos.site.id)!;
+      expect(
+        evaluateReceivePack(bounds, [
+          {
+            oldOid: "0".repeat(40),
+            newOid: "1".repeat(40),
+            ref: "refs/heads/halcyon/site/fix",
+            changedPaths: ["index.html", ".ci/deploy.yml"],
+          },
+        ]),
+      ).toEqual([
+        {
+          ref: "refs/heads/halcyon/site/fix",
+          reason: "path .ci/deploy.yml is outside this token's scope",
+        },
+      ]);
+      expect(
+        evaluateReceivePack(bounds, [
+          {
+            oldOid: "0".repeat(40),
+            newOid: "1".repeat(40),
+            ref: "refs/heads/halcyon/site/fix",
+            changedPaths: ["index.html"],
+          },
+        ]),
+      ).toEqual([]);
     });
 
     test("a token for one repository cannot touch another, even a granted one", async () => {
@@ -361,6 +421,22 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       expect(await resolve(minted.token!)).toBeNull();
       expect((await mint(repos.site.id, "write")).error).toBe(
+        "Repository not found",
+      );
+    });
+
+    test("moving the repository to another workspace deletes its live job tokens", async () => {
+      const minted = await mint(repos.docs.id, "write");
+      expect(await resolve(minted.token!)).not.toBeNull();
+
+      await db.transaction(async (tx) => {
+        expect(await revokeProductGrantsOnMove(tx, repos.docs.id)).toHaveLength(
+          1,
+        );
+      });
+
+      expect(await resolve(minted.token!)).toBeNull();
+      expect((await mint(repos.docs.id, "write")).error).toBe(
         "Repository not found",
       );
     });
