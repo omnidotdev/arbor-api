@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { grantableProductFor } from "lib/auth/serviceUsers";
 import { scopeAllowsPath } from "lib/auth/tokenScope";
 import appConfig from "lib/config/app.config";
 import { dbPool } from "lib/db/db";
@@ -50,6 +51,12 @@ import {
   gateWrite,
   gateWriteByRepositoryId,
 } from "./gates";
+import {
+  NOT_PRODUCT_AUTHORED_MESSAGE,
+  OUTSIDE_PRODUCT_BRANCHES_MESSAGE,
+  confineProductTools,
+  productMayUseRef,
+} from "./productTools";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { RepositorySummary } from "lib/git";
@@ -171,6 +178,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     },
     { instructions: MCP_INSTRUCTIONS },
   );
+
+  // A granted product keeps only the write tools its work needs, and those
+  // act only on what it authored and on its own branches
+  confineProductTools(server, caller);
+  const isProduct = grantableProductFor(caller.user) !== null;
 
   // ============================================================
   // Repositories
@@ -822,6 +834,12 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         return errorResult("Source and target branches must differ");
       }
 
+      if (
+        isProduct &&
+        !(await productMayUseRef(caller, gate.id, `refs/heads/${sourceBranch}`))
+      )
+        return errorResult(OUTSIDE_PRODUCT_BRANCHES_MESSAGE);
+
       // Validate both branches exist before creating the record, so a pull
       // request never references a branch that is not there
       const branches = await gitService.listBranches(owner, repo);
@@ -876,9 +894,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       const pullRequest = await dbPool.query.pullRequestTable.findFirst({
         where: (table, { eq: eqOp, and: andOp }) =>
           andOp(eqOp(table.repositoryId, gate.id), eqOp(table.number, number)),
-        columns: { id: true },
+        columns: { id: true, authorId: true },
       });
       if (!pullRequest) return errorResult("Pull request not found");
+      if (isProduct && pullRequest.authorId !== caller.user.id)
+        return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
 
       try {
         // Null when the transition does not apply: merged, or already closed
@@ -936,10 +956,12 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       const pullRequest = await dbPool.query.pullRequestTable.findFirst({
         where: (table, { eq: eqOp, and: andOp }) =>
           andOp(eqOp(table.repositoryId, gate.id), eqOp(table.number, number)),
-        columns: { id: true },
+        columns: { id: true, authorId: true },
       });
 
       if (!pullRequest) return errorResult("Pull request not found");
+      if (isProduct && pullRequest.authorId !== caller.user.id)
+        return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
 
       try {
         const [created] = await dbPool
@@ -1072,13 +1094,32 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     }) => {
       const stack = await dbPool.query.stackTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, stackId),
-        columns: { id: true, repositoryId: true },
+        columns: {
+          id: true,
+          repositoryId: true,
+          authorId: true,
+          baseBranch: true,
+        },
       });
 
       if (!stack) return errorResult("Stack not found or not writable");
 
       const gate = await gateWriteByRepositoryId(caller, stack.repositoryId);
       if (!gate) return errorResult("Stack not found or not writable");
+
+      if (isProduct) {
+        if (stack.authorId !== caller.user.id)
+          return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
+        if (
+          headBranch !== undefined &&
+          !(await productMayUseRef(
+            caller,
+            stack.repositoryId,
+            `refs/heads/${headBranch}`,
+          ))
+        )
+          return errorResult(OUTSIDE_PRODUCT_BRANCHES_MESSAGE);
+      }
 
       // A parent change, when given, must belong to the same stack so the
       // dependency graph stays within one stack
@@ -1092,16 +1133,35 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         }
       }
 
-      // A linked pull request must live in the stack's repository, so a
-      // change never ties one repository's review to another's landing
+      // A linked pull request must live in the stack's repository and be the
+      // open review of exactly this landing: from the change's head branch
+      // into the stack's base. Otherwise an approval given to one pull
+      // request could land unrelated code
       if (pullRequestId) {
         const pullRequest = await dbPool.query.pullRequestTable.findFirst({
           where: (table, { eq: eqOp }) => eqOp(table.id, pullRequestId),
-          columns: { repositoryId: true },
+          columns: {
+            repositoryId: true,
+            state: true,
+            sourceBranch: true,
+            targetBranch: true,
+            authorId: true,
+          },
         });
         if (pullRequest?.repositoryId !== stack.repositoryId) {
           return errorResult("Pull request not found in this repository");
         }
+        if (pullRequest.state !== "open")
+          return errorResult("The pull request is not open");
+        if (
+          pullRequest.sourceBranch !== headBranch ||
+          pullRequest.targetBranch !== stack.baseBranch
+        )
+          return errorResult(
+            "The pull request must be from the change's headBranch into the stack's base branch",
+          );
+        if (isProduct && pullRequest.authorId !== caller.user.id)
+          return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
       }
 
       try {
@@ -1193,7 +1253,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     "commit_files",
     {
       title: "Commit files",
-      description: `Write one commit of whole-file changes to a branch, without a push. Pass expectedHeadSha to add a commit to an existing branch (refused if the branch has moved since), or baseSha to create the branch from that commit (refused if it exists). Each file carries its full new content (utf8 or base64) or delete: true. At most ${MAX_COMMIT_FILES} files, 1 MB each. Requires write access to the branch and to every path`,
+      description: `Write one commit of whole-file changes to a branch, without a push. Pass expectedHeadSha to add a commit on top of an existing branch's head (refused if the branch has moved since), or baseSha to create the branch from that commit (refused if it exists). Each file carries its full new content (utf8 or base64) or delete: true. At most ${MAX_COMMIT_FILES} files, 1 MB each and 3 MB in all. Requires write access to the branch and to every path`,
       inputSchema: {
         owner: z.string().describe("Owner username"),
         repo: z.string().describe("Repository slug"),
@@ -1354,7 +1414,6 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         if (result.status === "unchanged")
           return jsonResult({ sha: null, branch, unchanged: true });
 
-        invalidateRepositorySizeCache(owner, repo);
         const headAfter = await gitService
           .getHead(owner, repo)
           .catch(() => null);
@@ -1382,6 +1441,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         if (err instanceof CommitFilesError) return errorResult(err.message);
         console.error("[MCP] commit_files failed:", err);
         return errorResult("Failed to commit files");
+      } finally {
+        // Whatever the outcome: a failed or refused commit may still have
+        // written objects, and the next storage check must see them
+        invalidateRepositorySizeCache(owner, repo);
       }
     },
   );

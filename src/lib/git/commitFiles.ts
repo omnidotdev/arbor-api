@@ -32,6 +32,15 @@ export const MAX_COMMIT_FILES = 100;
 /** Largest content one file may carry, in bytes */
 export const MAX_COMMIT_FILE_BYTES = 1024 * 1024;
 
+/**
+ * Largest content one commit may carry in total, in bytes. Keeps every request
+ * inside arbor-git's default 4 MiB message limit with room for the envelope
+ */
+export const MAX_COMMIT_TOTAL_BYTES = 3 * 1024 * 1024;
+
+/** Most commits this process runs at once, across every repository */
+export const MAX_CONCURRENT_COMMITS = 8;
+
 /** One file change: its full new content, or its removal */
 export type CommitFileChange =
   | { path: string; content: Buffer }
@@ -108,6 +117,9 @@ export const commitFilesProblem = (input: CommitFilesInput): string | null => {
   if (!OID_PATTERN.test(input.parentOid)) return "Invalid parent commit";
   if (input.expectedRefOid !== null && !OID_PATTERN.test(input.expectedRefOid))
     return "Invalid expected head";
+  // An update only fast-forwards: it builds on the head it expects to replace
+  if (input.expectedRefOid !== null && input.parentOid !== input.expectedRefOid)
+    return "An update must build on the branch's current head (parentOid equal to expectedRefOid)";
   if (!input.message.trim()) return "A commit message is required";
   if (!input.author.name.trim() || !input.author.email.trim())
     return "A commit author is required";
@@ -119,6 +131,7 @@ export const commitFilesProblem = (input: CommitFilesInput): string | null => {
     return `At most ${MAX_COMMIT_FILES} files per commit`;
 
   const seen = new Set<string>();
+  let totalBytes = 0;
   for (const file of input.files) {
     const problem = commitPathProblem(file.path);
     if (problem) return `Invalid path: ${problem}`;
@@ -126,7 +139,10 @@ export const commitFilesProblem = (input: CommitFilesInput): string | null => {
     seen.add(file.path);
     if ("content" in file && file.content.length > MAX_COMMIT_FILE_BYTES)
       return `${file.path} is larger than ${MAX_COMMIT_FILE_BYTES} bytes`;
+    if ("content" in file) totalBytes += file.content.length;
   }
+  if (totalBytes > MAX_COMMIT_TOTAL_BYTES)
+    return `A commit may carry at most ${MAX_COMMIT_TOTAL_BYTES} bytes of content`;
 
   // One path may not be both a file and a directory of another
   for (const path of seen) {
@@ -231,10 +247,23 @@ const applyToTree = async (
   return git.writeTree({ fs, gitdir, tree: [...entries.values()] });
 };
 
+/** Why the branch cannot take the commit, or null when it can */
+const refRefusal = async (
+  gitdir: string,
+  ref: string,
+  expectedRefOid: string | null,
+): Promise<"ref-exists" | "ref-moved" | null> => {
+  const current = await git.resolveRef({ fs, gitdir, ref }).catch(() => null);
+  if (expectedRefOid === null && current) return "ref-exists";
+  if (expectedRefOid !== null && current !== expectedRefOid) return "ref-moved";
+  return null;
+};
+
 /**
  * In-process CommitFiles for local development (no arbor-git). The ref check
  * and write are two steps here, so unlike arbor-git it is not atomic against a
- * concurrent writer; production always runs on arbor-git
+ * writer outside this process (a push); `commitFiles` serializes the ones
+ * inside it. Production always runs on arbor-git
  */
 const commitFilesInProcess = async (
   owner: string,
@@ -243,6 +272,10 @@ const commitFilesInProcess = async (
 ): Promise<CommitFilesResult> => {
   const gitdir = getRepositoryPath(owner, repo);
   const ref = `refs/heads/${input.branch}`;
+
+  // Refuse a stale or clashing ref before writing any object
+  const refusal = await refRefusal(gitdir, ref, input.expectedRefOid);
+  if (refusal) return { commitOid: null, status: refusal };
 
   let parentTree: string;
   try {
@@ -264,11 +297,9 @@ const commitFilesInProcess = async (
   const finalTree = treeOid ?? (await git.writeTree({ fs, gitdir, tree: [] }));
   if (finalTree === parentTree) return { commitOid: null, status: "unchanged" };
 
-  const current = await git.resolveRef({ fs, gitdir, ref }).catch(() => null);
-  if (input.expectedRefOid === null && current)
-    return { commitOid: null, status: "ref-exists" };
-  if (input.expectedRefOid !== null && current !== input.expectedRefOid)
-    return { commitOid: null, status: "ref-moved" };
+  // Again, as late as possible: the in-process path takes no ref lock
+  const lateRefusal = await refRefusal(gitdir, ref, input.expectedRefOid);
+  if (lateRefusal) return { commitOid: null, status: lateRefusal };
 
   const now = Math.floor(Date.now() / 1000);
   const signature = { ...input.author, timestamp: now, timezoneOffset: 0 };
@@ -291,10 +322,41 @@ const commitFilesInProcess = async (
   return { commitOid, status: "committed" };
 };
 
+/** Commits running or queued in this process */
+let commitsInFlight = 0;
+
+/** The tail of each repository's queue, so its commits take turns */
+const repositoryQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Run one repository's commits one at a time, and refuse once this process
+ * has `MAX_CONCURRENT_COMMITS` running or queued
+ */
+const withCommitSlot = async <T>(
+  key: string,
+  run: () => Promise<T>,
+): Promise<T> => {
+  if (commitsInFlight >= MAX_CONCURRENT_COMMITS)
+    throw new CommitFilesError("Committing is busy, try again");
+  commitsInFlight++;
+
+  const previous = repositoryQueues.get(key) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(run);
+  const tail = current.catch(() => undefined);
+  repositoryQueues.set(key, tail);
+  try {
+    return await current;
+  } finally {
+    commitsInFlight--;
+    if (repositoryQueues.get(key) === tail) repositoryQueues.delete(key);
+  }
+};
+
 /**
  * Commit the changes onto the branch. Throws `CommitFilesError` with a
  * user-facing message for a request git refused (invalid input, a missing
- * parent, a path that is not a regular file); any other error is internal
+ * parent, a path that is not a regular file) or one that has to wait (the
+ * branch or the service is busy); any other error is internal
  */
 export const commitFiles = async (
   owner: string,
@@ -304,6 +366,16 @@ export const commitFiles = async (
   const problem = commitFilesProblem(input);
   if (problem) throw new CommitFilesError(problem);
 
+  return withCommitSlot(`${owner}/${repo}`, () =>
+    commitFilesOnBackend(owner, repo, input),
+  );
+};
+
+const commitFilesOnBackend = async (
+  owner: string,
+  repo: string,
+  input: CommitFilesInput,
+): Promise<CommitFilesResult> => {
   const client = getArborGitClient();
   if (isArborGitEnabled() && client) {
     try {
@@ -313,6 +385,9 @@ export const commitFiles = async (
       // INVALID_ARGUMENT, NOT_FOUND: the request, not the service
       if (code === 3) throw new CommitFilesError("Invalid commit request");
       if (code === 5) throw new CommitFilesError("Parent commit not found");
+      // RESOURCE_EXHAUSTED: arbor-git is at its commit limit, retry
+      if (code === 8)
+        throw new CommitFilesError("Committing is busy, try again");
       // ABORTED: another writer holds the branch, retry
       if (code === 10)
         throw new CommitFilesError("The branch is busy, try again");

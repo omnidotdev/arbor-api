@@ -6,7 +6,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 /**
  * The MCP tools a product uses to work on a branch without a clone:
  * `commit_files`, `close_pull_request`, `get_change`, and `create_change`
- * linked to a pull request.
+ * linked to a pull request, and how far a granted product reaches with them.
  *
  * Driven through a real MCP client over an in-memory transport. The real
  * gates and token-scope checks run; the repository lookup, write access, the
@@ -46,9 +46,21 @@ const state = {
   pullRequest: null as {
     id: string;
     repositoryId: string;
+    state?: string;
+    sourceBranch?: string;
+    targetBranch?: string;
+    authorId?: string;
   } | null,
   closed: null as Record<string, unknown> | null,
-  stack: null as { id: string; repositoryId: string } | null,
+  stack: null as {
+    id: string;
+    repositoryId: string;
+    authorId?: string;
+    baseBranch?: string;
+  } | null,
+  grant: null as { id: string; refPatterns: string[] } | null,
+  sizeInvalidations: 0,
+  branches: ["master", "halcyon/site/abcd1234", "feature/x"],
   change: null as Record<string, unknown> | null,
   checks: [] as { name: string; status: string; required: boolean }[],
   inserted: [] as Record<string, unknown>[],
@@ -76,7 +88,10 @@ mock.module("lib/git", () => ({
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => state.canWrite,
   repositoryService: {},
-  gitService: { getHead: async () => BASE },
+  gitService: {
+    getHead: async () => BASE,
+    listBranches: async () => state.branches.map((name) => ({ name })),
+  },
 }));
 
 mock.module("lib/git/commitFiles", () => ({
@@ -110,7 +125,9 @@ mock.module("lib/git/storage.config", () => ({
   ensureOwnerDirectory: async () => {},
   getRepositorySize: async () => state.repoBytes,
   getOrganizationStorageBytes: async () => 0,
-  invalidateRepositorySizeCache: () => {},
+  invalidateRepositorySizeCache: () => {
+    state.sizeInvalidations++;
+  },
 }));
 
 mock.module("lib/providers", () => ({
@@ -127,6 +144,7 @@ mock.module("lib/pullRequest", () => ({
   ...realPullRequest,
   pullRequestService: {
     ...realPullRequest.pullRequestService,
+    createPullRequest: async () => ({ id: "pr-new", number: 9 }),
     setPullRequestState: async (id: string, action: string) => {
       if (action !== "close") return null;
       return state.closed ? { id, ...state.closed } : null;
@@ -142,7 +160,9 @@ mock.module("lib/db/db", () => ({
       stackTable: { findFirst: async () => state.stack },
       changeTable: { findFirst: async () => state.change },
       verificationCheckTable: { findMany: async () => state.checks },
+      productRepositoryGrantTable: { findFirst: async () => state.grant },
     },
+    execute: async () => undefined,
     insert: () => ({
       values: (values: Record<string, unknown>) => {
         state.inserted.push(values);
@@ -246,6 +266,8 @@ beforeEach(() => {
   state.pullRequest = null;
   state.closed = null;
   state.stack = null;
+  state.grant = null;
+  state.sizeInvalidations = 0;
   state.change = null;
   state.checks = [];
   state.inserted = [];
@@ -324,13 +346,13 @@ describe("commit_files", () => {
       commitArgs({
         files: [
           { path: "site/index.html", content: "ok" },
-          { path: ".github/workflows/deploy.yml", content: "steal: secrets" },
+          { path: ".ci/deploy.yml", content: "steal: secrets" },
         ],
       }),
     );
 
     expect(result.isError).toBe(true);
-    expect(result.text).toContain("may not write .github/workflows/deploy.yml");
+    expect(result.text).toContain("may not write .ci/deploy.yml");
     expect(state.commitCalls).toHaveLength(0);
   });
 
@@ -397,8 +419,10 @@ describe("commit_files", () => {
     expect(exists.isError).toBe(true);
     expect(exists.text).toContain("already exists");
 
-    // Only the committed write reported a push
+    // Only the committed write reported a push, but every attempt drops the
+    // cached repository size, since a refused one may still have written
     expect(state.emitted).toHaveLength(1);
+    expect(state.sizeInvalidations).toBe(3);
   });
 
   test("needs exactly one of baseSha or expectedHeadSha", async () => {
@@ -590,9 +614,24 @@ describe("create_change with a pull request", () => {
   const STACK_ID = "44444444-4444-4444-8444-444444444444";
   const PR_ID = "55555555-5555-4555-8555-555555555555";
 
+  const openPullRequest = {
+    id: PR_ID,
+    repositoryId: REPO_ID,
+    state: "open",
+    sourceBranch: "halcyon/site/abcd1234",
+    targetBranch: "master",
+    authorId: "someone",
+  };
+  const stack = {
+    id: STACK_ID,
+    repositoryId: REPO_ID,
+    authorId: "someone",
+    baseBranch: "master",
+  };
+
   test("links a pull request in the stack's repository", async () => {
-    state.stack = { id: STACK_ID, repositoryId: REPO_ID };
-    state.pullRequest = { id: PR_ID, repositoryId: REPO_ID };
+    state.stack = stack;
+    state.pullRequest = openPullRequest;
     const client = await connect();
 
     const result = await call(client, "create_change", {
@@ -607,8 +646,8 @@ describe("create_change with a pull request", () => {
   });
 
   test("refuses a pull request from another repository", async () => {
-    state.stack = { id: STACK_ID, repositoryId: REPO_ID };
-    state.pullRequest = { id: PR_ID, repositoryId: OTHER_REPO_ID };
+    state.stack = stack;
+    state.pullRequest = { ...openPullRequest, repositoryId: OTHER_REPO_ID };
     const client = await connect();
 
     const result = await call(client, "create_change", {
@@ -619,5 +658,204 @@ describe("create_change with a pull request", () => {
 
     expect(result.text).toContain("Pull request not found");
     expect(state.inserted).toHaveLength(0);
+  });
+
+  test("refuses a pull request that is not open, or not this landing", async () => {
+    state.stack = stack;
+    const client = await connect();
+    const link = (headBranch?: string) =>
+      call(client, "create_change", {
+        stackId: STACK_ID,
+        title: "Fix",
+        ...(headBranch ? { headBranch } : {}),
+        pullRequestId: PR_ID,
+      });
+
+    for (const prState of ["closed", "merged"]) {
+      state.pullRequest = { ...openPullRequest, state: prState };
+      expect((await link("halcyon/site/abcd1234")).text).toContain("not open");
+    }
+
+    state.pullRequest = openPullRequest;
+    // another head branch, or none
+    for (const headBranch of ["halcyon/site/other", undefined])
+      expect((await link(headBranch)).text).toContain("must be from");
+    // into another base
+    state.pullRequest = { ...openPullRequest, targetBranch: "release" };
+    expect((await link("halcyon/site/abcd1234")).text).toContain(
+      "must be from",
+    );
+
+    expect(state.inserted).toHaveLength(0);
+  });
+});
+
+describe("a granted product's write tools", () => {
+  const HALCYON_SUB = "02ee38fc-a0c9-4804-b931-535e72bee6fb";
+  const STACK_ID = "44444444-4444-4444-8444-444444444444";
+  const PR_ID = "55555555-5555-4555-8555-555555555555";
+  const PRODUCT_ID = "halcyon-user";
+
+  const product = (scope: TokenScope = JOB_SCOPE) =>
+    ({
+      ...callerWith(scope),
+      user: {
+        id: PRODUCT_ID,
+        identityProviderId: HALCYON_SUB,
+        username: "halcyon",
+        name: "Halcyon",
+        email: "halcyon-forge@example.test",
+      },
+    }) as unknown as McpCaller;
+
+  const pr = (authorId: string) => ({
+    id: PR_ID,
+    repositoryId: REPO_ID,
+    state: "open",
+    sourceBranch: "halcyon/site/abcd1234",
+    targetBranch: "master",
+    authorId,
+  });
+
+  beforeEach(() => {
+    state.grant = { id: "grant-1", refPatterns: ["refs/heads/halcyon/**"] };
+  });
+
+  test("every write tool but the ones its work needs is off", async () => {
+    const client = await connect(product());
+    const listed = new Set(
+      (await client.listTools()).tools.map((tool) => tool.name),
+    );
+
+    for (const name of [
+      "create_repository",
+      "discover_dependencies",
+      "reconcile_project_membership",
+      "report_verification_check",
+    ]) {
+      expect([name, listed.has(name)]).toEqual([name, false]);
+      const refused = await client
+        .callTool({ name, arguments: {} })
+        .then((result) => Boolean(result.isError))
+        .catch(() => true);
+      expect([name, refused]).toEqual([name, true]);
+    }
+    for (const name of [
+      "commit_files",
+      "create_pull_request",
+      "close_pull_request",
+      "comment_on_pull_request",
+      "create_stack",
+      "create_change",
+      "merge_change",
+      "read_file",
+      "get_change",
+    ])
+      expect([name, listed.has(name)]).toEqual([name, true]);
+
+    // a person keeps them all
+    const person = await connect();
+    const personTools = new Set(
+      (await person.listTools()).tools.map((tool) => tool.name),
+    );
+    expect(personTools.has("discover_dependencies")).toBe(true);
+    expect(personTools.has("reconcile_project_membership")).toBe(true);
+  });
+
+  test("opens a pull request only from its own branches", async () => {
+    const client = await connect(product());
+    const open = (sourceBranch: string) =>
+      call(client, "create_pull_request", {
+        owner: "acme",
+        repo: "site",
+        title: "Fix",
+        sourceBranch,
+        targetBranch: "master",
+      });
+
+    expect((await open("feature/x")).text).toContain("its own branches");
+    expect((await open("halcyon/site/abcd1234")).json).toEqual({
+      id: "pr-new",
+      number: 9,
+    });
+
+    // revoked grant: not even its own branches
+    state.grant = null;
+    expect((await open("halcyon/site/abcd1234")).text).toContain(
+      "its own branches",
+    );
+  });
+
+  test("closes and comments only on pull requests it authored", async () => {
+    state.closed = { number: 7, repositoryId: REPO_ID, state: "closed" };
+    const client = await connect(product());
+    const target = { owner: "acme", repo: "site", number: 7 };
+
+    state.pullRequest = pr("a-person");
+    expect((await call(client, "close_pull_request", target)).text).toContain(
+      "its own pull requests",
+    );
+    expect(
+      (
+        await call(client, "comment_on_pull_request", {
+          ...target,
+          body: "hi",
+        })
+      ).text,
+    ).toContain("its own pull requests");
+    expect(state.emitted).toHaveLength(0);
+    expect(state.inserted).toHaveLength(0);
+
+    state.pullRequest = pr(PRODUCT_ID);
+    expect((await call(client, "close_pull_request", target)).isError).toBe(
+      false,
+    );
+  });
+
+  test("adds changes only to its own stacks, from its own branches, linking its own pull requests", async () => {
+    const client = await connect(product());
+    const add = (args: Record<string, unknown>) =>
+      call(client, "create_change", {
+        stackId: STACK_ID,
+        title: "Fix",
+        ...args,
+      });
+    const ownStack = {
+      id: STACK_ID,
+      repositoryId: REPO_ID,
+      authorId: PRODUCT_ID,
+      baseBranch: "master",
+    };
+
+    state.stack = { ...ownStack, authorId: "a-person" };
+    expect((await add({ headBranch: "halcyon/site/abcd1234" })).text).toContain(
+      "its own pull requests and stacks",
+    );
+
+    state.stack = ownStack;
+    expect((await add({ headBranch: "feature/x" })).text).toContain(
+      "its own branches",
+    );
+
+    state.pullRequest = pr("a-person");
+    expect(
+      (
+        await add({
+          headBranch: "halcyon/site/abcd1234",
+          pullRequestId: PR_ID,
+        })
+      ).text,
+    ).toContain("its own pull requests");
+    expect(state.inserted).toHaveLength(0);
+
+    state.pullRequest = pr(PRODUCT_ID);
+    expect(
+      (
+        await add({
+          headBranch: "halcyon/site/abcd1234",
+          pullRequestId: PR_ID,
+        })
+      ).json,
+    ).toEqual({ id: "change-new" });
   });
 });
