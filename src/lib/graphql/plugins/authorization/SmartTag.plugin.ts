@@ -58,6 +58,25 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      product_repository_grant: {
+        tags: {
+          // Which first-party products hold a repository, and what they may
+          // do there. Read and changed only through the product grant plugin,
+          // which checks the caller administers the repository
+          behavior: "-*",
+        },
+        constraint: {
+          product_repository_grant_repository_id_repository_id_fk: {
+            tags: { behavior: "-*" },
+          },
+          product_repository_grant_service_user_id_user_id_fk: {
+            tags: { behavior: "-*" },
+          },
+          product_repository_grant_granted_by_id_user_id_fk: {
+            tags: { behavior: "-*" },
+          },
+        },
+      },
       repository_redirect: {
         tags: {
           // Old repository paths, written only by a repository transfer and

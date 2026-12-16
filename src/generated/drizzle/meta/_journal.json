@@ -57,6 +57,13 @@
       "when": 1797316136737,
       "tag": "0007_chief_champions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797450697822,
+      "tag": "0008_gray_ser_duncan",
+      "breakpoints": true
     }
   ]
 }

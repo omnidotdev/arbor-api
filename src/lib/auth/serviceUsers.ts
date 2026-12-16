@@ -64,6 +64,13 @@ export interface ServiceUserDef {
    * `null` keeps the userinfo check alone (no audience pinned)
    */
   memberTokenAudience: string | null;
+  /**
+   * Whether a repository administrator may grant this product access to an
+   * existing workspace repository (`grantRepositoryToProduct`), and if so the
+   * full-form ref globs its minted tokens may write there. `null` means the
+   * product cannot be granted repositories
+   */
+  productGrantRefPatterns: string[] | null;
 }
 
 /**
@@ -88,6 +95,7 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     actsForMembers: true,
     mintsRepositoryReadTokens: false,
     memberTokenAudience: null,
+    productGrantRefPatterns: null,
   },
   {
     // Fractal's read-token minter. The platform's control plane alone holds
@@ -109,6 +117,7 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     actsForMembers: false,
     mintsRepositoryReadTokens: true,
     memberTokenAudience: null,
+    productGrantRefPatterns: null,
   },
   {
     // Halcyon's forge principal. Halcyon opens pull requests with fixes in a
@@ -127,6 +136,7 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     actsForMembers: true,
     mintsRepositoryReadTokens: false,
     memberTokenAudience: "https://api.halcyon.omni.dev",
+    productGrantRefPatterns: ["refs/heads/halcyon/**"],
   },
 ];
 
@@ -165,3 +175,24 @@ export const memberTokenAudienceFor = (
       (def) => def.identityProviderId === user.identityProviderId,
     )?.memberTokenAudience) ??
   null;
+
+/**
+ * The definition of a product that may be granted repositories, matched on
+ * the pinned identity-provider id: it must act for members, pin a member
+ * token audience, and declare the refs its tokens write. Null otherwise
+ */
+export const grantableProductFor = (
+  user: { identityProviderId: string } | null,
+): ServiceUserDef | null => {
+  if (!user) return null;
+  const def = FIRST_PARTY_SERVICE_USERS.find(
+    (d) => d.identityProviderId === user.identityProviderId,
+  );
+  if (
+    !def?.actsForMembers ||
+    !def.memberTokenAudience ||
+    !def.productGrantRefPatterns?.length
+  )
+    return null;
+  return def;
+};

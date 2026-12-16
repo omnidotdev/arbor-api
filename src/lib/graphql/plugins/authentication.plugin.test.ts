@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
+import { getOperationAST, parse } from "graphql";
+
 import {
   OBSERVER_SETTING,
   buildPgSettings,
+  isProductControlOperation,
   operationExceedsScope,
 } from "./authentication.plugin";
 
@@ -67,5 +70,88 @@ describe("operationExceedsScope", () => {
     // a document the executor could not resolve to an operation is left to it,
     // not denied here
     expect(operationExceedsScope(readScope, undefined)).toBe(false);
+  });
+});
+
+describe("isProductControlOperation", () => {
+  const halcyon = {
+    identityProviderId: "02ee38fc-a0c9-4804-b931-535e72bee6fb",
+  };
+  const keystone = {
+    identityProviderId: "17362f35-7ff9-44e3-9fd3-99ed4adf36d9",
+  };
+  const op = (source: string) => getOperationAST(parse(source));
+
+  test("lets a product's own read-only token manage its grants", () => {
+    expect(
+      isProductControlOperation(
+        op(
+          'mutation { grantRepositoryToProduct(input: { repositoryId: "r" }) { error } }',
+        ),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(true);
+    expect(
+      isProductControlOperation(
+        op(
+          'mutation { a: setProductGrantLanding(input: { repositoryId: "r", enabled: true }) { error } b: revokeProductRepositoryGrant(input: { repositoryId: "r" }) { error } }',
+        ),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(true);
+  });
+
+  test("refuses any other mutation, even alongside a grant mutation", () => {
+    expect(
+      isProductControlOperation(
+        op(
+          'mutation { grantRepositoryToProduct(input: { repositoryId: "r" }) { error } deleteRepository(input: { rowId: "r" }) { clientMutationId } }',
+        ),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(false);
+    expect(
+      isProductControlOperation(
+        op("mutation { ...F } fragment F on Mutation { __typename }"),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(false);
+  });
+
+  test("refuses a caller that is not a grantable product, or a confined token", () => {
+    const grant = op(
+      'mutation { grantRepositoryToProduct(input: { repositoryId: "r" }) { error } }',
+    );
+    expect(isProductControlOperation(grant, keystone, readScope)).toBe(false);
+    expect(isProductControlOperation(grant, null, readScope)).toBe(false);
+    expect(
+      isProductControlOperation(grant, halcyon, {
+        permission: "read",
+        repositories: [
+          { repositoryId: "r", refPatterns: null, pathPatterns: null },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isProductControlOperation(grant, halcyon, {
+        ...readScope,
+        boundOrganizationId: "o",
+      }),
+    ).toBe(false);
+    expect(isProductControlOperation(grant, halcyon, undefined)).toBe(false);
+  });
+
+  test("never applies to a query", () => {
+    expect(
+      isProductControlOperation(
+        op('{ productEligibleRepositories(idpOrganizationId: "o") { error } }'),
+        halcyon,
+        readScope,
+      ),
+    ).toBe(false);
   });
 });

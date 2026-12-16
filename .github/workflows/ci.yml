@@ -121,6 +121,11 @@ jobs:
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
       # which the unit suite skips without a database
+      - name: Product grants against Postgres
+        run: bun test src/lib/productGrant/productGrant.service.test.ts
+        env:
+          PRODUCT_GRANT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
       - name: Account export against Postgres
         run: bun test src/routes/accountExport.routes.test.ts
         env:
