@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { resolveProductMember } from "lib/auth/memberToken";
 import {
@@ -11,7 +11,11 @@ import {
   FIRST_PARTY_SERVICE_USERS,
   grantableProductFor,
 } from "lib/auth/serviceUsers";
-import { productRepositoryGrantTable } from "lib/db/schema";
+import {
+  personalAccessTokenRepositoryTable,
+  personalAccessTokenTable,
+  productRepositoryGrantTable,
+} from "lib/db/schema";
 import events from "lib/providers";
 
 import type { RoleClaim } from "lib/auth/repositoryAuthority";
@@ -121,7 +125,7 @@ const failure = (error: string): ProductGrantResult => ({ grant: null, error });
  * A minted (confined or bound) token never manages grants, so a token handed
  * to one job cannot widen or renew itself
  */
-const productOf = ({ observer, scope }: ProductCaller) => {
+export const productCallerOf = ({ observer, scope }: ProductCaller) => {
   const product = grantableProductFor(observer);
   if (!observer || !product) return null;
   if (!scope || scope.repositories !== null || scope.boundOrganizationId)
@@ -213,7 +217,7 @@ const administeredWorkspaceRepository = async (
 
 /** Resolve the product and the member, or the refusal */
 const resolveProductAndMember = async (args: MemberArgs) => {
-  const caller = productOf(args);
+  const caller = productCallerOf(args);
   if (!caller) return { error: UNAUTHORIZED } as const;
   if (!args.memberToken)
     return { error: "A member token is required" } as const;
@@ -493,7 +497,7 @@ export const revokeProductRepositoryGrant = async ({
 }: RevokeArgs): Promise<ProductGrantResult> => {
   if (!observer) return failure(UNAUTHORIZED);
 
-  const caller = productOf({ observer, scope });
+  const caller = productCallerOf({ observer, scope });
   let grant: { id: string; revokedAt: string | null } | undefined;
 
   if (caller) {
@@ -544,6 +548,26 @@ export const revokeProductRepositoryGrant = async ({
     });
 
   if (revoked) {
+    // The product's live job tokens for this repository go with the grant.
+    // They are inert without it, but nothing should outlive the revoke
+    await db.delete(personalAccessTokenTable).where(
+      and(
+        eq(personalAccessTokenTable.userId, revoked.serviceUserId),
+        isNotNull(personalAccessTokenTable.expiresAt),
+        inArray(
+          personalAccessTokenTable.id,
+          db
+            .select({
+              id: personalAccessTokenRepositoryTable.personalAccessTokenId,
+            })
+            .from(personalAccessTokenRepositoryTable)
+            .where(
+              eq(personalAccessTokenRepositoryTable.repositoryId, repositoryId),
+            ),
+        ),
+      ),
+    );
+
     const repository = await db.query.repositoryTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, repositoryId),
       columns: { id: true },

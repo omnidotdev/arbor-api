@@ -16477,6 +16477,25 @@ input RevokeProductRepositoryGrantInput {
   grantId: UUID
 }
 
+input MintProductRepositoryTokenInput {
+  repositoryId: UUID!
+
+  """read or write."""
+  permission: String!
+}
+
+"""A minted product job token."""
+type MintProductRepositoryTokenPayload {
+  """The token, shown once."""
+  token: String
+  expiresAt: Datetime
+  permission: String
+
+  """Branches the token may push, as full-form ref globs."""
+  refPatterns: [String!]
+  error: String
+}
+
 """Where a repository lives."""
 type RepositoryLocation {
   """The owning workspace's slug, or the owner's username."""
@@ -18666,6 +18685,18 @@ type Mutation {
     """
     input: RevokeProductRepositoryGrantInput!
   ): ProductRepositoryGrantPayload
+
+  """
+  Mint a one-hour token for a repository the calling product holds an
+  active grant on, confined to that repository and the grant's branches.
+  The token is returned once.
+  """
+  mintProductRepositoryToken(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: MintProductRepositoryTokenInput!
+  ): MintProductRepositoryTokenPayload
 
   """
   Move a repository to another workspace. Takes an owner or admin of the

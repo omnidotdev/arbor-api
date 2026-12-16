@@ -17,7 +17,10 @@ import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
 import { startStaleMembershipSweep } from "lib/auth/organizationMembership";
-import { startRepositoryReadTokenSweep } from "lib/auth/repositoryReadToken";
+import {
+  startRepositoryReadTokenSweep,
+  sweepExpiredRepositoryReadTokens,
+} from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
@@ -51,6 +54,7 @@ import {
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
 import { rateLimit } from "lib/middleware/rateLimit";
+import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
 import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
@@ -303,9 +307,14 @@ initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
 });
 
-// Delete expired build read tokens and unconfirmed workspace memberships now
-// and every so often. Not awaited, and a failed pass only logs
-startRepositoryReadTokenSweep();
+// Delete expired build read tokens, expired product job tokens, and
+// unconfirmed workspace memberships now and every so often. Not awaited, and a
+// failed pass only logs
+startRepositoryReadTokenSweep(
+  async () =>
+    (await sweepExpiredRepositoryReadTokens()) +
+    (await sweepExpiredProductTokens(dbPool)),
+);
 startStaleMembershipSweep();
 
 // Initialize search indexes if search is enabled

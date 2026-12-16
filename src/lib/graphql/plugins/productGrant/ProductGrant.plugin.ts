@@ -5,6 +5,7 @@ import { extendSchema } from "postgraphile/utils";
 import { readMemberToken } from "lib/auth/memberToken";
 import {
   grantRepositoryToProduct,
+  mintProductRepositoryToken,
   productEligibleRepositories,
   repositoryProductGrants,
   revokeProductRepositoryGrant,
@@ -146,6 +147,40 @@ const ProductGrantPlugin = extendSchema(() => ({
       revokeProductRepositoryGrant(
         input: RevokeProductRepositoryGrantInput!
       ): ProductRepositoryGrantPayload
+
+      """
+      Mint a one-hour token for a repository the calling product holds an
+      active grant on, confined to that repository and the grant's branches.
+      The token is returned once.
+      """
+      mintProductRepositoryToken(
+        input: MintProductRepositoryTokenInput!
+      ): MintProductRepositoryTokenPayload
+    }
+
+    input MintProductRepositoryTokenInput {
+      repositoryId: UUID!
+      """
+      read or write.
+      """
+      permission: String!
+    }
+
+    """
+    A minted product job token.
+    """
+    type MintProductRepositoryTokenPayload {
+      """
+      The token, shown once.
+      """
+      token: String
+      expiresAt: Datetime
+      permission: String
+      """
+      Branches the token may push, as full-form ref globs.
+      """
+      refPatterns: [String!]
+      error: String
     }
   `,
   objects: {
@@ -285,6 +320,27 @@ const ProductGrantPlugin = extendSchema(() => ({
                   }),
               ),
           [lambda, object, context, revokeProductRepositoryGrant],
+        ),
+        mintProductRepositoryToken: EXPORTABLE(
+          (lambda, object, context, mintProductRepositoryToken) =>
+            (_$root: any, fieldArgs: FieldArgs) =>
+              lambda(
+                object({
+                  input: fieldArgs.getRaw("input"),
+                  db: context().get("db"),
+                  observer: context().get("observer"),
+                  scope: context().get("tokenScope"),
+                }),
+                async (args: any) =>
+                  mintProductRepositoryToken({
+                    observer: args.observer,
+                    scope: args.scope,
+                    repositoryId: args.input.repositoryId,
+                    permission: args.input.permission,
+                    db: args.db,
+                  }),
+              ),
+          [lambda, object, context, mintProductRepositoryToken],
         ),
       },
     },

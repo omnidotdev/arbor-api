@@ -5,3 +5,7 @@ export {
   revokeProductRepositoryGrant,
   setProductGrantLanding,
 } from "./productGrant.service";
+export {
+  mintProductRepositoryToken,
+  sweepExpiredProductTokens,
+} from "./productToken";

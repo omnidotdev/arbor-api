@@ -6,4 +6,5 @@
 export const PRODUCT_CONTROL_MUTATIONS: ReadonlySet<string> = new Set([
   "grantRepositoryToProduct",
   "revokeProductRepositoryGrant",
+  "mintProductRepositoryToken",
 ]);
