@@ -222,7 +222,9 @@ const gateWrite = async (
     };
   }
 
-  if (!(await canWriteRepository(caller.user, repository))) {
+  if (
+    !(await canWriteRepository(caller.user, repository, dbPool, caller.scope))
+  ) {
     set.status = 403;
     return {
       authorized: false,

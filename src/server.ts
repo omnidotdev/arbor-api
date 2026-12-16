@@ -17,7 +17,10 @@ import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
 import { startStaleMembershipSweep } from "lib/auth/organizationMembership";
-import { startRepositoryReadTokenSweep } from "lib/auth/repositoryReadToken";
+import {
+  startRepositoryReadTokenSweep,
+  sweepExpiredRepositoryReadTokens,
+} from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
@@ -51,6 +54,7 @@ import {
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
 import { rateLimit } from "lib/middleware/rateLimit";
+import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
 import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
@@ -123,6 +127,22 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
       source: "omni.arbor",
       description:
         "A change landed, carrying linked issue/task references for Backfeed/Runa",
+    },
+    {
+      name: "arbor.verification_check.reported",
+      source: "omni.arbor",
+      description:
+        "A verification check was created or updated on a change (ids and outcome only)",
+    },
+    {
+      name: "arbor.product_grant.created",
+      source: "omni.arbor",
+      description: "A repository was granted to a first-party product",
+    },
+    {
+      name: "arbor.product_grant.revoked",
+      source: "omni.arbor",
+      description: "A first-party product's repository grant was revoked",
     },
     // shared cross-product contract: registers the validated payload schema
     // (required identity, non-empty handle) Bifrost ingests, not a bare name,
@@ -303,9 +323,14 @@ initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
 });
 
-// Delete expired build read tokens and unconfirmed workspace memberships now
-// and every so often. Not awaited, and a failed pass only logs
-startRepositoryReadTokenSweep();
+// Delete expired build read tokens, expired product job tokens, and
+// unconfirmed workspace memberships now and every so often. Not awaited, and a
+// failed pass only logs
+startRepositoryReadTokenSweep(
+  async () =>
+    (await sweepExpiredRepositoryReadTokens()) +
+    (await sweepExpiredProductTokens(dbPool)),
+);
 startStaleMembershipSweep();
 
 // Initialize search indexes if search is enabled

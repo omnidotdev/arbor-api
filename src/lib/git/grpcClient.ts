@@ -866,3 +866,69 @@ export const deleteTagViaBackend = async (
   });
   return Boolean(response.deleted);
 };
+
+/** A CommitFiles outcome, as the backend reports it */
+export type CommitFilesStatus =
+  | "committed"
+  | "ref-moved"
+  | "ref-exists"
+  | "unchanged";
+
+/**
+ * Write one commit of file changes onto a branch through the backend
+ * (CommitFiles), with a compare-and-swap on the ref. `expectedRefOid` null
+ * creates the branch. A refusal that wrote no ref comes back as its status;
+ * invalid input and backend errors reject (INVALID_ARGUMENT, NOT_FOUND for a
+ * missing parent, ABORTED when another writer holds the branch lock)
+ */
+export const commitFilesViaBackend = async (
+  client: Client,
+  owner: string,
+  repo: string,
+  request: {
+    branch: string;
+    parentOid: string;
+    expectedRefOid: string | null;
+    message: string;
+    author: { name: string; email: string };
+    files: Array<
+      { path: string; content: Buffer } | { path: string; delete: true }
+    >;
+  },
+): Promise<{ commitOid: string | null; status: CommitFilesStatus }> => {
+  const response = await unary<{ commitOid?: string; status?: string }>(
+    client,
+    "commitFiles",
+    {
+      repository: { owner, name: repo },
+      branch: request.branch,
+      parentOid: request.parentOid,
+      ...(request.expectedRefOid
+        ? { expectedRefOid: request.expectedRefOid }
+        : {}),
+      message: request.message,
+      author: {
+        name: request.author.name,
+        email: request.author.email,
+        timestamp: Math.floor(Date.now() / 1000),
+        offsetMinutes: 0,
+      },
+      files: request.files.map((file) =>
+        "delete" in file
+          ? { path: file.path, delete: true }
+          : { path: file.path, content: file.content },
+      ),
+    },
+  );
+
+  const status = response.status as CommitFilesStatus | undefined;
+  if (
+    status !== "committed" &&
+    status !== "ref-moved" &&
+    status !== "ref-exists" &&
+    status !== "unchanged"
+  )
+    throw new Error(`arbor-git answered CommitFiles with ${status}`);
+
+  return { commitOid: response.commitOid || null, status };
+};

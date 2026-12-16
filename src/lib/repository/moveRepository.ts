@@ -15,6 +15,10 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import {
+  emitProductGrantsRevokedOnMove,
+  revokeProductGrantsOnMove,
+} from "lib/productGrant/revokeOnMove";
 import events from "lib/providers";
 import {
   lockWorkspacePrivateRepositories,
@@ -235,6 +239,7 @@ export const moveRepositoryInto = async ({
     return moveFailure("Failed to move the repository");
   }
 
+  let revokedGrants: Awaited<ReturnType<typeof revokeProductGrantsOnMove>> = [];
   try {
     await db.transaction(async (tx) => {
       // Count the target's private repositories and move under its lock, so
@@ -264,6 +269,9 @@ export const moveRepositoryInto = async ({
           updatedAt: new Date().toISOString(),
         })
         .where(eq(repositoryTable.id, repository.id));
+
+      // Product grants belong to the workspace that made them
+      revokedGrants = await revokeProductGrantsOnMove(tx, repository.id);
 
       // The new path is a real repository now: no redirect may claim it
       if (ownerChanges) {
@@ -309,6 +317,12 @@ export const moveRepositoryInto = async ({
   if (ownerChanges) {
     invalidateRepositorySizeCache(previousOwner, repository.slug);
   }
+
+  emitProductGrantsRevokedOnMove(revokedGrants, {
+    repositoryId: repository.id,
+    sourceOrganizationId,
+    movedById: member.id,
+  });
 
   events
     .emit({

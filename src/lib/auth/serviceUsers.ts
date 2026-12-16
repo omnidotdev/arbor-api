@@ -56,6 +56,21 @@ export interface ServiceUserDef {
    * holding it could mint for every workspace
    */
   mintsRepositoryReadTokens: boolean;
+  /**
+   * The only audience a member token this product presents (in
+   * `X-Arbor-Member-Token`) is accepted with: the product's own API, so a
+   * token a member signed in to some other Omni product with cannot be
+   * relayed through this one. Verified as a Gatekeeper JWT, failing closed.
+   * `null` keeps the userinfo check alone (no audience pinned)
+   */
+  memberTokenAudience: string | null;
+  /**
+   * Whether a repository administrator may grant this product access to an
+   * existing workspace repository (`grantRepositoryToProduct`), and if so the
+   * full-form ref globs its minted tokens may write there. `null` means the
+   * product cannot be granted repositories
+   */
+  productGrantRefPatterns: string[] | null;
 }
 
 /**
@@ -79,6 +94,8 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patPermission: "write",
     actsForMembers: true,
     mintsRepositoryReadTokens: false,
+    memberTokenAudience: null,
+    productGrantRefPatterns: null,
   },
   {
     // Fractal's read-token minter. The platform's control plane alone holds
@@ -99,6 +116,27 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patPermission: "read",
     actsForMembers: false,
     mintsRepositoryReadTokens: true,
+    memberTokenAudience: null,
+    productGrantRefPatterns: null,
+  },
+  {
+    // Halcyon's forge principal. Halcyon opens pull requests with fixes in a
+    // workspace repository an admin of it granted to Halcyon, through
+    // short-lived tokens minted per repository. Its own PAT is read-only and
+    // reaches no private repository by itself. A member token it relays must
+    // have been issued to Halcyon's API. The identityProviderId is the
+    // Gatekeeper sub the gatekeeper-app service-user seed pins for
+    // halcyon-forge@omni.dev
+    identityProviderId: "02ee38fc-a0c9-4804-b931-535e72bee6fb",
+    username: "halcyon",
+    name: "Halcyon",
+    email: "halcyon-forge@omni.dev",
+    patName: "halcyon-forge",
+    patPermission: "read",
+    actsForMembers: true,
+    mintsRepositoryReadTokens: false,
+    memberTokenAudience: "https://api.halcyon.omni.dev",
+    productGrantRefPatterns: ["refs/heads/halcyon/**"],
   },
 ];
 
@@ -124,3 +162,37 @@ export const isServiceUser = (user: { identityProviderId: string }): boolean =>
   FIRST_PARTY_SERVICE_USERS.some(
     (def) => def.identityProviderId === user.identityProviderId,
   );
+
+/**
+ * The audience a member token presented by this service user must carry, or
+ * null when its definition pins none (or it is no service user at all)
+ */
+export const memberTokenAudienceFor = (
+  user: { identityProviderId: string } | null,
+): string | null =>
+  (user &&
+    FIRST_PARTY_SERVICE_USERS.find(
+      (def) => def.identityProviderId === user.identityProviderId,
+    )?.memberTokenAudience) ??
+  null;
+
+/**
+ * The definition of a product that may be granted repositories, matched on
+ * the pinned identity-provider id: it must act for members, pin a member
+ * token audience, and declare the refs its tokens write. Null otherwise
+ */
+export const grantableProductFor = (
+  user: { identityProviderId: string } | null,
+): ServiceUserDef | null => {
+  if (!user) return null;
+  const def = FIRST_PARTY_SERVICE_USERS.find(
+    (d) => d.identityProviderId === user.identityProviderId,
+  );
+  if (
+    !def?.actsForMembers ||
+    !def.memberTokenAudience ||
+    !def.productGrantRefPatterns?.length
+  )
+    return null;
+  return def;
+};

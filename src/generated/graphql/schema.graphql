@@ -3893,6 +3893,9 @@ input PullRequestReviewFilter {
   """Filter by the object’s `updatedAt` field."""
   updatedAt: DatetimeFilter
 
+  """Filter by the object’s `commitSha` field."""
+  commitSha: StringFilter
+
   """Filter by the object’s `pullRequest` relation."""
   pullRequest: PullRequestFilter
 
@@ -3931,6 +3934,7 @@ input PullRequestReviewDistinctCountAggregateFilter {
   submittedAt: BigIntFilter
   createdAt: BigIntFilter
   updatedAt: BigIntFilter
+  commitSha: BigIntFilter
 }
 
 """
@@ -4467,6 +4471,9 @@ input VerificationCheckFilter {
   """Filter by the object’s `updatedAt` field."""
   updatedAt: DatetimeFilter
 
+  """Filter by the object’s `commitSha` field."""
+  commitSha: StringFilter
+
   """Filter by the object’s `change` relation."""
   change: ChangeFilter
 
@@ -4504,6 +4511,7 @@ input VerificationCheckDistinctCountAggregateFilter {
   detailsUrl: BigIntFilter
   createdAt: BigIntFilter
   updatedAt: BigIntFilter
+  commitSha: BigIntFilter
 }
 
 """A filter to be used against aggregates of `Change` object types."""
@@ -6863,6 +6871,7 @@ type VerificationCheck implements Node {
   detailsUrl: String
   createdAt: Datetime!
   updatedAt: Datetime!
+  commitSha: String
 
   """Reads a single `Change` that is related to this `VerificationCheck`."""
   change: Change
@@ -6916,6 +6925,9 @@ type VerificationCheckDistinctCountAggregates {
 
   """Distinct count of updatedAt across the matching connection"""
   updatedAt: BigInt
+
+  """Distinct count of commitSha across the matching connection"""
+  commitSha: BigInt
 }
 
 """Grouping methods for `VerificationCheck` for usage during aggregation."""
@@ -6933,6 +6945,7 @@ enum VerificationCheckGroupBy {
   UPDATED_AT
   UPDATED_AT_TRUNCATED_TO_HOUR
   UPDATED_AT_TRUNCATED_TO_DAY
+  COMMIT_SHA
 }
 
 """Conditions for `VerificationCheck` aggregates."""
@@ -7029,6 +7042,9 @@ input VerificationCheckCondition {
 
   """Checks for equality with the object’s `updatedAt` field."""
   updatedAt: Datetime
+
+  """Checks for equality with the object’s `commitSha` field."""
+  commitSha: String
 }
 
 """Methods to use when ordering `VerificationCheck`."""
@@ -7056,6 +7072,8 @@ enum VerificationCheckOrderBy {
   CREATED_AT_DESC
   UPDATED_AT_ASC
   UPDATED_AT_DESC
+  COMMIT_SHA_ASC
+  COMMIT_SHA_DESC
 }
 
 """A `Change` edge in the connection."""
@@ -7385,6 +7403,8 @@ enum ChangeOrderBy {
   VERIFICATION_CHECKS_DISTINCT_COUNT_CREATED_AT_DESC
   VERIFICATION_CHECKS_DISTINCT_COUNT_UPDATED_AT_ASC
   VERIFICATION_CHECKS_DISTINCT_COUNT_UPDATED_AT_DESC
+  VERIFICATION_CHECKS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  VERIFICATION_CHECKS_DISTINCT_COUNT_COMMIT_SHA_DESC
 }
 
 """A `MergeQueueEntry` edge in the connection."""
@@ -8336,6 +8356,8 @@ enum PullRequestOrderBy {
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_CREATED_AT_DESC
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_ASC
   PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_DESC
+  PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_DESC
   CHANGES_COUNT_ASC
   CHANGES_COUNT_DESC
   CHANGES_SUM_POSITION_ASC
@@ -12272,6 +12294,7 @@ type PullRequestReview implements Node {
   submittedAt: Datetime
   createdAt: Datetime!
   updatedAt: Datetime!
+  commitSha: String
 
   """
   Reads a single `PullRequest` that is related to this `PullRequestReview`.
@@ -12324,6 +12347,9 @@ type PullRequestReviewDistinctCountAggregates {
 
   """Distinct count of updatedAt across the matching connection"""
   updatedAt: BigInt
+
+  """Distinct count of commitSha across the matching connection"""
+  commitSha: BigInt
 }
 
 """Grouping methods for `PullRequestReview` for usage during aggregation."""
@@ -12341,6 +12367,7 @@ enum PullRequestReviewGroupBy {
   UPDATED_AT
   UPDATED_AT_TRUNCATED_TO_HOUR
   UPDATED_AT_TRUNCATED_TO_DAY
+  COMMIT_SHA
 }
 
 """Conditions for `PullRequestReview` aggregates."""
@@ -12440,6 +12467,9 @@ input PullRequestReviewCondition {
 
   """Checks for equality with the object’s `updatedAt` field."""
   updatedAt: Datetime
+
+  """Checks for equality with the object’s `commitSha` field."""
+  commitSha: String
 }
 
 """Methods to use when ordering `PullRequestReview`."""
@@ -12463,6 +12493,8 @@ enum PullRequestReviewOrderBy {
   CREATED_AT_DESC
   UPDATED_AT_ASC
   UPDATED_AT_DESC
+  COMMIT_SHA_ASC
+  COMMIT_SHA_DESC
 }
 
 """A connection to a list of `TesterApplication` values."""
@@ -13480,53 +13512,6 @@ input AgentInput {
   updatedAt: Datetime
 }
 
-"""The output of our create `PullRequestReview` mutation."""
-type CreatePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was created by this mutation."""
-  pullRequestReview: PullRequestReview
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the create `PullRequestReview` mutation."""
-input CreatePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` to be created by this mutation."""
-  pullRequestReview: PullRequestReviewInput!
-}
-
-"""An input for mutations affecting `PullRequestReview`"""
-input PullRequestReviewInput {
-  rowId: UUID
-  pullRequestId: UUID!
-  reviewerId: UUID!
-  state: String
-  body: String
-  submittedAt: Datetime
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our create `Stack` mutation."""
 type CreateStackPayload {
   """
@@ -13626,51 +13611,49 @@ input PullRequestCommentInput {
   updatedAt: Datetime
 }
 
-"""The output of our create `VerificationCheck` mutation."""
-type CreateVerificationCheckPayload {
+"""The output of our create `PullRequestReview` mutation."""
+type CreatePullRequestReviewPayload {
   """
   The exact same `clientMutationId` that was provided in the mutation input,
   unchanged and unused. May be used by a client to track mutations.
   """
   clientMutationId: String
 
-  """The `VerificationCheck` that was created by this mutation."""
-  verificationCheck: VerificationCheck
+  """The `PullRequestReview` that was created by this mutation."""
+  pullRequestReview: PullRequestReview
 
   """
   Our root query field type. Allows us to run any query from our mutation payload.
   """
   query: Query
 
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
 }
 
-"""All input for the create `VerificationCheck` mutation."""
-input CreateVerificationCheckInput {
+"""All input for the create `PullRequestReview` mutation."""
+input CreatePullRequestReviewInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
   """
   clientMutationId: String
 
-  """The `VerificationCheck` to be created by this mutation."""
-  verificationCheck: VerificationCheckInput!
+  """The `PullRequestReview` to be created by this mutation."""
+  pullRequestReview: PullRequestReviewInput!
 }
 
-"""An input for mutations affecting `VerificationCheck`"""
-input VerificationCheckInput {
+"""An input for mutations affecting `PullRequestReview`"""
+input PullRequestReviewInput {
   rowId: UUID
-  changeId: UUID!
-  name: String!
-  category: String
-  status: String
-  required: Boolean
-  summary: String
-  detailsUrl: String
+  pullRequestId: UUID!
+  reviewerId: UUID!
+  state: String
+  body: String
+  submittedAt: Datetime
   createdAt: Datetime
   updatedAt: Datetime
 }
@@ -13774,6 +13757,56 @@ input ChangeInput {
   pullRequestId: UUID
   createdAt: Datetime
   updatedAt: Datetime
+}
+
+"""The output of our create `VerificationCheck` mutation."""
+type CreateVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was created by this mutation."""
+  verificationCheck: VerificationCheck
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the create `VerificationCheck` mutation."""
+input CreateVerificationCheckInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` to be created by this mutation."""
+  verificationCheck: VerificationCheckInput!
+}
+
+"""An input for mutations affecting `VerificationCheck`"""
+input VerificationCheckInput {
+  rowId: UUID
+  changeId: UUID!
+  name: String!
+  category: String
+  status: String
+  required: Boolean
+  summary: String
+  detailsUrl: String
+  createdAt: Datetime
+  updatedAt: Datetime
+  commitSha: String
 }
 
 """The output of our create `Project` mutation."""
@@ -14441,6 +14474,8 @@ enum UserOrderBy {
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_CREATED_AT_DESC
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_ASC
   REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_UPDATED_AT_DESC
+  REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  REVIEWED_PULL_REQUEST_REVIEWS_DISTINCT_COUNT_COMMIT_SHA_DESC
   AUTHORED_PULL_REQUESTS_COUNT_ASC
   AUTHORED_PULL_REQUESTS_COUNT_DESC
   AUTHORED_PULL_REQUESTS_SUM_NUMBER_ASC
@@ -14715,55 +14750,6 @@ input AgentPatch {
   updatedAt: Datetime
 }
 
-"""The output of our update `PullRequestReview` mutation."""
-type UpdatePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was updated by this mutation."""
-  pullRequestReview: PullRequestReview
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the `updatePullRequestReview` mutation."""
-input UpdatePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-
-  """
-  An object where the defined keys will be set on the `PullRequestReview` being updated.
-  """
-  patch: PullRequestReviewPatch!
-}
-
-"""
-Represents an update to a `PullRequestReview`. Fields that are set will be updated.
-"""
-input PullRequestReviewPatch {
-  state: String
-  body: String
-  submittedAt: Datetime
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our update `Stack` mutation."""
 type UpdateStackPayload {
   """
@@ -14865,31 +14851,31 @@ input PullRequestCommentPatch {
   updatedAt: Datetime
 }
 
-"""The output of our update `VerificationCheck` mutation."""
-type UpdateVerificationCheckPayload {
+"""The output of our update `PullRequestReview` mutation."""
+type UpdatePullRequestReviewPayload {
   """
   The exact same `clientMutationId` that was provided in the mutation input,
   unchanged and unused. May be used by a client to track mutations.
   """
   clientMutationId: String
 
-  """The `VerificationCheck` that was updated by this mutation."""
-  verificationCheck: VerificationCheck
+  """The `PullRequestReview` that was updated by this mutation."""
+  pullRequestReview: PullRequestReview
 
   """
   Our root query field type. Allows us to run any query from our mutation payload.
   """
   query: Query
 
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
 }
 
-"""All input for the `updateVerificationCheck` mutation."""
-input UpdateVerificationCheckInput {
+"""All input for the `updatePullRequestReview` mutation."""
+input UpdatePullRequestReviewInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
@@ -14898,21 +14884,18 @@ input UpdateVerificationCheckInput {
   rowId: UUID!
 
   """
-  An object where the defined keys will be set on the `VerificationCheck` being updated.
+  An object where the defined keys will be set on the `PullRequestReview` being updated.
   """
-  patch: VerificationCheckPatch!
+  patch: PullRequestReviewPatch!
 }
 
 """
-Represents an update to a `VerificationCheck`. Fields that are set will be updated.
+Represents an update to a `PullRequestReview`. Fields that are set will be updated.
 """
-input VerificationCheckPatch {
-  name: String
-  category: String
-  status: String
-  required: Boolean
-  summary: String
-  detailsUrl: String
+input PullRequestReviewPatch {
+  state: String
+  body: String
+  submittedAt: Datetime
   createdAt: Datetime
   updatedAt: Datetime
 }
@@ -15018,6 +15001,59 @@ input ChangePatch {
   status: String
   createdAt: Datetime
   updatedAt: Datetime
+}
+
+"""The output of our update `VerificationCheck` mutation."""
+type UpdateVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was updated by this mutation."""
+  verificationCheck: VerificationCheck
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the `updateVerificationCheck` mutation."""
+input UpdateVerificationCheckInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+
+  """
+  An object where the defined keys will be set on the `VerificationCheck` being updated.
+  """
+  patch: VerificationCheckPatch!
+}
+
+"""
+Represents an update to a `VerificationCheck`. Fields that are set will be updated.
+"""
+input VerificationCheckPatch {
+  name: String
+  category: String
+  status: String
+  required: Boolean
+  summary: String
+  detailsUrl: String
+  createdAt: Datetime
+  updatedAt: Datetime
+  commitSha: String
 }
 
 """The output of our update `Project` mutation."""
@@ -15566,40 +15602,6 @@ input DeleteAgentInput {
   rowId: UUID!
 }
 
-"""The output of our delete `PullRequestReview` mutation."""
-type DeletePullRequestReviewPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `PullRequestReview` that was deleted by this mutation."""
-  pullRequestReview: PullRequestReview
-  deletedPullRequestReviewId: ID
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `PullRequestReview`. May be used by Relay 1."""
-  pullRequestReviewEdge(
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewEdge
-}
-
-"""All input for the `deletePullRequestReview` mutation."""
-input DeletePullRequestReviewInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-}
-
 """The output of our delete `Stack` mutation."""
 type DeleteStackPayload {
   """
@@ -15701,32 +15703,32 @@ input DeletePullRequestCommentInput {
   rowId: UUID!
 }
 
-"""The output of our delete `VerificationCheck` mutation."""
-type DeleteVerificationCheckPayload {
+"""The output of our delete `PullRequestReview` mutation."""
+type DeletePullRequestReviewPayload {
   """
   The exact same `clientMutationId` that was provided in the mutation input,
   unchanged and unused. May be used by a client to track mutations.
   """
   clientMutationId: String
 
-  """The `VerificationCheck` that was deleted by this mutation."""
-  verificationCheck: VerificationCheck
-  deletedVerificationCheckId: ID
+  """The `PullRequestReview` that was deleted by this mutation."""
+  pullRequestReview: PullRequestReview
+  deletedPullRequestReviewId: ID
 
   """
   Our root query field type. Allows us to run any query from our mutation payload.
   """
   query: Query
 
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
+  """An edge for our `PullRequestReview`. May be used by Relay 1."""
+  pullRequestReviewEdge(
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewEdge
 }
 
-"""All input for the `deleteVerificationCheck` mutation."""
-input DeleteVerificationCheckInput {
+"""All input for the `deletePullRequestReview` mutation."""
+input DeletePullRequestReviewInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
@@ -15795,6 +15797,40 @@ type DeleteChangePayload {
 
 """All input for the `deleteChange` mutation."""
 input DeleteChangeInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+}
+
+"""The output of our delete `VerificationCheck` mutation."""
+type DeleteVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was deleted by this mutation."""
+  verificationCheck: VerificationCheck
+  deletedVerificationCheckId: ID
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the `deleteVerificationCheck` mutation."""
+input DeleteVerificationCheckInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
@@ -16405,6 +16441,97 @@ type SetWorkspaceRepositoryVisibilityPayload {
   error: String
 }
 
+"""
+A first-party product's access to a repository, granted by an administrator.
+"""
+type ProductRepositoryGrant {
+  rowId: UUID!
+  repositoryId: UUID!
+
+  """The product's name."""
+  productName: String!
+
+  """The product's service account handle."""
+  productUsername: String!
+
+  """Branches the product may push, as full-form ref globs."""
+  refPatterns: [String!]!
+
+  """
+  Whether the product may merge its changes once every required check passes.
+  """
+  landWhenChecksPass: Boolean!
+  grantedByUsername: String
+  createdAt: Datetime!
+  updatedAt: Datetime!
+  revokedAt: Datetime
+}
+
+"""Result of a product grant change."""
+type ProductRepositoryGrantPayload {
+  grant: ProductRepositoryGrant
+  error: String
+}
+
+"""A repository a member administers, offered to a product."""
+type ProductEligibleRepository {
+  rowId: UUID!
+  name: String!
+  slug: String!
+  ownerUsername: String
+  visibility: String!
+  defaultBranch: String!
+
+  """Whether the product already holds an active grant on it."""
+  granted: Boolean!
+  landWhenChecksPass: Boolean!
+}
+
+"""Repositories a member could grant to the calling product."""
+type ProductEligibleRepositoriesPayload {
+  repositories: [ProductEligibleRepository!]!
+  error: String
+}
+
+input GrantRepositoryToProductInput {
+  repositoryId: UUID!
+}
+
+input SetProductGrantLandingInput {
+  repositoryId: UUID!
+  grantId: UUID!
+  enabled: Boolean!
+}
+
+input RevokeProductRepositoryGrantInput {
+  repositoryId: UUID!
+
+  """
+  The grant to revoke. Required for a repository administrator; a product
+  revokes its own grant on the repository.
+  """
+  grantId: UUID
+}
+
+input MintProductRepositoryTokenInput {
+  repositoryId: UUID!
+
+  """read or write."""
+  permission: String!
+}
+
+"""A minted product job token."""
+type MintProductRepositoryTokenPayload {
+  """The token, shown once."""
+  token: String
+  expiresAt: Datetime
+  permission: String
+
+  """Branches the token may push, as full-form ref globs."""
+  refPatterns: [String!]
+  error: String
+}
+
 """Where a repository lives."""
 type RepositoryLocation {
   """The owning workspace's slug, or the owner's username."""
@@ -16835,9 +16962,6 @@ type Query implements Node {
   """Get a single `Agent`."""
   agent(rowId: UUID!): Agent
 
-  """Get a single `PullRequestReview`."""
-  pullRequestReview(rowId: UUID!): PullRequestReview
-
   """Get a single `Stack`."""
   stack(rowId: UUID!): Stack
 
@@ -16847,8 +16971,8 @@ type Query implements Node {
   """Get a single `PullRequestComment`."""
   pullRequestComment(rowId: UUID!): PullRequestComment
 
-  """Get a single `VerificationCheck`."""
-  verificationCheck(rowId: UUID!): VerificationCheck
+  """Get a single `PullRequestReview`."""
+  pullRequestReview(rowId: UUID!): PullRequestReview
 
   """Get a single `RepositoryRelationship`."""
   repositoryRelationship(rowId: UUID!): RepositoryRelationship
@@ -16858,6 +16982,9 @@ type Query implements Node {
 
   """Get a single `Change`."""
   change(rowId: UUID!): Change
+
+  """Get a single `VerificationCheck`."""
+  verificationCheck(rowId: UUID!): VerificationCheck
 
   """Get a single `Project`."""
   project(rowId: UUID!): Project
@@ -16961,14 +17088,6 @@ type Query implements Node {
     id: ID!
   ): Agent
 
-  """Reads a single `PullRequestReview` using its globally unique `ID`."""
-  pullRequestReviewById(
-    """
-    The globally unique `ID` to be used in selecting a single `PullRequestReview`.
-    """
-    id: ID!
-  ): PullRequestReview
-
   """Reads a single `Stack` using its globally unique `ID`."""
   stackById(
     """The globally unique `ID` to be used in selecting a single `Stack`."""
@@ -16991,13 +17110,13 @@ type Query implements Node {
     id: ID!
   ): PullRequestComment
 
-  """Reads a single `VerificationCheck` using its globally unique `ID`."""
-  verificationCheckById(
+  """Reads a single `PullRequestReview` using its globally unique `ID`."""
+  pullRequestReviewById(
     """
-    The globally unique `ID` to be used in selecting a single `VerificationCheck`.
+    The globally unique `ID` to be used in selecting a single `PullRequestReview`.
     """
     id: ID!
-  ): VerificationCheck
+  ): PullRequestReview
 
   """
   Reads a single `RepositoryRelationship` using its globally unique `ID`.
@@ -17022,6 +17141,14 @@ type Query implements Node {
     """The globally unique `ID` to be used in selecting a single `Change`."""
     id: ID!
   ): Change
+
+  """Reads a single `VerificationCheck` using its globally unique `ID`."""
+  verificationCheckById(
+    """
+    The globally unique `ID` to be used in selecting a single `VerificationCheck`.
+    """
+    id: ID!
+  ): VerificationCheck
 
   """Reads a single `Project` using its globally unique `ID`."""
   projectById(
@@ -17461,40 +17588,6 @@ type Query implements Node {
     orderBy: [AgentOrderBy!] = [PRIMARY_KEY_ASC]
   ): AgentConnection
 
-  """Reads and enables pagination through a set of `PullRequestReview`."""
-  pullRequestReviews(
-    """Only read the first `n` values of the set."""
-    first: Int
-
-    """Only read the last `n` values of the set."""
-    last: Int
-
-    """
-    Skip the first `n` values from our `after` cursor, an alternative to cursor
-    based pagination. May not be used with `last`.
-    """
-    offset: Int
-
-    """Read all values in the set before (above) this cursor."""
-    before: Cursor
-
-    """Read all values in the set after (below) this cursor."""
-    after: Cursor
-
-    """
-    A condition to be used in determining which values should be returned by the collection.
-    """
-    condition: PullRequestReviewCondition
-
-    """
-    A filter to be used in determining which values should be returned by the collection.
-    """
-    filter: PullRequestReviewFilter
-
-    """The method to use when ordering `PullRequestReview`."""
-    orderBy: [PullRequestReviewOrderBy!] = [PRIMARY_KEY_ASC]
-  ): PullRequestReviewConnection
-
   """Reads and enables pagination through a set of `Stack`."""
   stacks(
     """Only read the first `n` values of the set."""
@@ -17631,8 +17724,8 @@ type Query implements Node {
     orderBy: [PullRequestCommentOrderBy!] = [PRIMARY_KEY_ASC]
   ): PullRequestCommentConnection
 
-  """Reads and enables pagination through a set of `VerificationCheck`."""
-  verificationChecks(
+  """Reads and enables pagination through a set of `PullRequestReview`."""
+  pullRequestReviews(
     """Only read the first `n` values of the set."""
     first: Int
 
@@ -17654,16 +17747,16 @@ type Query implements Node {
     """
     A condition to be used in determining which values should be returned by the collection.
     """
-    condition: VerificationCheckCondition
+    condition: PullRequestReviewCondition
 
     """
     A filter to be used in determining which values should be returned by the collection.
     """
-    filter: VerificationCheckFilter
+    filter: PullRequestReviewFilter
 
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!] = [PRIMARY_KEY_ASC]
-  ): VerificationCheckConnection
+    """The method to use when ordering `PullRequestReview`."""
+    orderBy: [PullRequestReviewOrderBy!] = [PRIMARY_KEY_ASC]
+  ): PullRequestReviewConnection
 
   """
   Reads and enables pagination through a set of `RepositoryRelationship`.
@@ -17768,6 +17861,40 @@ type Query implements Node {
     """The method to use when ordering `Change`."""
     orderBy: [ChangeOrderBy!] = [PRIMARY_KEY_ASC]
   ): ChangeConnection
+
+  """Reads and enables pagination through a set of `VerificationCheck`."""
+  verificationChecks(
+    """Only read the first `n` values of the set."""
+    first: Int
+
+    """Only read the last `n` values of the set."""
+    last: Int
+
+    """
+    Skip the first `n` values from our `after` cursor, an alternative to cursor
+    based pagination. May not be used with `last`.
+    """
+    offset: Int
+
+    """Read all values in the set before (above) this cursor."""
+    before: Cursor
+
+    """Read all values in the set after (below) this cursor."""
+    after: Cursor
+
+    """
+    A condition to be used in determining which values should be returned by the collection.
+    """
+    condition: VerificationCheckCondition
+
+    """
+    A filter to be used in determining which values should be returned by the collection.
+    """
+    filter: VerificationCheckFilter
+
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!] = [PRIMARY_KEY_ASC]
+  ): VerificationCheckConnection
 
   """Reads and enables pagination through a set of `Project`."""
   projects(
@@ -17912,6 +18039,19 @@ type Query implements Node {
   observer: Observer
 
   """
+  Repositories in a workspace that the member (token in the
+  X-Arbor-Member-Token header) administers, for the calling first-party
+  product to offer.
+  """
+  productEligibleRepositories(idpOrganizationId: String!): ProductEligibleRepositoriesPayload
+
+  """
+  The products holding an active grant on a repository. Only for its
+  administrators; empty for anyone else.
+  """
+  repositoryProductGrants(repositoryId: UUID!): [ProductRepositoryGrant!]!
+
+  """
   Where a repository that moved away from this path (an old workspace
   slug or username, and slug) lives now. Null when nothing moved away from
   it, a repository still lives there, or the caller may not read it.
@@ -18032,14 +18172,6 @@ type Mutation {
     input: CreateAgentInput!
   ): CreateAgentPayload
 
-  """Creates a single `PullRequestReview`."""
-  createPullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: CreatePullRequestReviewInput!
-  ): CreatePullRequestReviewPayload
-
   """Creates a single `Stack`."""
   createStack(
     """
@@ -18056,13 +18188,13 @@ type Mutation {
     input: CreatePullRequestCommentInput!
   ): CreatePullRequestCommentPayload
 
-  """Creates a single `VerificationCheck`."""
-  createVerificationCheck(
+  """Creates a single `PullRequestReview`."""
+  createPullRequestReview(
     """
     The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
     """
-    input: CreateVerificationCheckInput!
-  ): CreateVerificationCheckPayload
+    input: CreatePullRequestReviewInput!
+  ): CreatePullRequestReviewPayload
 
   """Creates a single `RepositoryRelationship`."""
   createRepositoryRelationship(
@@ -18079,6 +18211,14 @@ type Mutation {
     """
     input: CreateChangeInput!
   ): CreateChangePayload
+
+  """Creates a single `VerificationCheck`."""
+  createVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: CreateVerificationCheckInput!
+  ): CreateVerificationCheckPayload
 
   """Creates a single `Project`."""
   createProject(
@@ -18184,14 +18324,6 @@ type Mutation {
     input: UpdateAgentInput!
   ): UpdateAgentPayload
 
-  """Updates a single `PullRequestReview` using a unique key and a patch."""
-  updatePullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: UpdatePullRequestReviewInput!
-  ): UpdatePullRequestReviewPayload
-
   """Updates a single `Stack` using a unique key and a patch."""
   updateStack(
     """
@@ -18208,13 +18340,13 @@ type Mutation {
     input: UpdatePullRequestCommentInput!
   ): UpdatePullRequestCommentPayload
 
-  """Updates a single `VerificationCheck` using a unique key and a patch."""
-  updateVerificationCheck(
+  """Updates a single `PullRequestReview` using a unique key and a patch."""
+  updatePullRequestReview(
     """
     The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
     """
-    input: UpdateVerificationCheckInput!
-  ): UpdateVerificationCheckPayload
+    input: UpdatePullRequestReviewInput!
+  ): UpdatePullRequestReviewPayload
 
   """
   Updates a single `RepositoryRelationship` using a unique key and a patch.
@@ -18233,6 +18365,14 @@ type Mutation {
     """
     input: UpdateChangeInput!
   ): UpdateChangePayload
+
+  """Updates a single `VerificationCheck` using a unique key and a patch."""
+  updateVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: UpdateVerificationCheckInput!
+  ): UpdateVerificationCheckPayload
 
   """Updates a single `Project` using a unique key and a patch."""
   updateProject(
@@ -18346,14 +18486,6 @@ type Mutation {
     input: DeleteAgentInput!
   ): DeleteAgentPayload
 
-  """Deletes a single `PullRequestReview` using a unique key."""
-  deletePullRequestReview(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: DeletePullRequestReviewInput!
-  ): DeletePullRequestReviewPayload
-
   """Deletes a single `Stack` using a unique key."""
   deleteStack(
     """
@@ -18378,13 +18510,13 @@ type Mutation {
     input: DeletePullRequestCommentInput!
   ): DeletePullRequestCommentPayload
 
-  """Deletes a single `VerificationCheck` using a unique key."""
-  deleteVerificationCheck(
+  """Deletes a single `PullRequestReview` using a unique key."""
+  deletePullRequestReview(
     """
     The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
     """
-    input: DeleteVerificationCheckInput!
-  ): DeleteVerificationCheckPayload
+    input: DeletePullRequestReviewInput!
+  ): DeletePullRequestReviewPayload
 
   """Deletes a single `RepositoryRelationship` using a unique key."""
   deleteRepositoryRelationship(
@@ -18401,6 +18533,14 @@ type Mutation {
     """
     input: DeleteChangeInput!
   ): DeleteChangePayload
+
+  """Deletes a single `VerificationCheck` using a unique key."""
+  deleteVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: DeleteVerificationCheckInput!
+  ): DeleteVerificationCheckPayload
 
   """Deletes a single `Project` using a unique key."""
   deleteProject(
@@ -18548,6 +18688,51 @@ type Mutation {
     """
     input: SetWorkspaceRepositoryVisibilityInput!
   ): SetWorkspaceRepositoryVisibilityPayload
+
+  """
+  Grant the calling first-party product a repository, for a member (token
+  in the X-Arbor-Member-Token header) who administers it. Idempotent.
+  """
+  grantRepositoryToProduct(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: GrantRepositoryToProductInput!
+  ): ProductRepositoryGrantPayload
+
+  """
+  Let a connected product merge its own changes once every required check
+  passes, or stop it. Only a repository administrator, signed in.
+  """
+  setProductGrantLanding(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: SetProductGrantLandingInput!
+  ): ProductRepositoryGrantPayload
+
+  """
+  Revoke a product's access to a repository: the product's own, or any
+  product's for a repository administrator.
+  """
+  revokeProductRepositoryGrant(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: RevokeProductRepositoryGrantInput!
+  ): ProductRepositoryGrantPayload
+
+  """
+  Mint a one-hour token for a repository the calling product holds an
+  active grant on, confined to that repository and the grant's branches.
+  The token is returned once.
+  """
+  mintProductRepositoryToken(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: MintProductRepositoryTokenInput!
+  ): MintProductRepositoryTokenPayload
 
   """
   Move a repository to another workspace. Takes an owner or admin of the

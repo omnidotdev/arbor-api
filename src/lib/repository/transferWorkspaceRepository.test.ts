@@ -110,6 +110,7 @@ const makeDb = (world: World) => {
   const query = {
     organizationTable: find(world.organizations),
     repositoryTable: find(world.repositories),
+    productRepositoryGrantTable: find([]),
   };
   return {
     query,

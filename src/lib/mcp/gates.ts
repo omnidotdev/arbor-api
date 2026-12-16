@@ -81,7 +81,10 @@ export const gateWrite = async (
   if (!scopeAllowsWrite(caller.scope)) return null;
   if (!scopeAllowsRepository(caller.scope, repository.id)) return null;
 
-  if (!(await canWriteRepository(caller.user, repository))) return null;
+  if (
+    !(await canWriteRepository(caller.user, repository, dbPool, caller.scope))
+  )
+    return null;
 
   return repository;
 };
@@ -118,7 +121,8 @@ export const gateWriteByRepositoryId = async (
   if (!scopeAllowsWrite(caller.scope)) return null;
   if (!scopeAllowsRepository(caller.scope, summary.id)) return null;
 
-  if (!(await canWriteRepository(caller.user, summary))) return null;
+  if (!(await canWriteRepository(caller.user, summary, dbPool, caller.scope)))
+    return null;
 
   return summary;
 };

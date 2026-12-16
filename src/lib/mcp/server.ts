@@ -2,6 +2,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { grantableProductFor } from "lib/auth/serviceUsers";
+import { scopeAllowsPath } from "lib/auth/tokenScope";
 import appConfig from "lib/config/app.config";
 import { dbPool } from "lib/db/db";
 import {
@@ -17,11 +19,34 @@ import {
   reconcileProjectMembership,
   repositoryBlastRadius,
 } from "lib/dependencies";
-import { gitService } from "lib/git";
+import { isWithinLimit } from "lib/entitlements";
+import { gitService, resolveStorageOwner } from "lib/git";
+import {
+  CommitFilesError,
+  MAX_COMMIT_FILES,
+  branchNameProblem,
+  commitFiles,
+} from "lib/git/commitFiles";
+import {
+  getOrganizationStorageBytes,
+  getRepositorySize,
+  gitStorageConfig,
+  invalidateRepositorySizeCache,
+} from "lib/git/storage.config";
+import {
+  FEATURE_KEYS,
+  billingBypassOrgIds,
+} from "lib/graphql/plugins/authorization/constants";
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
+import { classifyRequiredChecks } from "lib/mergeQueue/queueGate";
+import {
+  GRANTED_LANDING_MESSAGES,
+  grantedLandingRefusal,
+} from "lib/productGrant/grantedLanding";
+import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 import { createRepository } from "lib/repository";
-import { stackService } from "lib/stack";
+import { stackService, verificationCheckReportedEvent } from "lib/stack";
 import {
   callerMayRead,
   gateCreate,
@@ -30,6 +55,12 @@ import {
   gateWrite,
   gateWriteByRepositoryId,
 } from "./gates";
+import {
+  NOT_PRODUCT_AUTHORED_MESSAGE,
+  OUTSIDE_PRODUCT_BRANCHES_MESSAGE,
+  confineProductTools,
+  productMayUseRef,
+} from "./productTools";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { RepositorySummary } from "lib/git";
@@ -151,6 +182,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     },
     { instructions: MCP_INSTRUCTIONS },
   );
+
+  // A granted product keeps only the write tools its work needs, and those
+  // act only on what it authored and on its own branches
+  confineProductTools(server, caller);
+  const isProduct = grantableProductFor(caller.user) !== null;
 
   // ============================================================
   // Repositories
@@ -802,6 +838,12 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         return errorResult("Source and target branches must differ");
       }
 
+      if (
+        isProduct &&
+        !(await productMayUseRef(caller, gate.id, `refs/heads/${sourceBranch}`))
+      )
+        return errorResult(OUTSIDE_PRODUCT_BRANCHES_MESSAGE);
+
       // Validate both branches exist before creating the record, so a pull
       // request never references a branch that is not there
       const branches = await gitService.listBranches(owner, repo);
@@ -837,6 +879,67 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
   );
 
   server.registerTool(
+    "close_pull_request",
+    {
+      title: "Close pull request",
+      description:
+        "Close an open pull request without merging it. Requires write access to the repository. A merged pull request cannot be closed",
+      inputSchema: {
+        owner: z.string().describe("Owner username"),
+        repo: z.string().describe("Repository slug"),
+        number: z.number().int().min(1).describe("Pull request number"),
+      },
+      annotations: { readOnlyHint: false },
+    },
+    async ({ owner, repo, number }) => {
+      const gate = await gateWrite(caller, owner, repo);
+      if (!gate) return errorResult(NOT_WRITABLE_MESSAGE);
+
+      const pullRequest = await dbPool.query.pullRequestTable.findFirst({
+        where: (table, { eq: eqOp, and: andOp }) =>
+          andOp(eqOp(table.repositoryId, gate.id), eqOp(table.number, number)),
+        columns: { id: true, authorId: true },
+      });
+      if (!pullRequest) return errorResult("Pull request not found");
+      if (isProduct && pullRequest.authorId !== caller.user.id)
+        return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
+
+      try {
+        // Null when the transition does not apply: merged, or already closed
+        const updated = await pullRequestService.setPullRequestState(
+          pullRequest.id,
+          "close",
+          dbPool,
+        );
+        if (!updated) return errorResult("Pull request cannot be closed");
+
+        events
+          .emit({
+            type: "arbor.pull_request.closed",
+            data: {
+              pullRequestId: updated.id,
+              number: updated.number,
+              repositoryId: updated.repositoryId,
+              actorId: caller.user.id,
+            },
+            organizationId: gate.organizationId || gate.ownerId,
+            subject: updated.id,
+          })
+          .catch((err) => console.warn("[arbor] Event emit failed", err));
+
+        return jsonResult({
+          id: updated.id,
+          number: updated.number,
+          state: updated.state,
+        });
+      } catch (err) {
+        console.error("[MCP] close_pull_request failed:", err);
+        return errorResult("Failed to close pull request");
+      }
+    },
+  );
+
+  server.registerTool(
     "comment_on_pull_request",
     {
       title: "Comment on pull request",
@@ -857,10 +960,12 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       const pullRequest = await dbPool.query.pullRequestTable.findFirst({
         where: (table, { eq: eqOp, and: andOp }) =>
           andOp(eqOp(table.repositoryId, gate.id), eqOp(table.number, number)),
-        columns: { id: true },
+        columns: { id: true, authorId: true },
       });
 
       if (!pullRequest) return errorResult("Pull request not found");
+      if (isProduct && pullRequest.authorId !== caller.user.id)
+        return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
 
       try {
         const [created] = await dbPool
@@ -971,6 +1076,13 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           .min(0)
           .optional()
           .describe("Bottom-up order within the stack (defaults to 0)"),
+        pullRequestId: z
+          .string()
+          .uuid()
+          .optional()
+          .describe(
+            "The pull request this change lands (same repository as the stack)",
+          ),
       },
       annotations: { readOnlyHint: false },
     },
@@ -982,16 +1094,36 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       description,
       parentChangeId,
       position,
+      pullRequestId,
     }) => {
       const stack = await dbPool.query.stackTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, stackId),
-        columns: { id: true, repositoryId: true },
+        columns: {
+          id: true,
+          repositoryId: true,
+          authorId: true,
+          baseBranch: true,
+        },
       });
 
       if (!stack) return errorResult("Stack not found or not writable");
 
       const gate = await gateWriteByRepositoryId(caller, stack.repositoryId);
       if (!gate) return errorResult("Stack not found or not writable");
+
+      if (isProduct) {
+        if (stack.authorId !== caller.user.id)
+          return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
+        if (
+          headBranch !== undefined &&
+          !(await productMayUseRef(
+            caller,
+            stack.repositoryId,
+            `refs/heads/${headBranch}`,
+          ))
+        )
+          return errorResult(OUTSIDE_PRODUCT_BRANCHES_MESSAGE);
+      }
 
       // A parent change, when given, must belong to the same stack so the
       // dependency graph stays within one stack
@@ -1005,6 +1137,37 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         }
       }
 
+      // A linked pull request must live in the stack's repository and be the
+      // open review of exactly this landing: from the change's head branch
+      // into the stack's base. Otherwise an approval given to one pull
+      // request could land unrelated code
+      if (pullRequestId) {
+        const pullRequest = await dbPool.query.pullRequestTable.findFirst({
+          where: (table, { eq: eqOp }) => eqOp(table.id, pullRequestId),
+          columns: {
+            repositoryId: true,
+            state: true,
+            sourceBranch: true,
+            targetBranch: true,
+            authorId: true,
+          },
+        });
+        if (pullRequest?.repositoryId !== stack.repositoryId) {
+          return errorResult("Pull request not found in this repository");
+        }
+        if (pullRequest.state !== "open")
+          return errorResult("The pull request is not open");
+        if (
+          pullRequest.sourceBranch !== headBranch ||
+          pullRequest.targetBranch !== stack.baseBranch
+        )
+          return errorResult(
+            "The pull request must be from the change's headBranch into the stack's base branch",
+          );
+        if (isProduct && pullRequest.authorId !== caller.user.id)
+          return errorResult(NOT_PRODUCT_AUTHORED_MESSAGE);
+      }
+
       try {
         const [created] = await dbPool
           .insert(changeTable)
@@ -1016,6 +1179,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             headBranch: headBranch ?? null,
             description: description ?? null,
             parentChangeId: parentChangeId ?? null,
+            pullRequestId: pullRequestId ?? null,
             // Omit position when not supplied so the column default applies
             ...(position !== undefined ? { position } : {}),
           })
@@ -1032,6 +1196,264 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
   );
 
   server.registerTool(
+    "get_change",
+    {
+      title: "Get change",
+      description:
+        "Get a change in a stack with its verification checks and the verdict of its required checks (passed, failed, or pending). Requires read access to the repository",
+      inputSchema: {
+        changeId: z.string().uuid().describe("The change"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ changeId }) => {
+      const change = await dbPool.query.changeTable.findFirst({
+        where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
+        with: {
+          stack: { columns: { id: true, baseBranch: true, status: true } },
+          repository: {
+            columns: {
+              id: true,
+              visibility: true,
+              ownerId: true,
+              organizationId: true,
+            },
+          },
+        },
+      });
+      if (
+        !change?.repository ||
+        !(await callerMayRead(caller, change.repository))
+      )
+        return errorResult("Change not found");
+
+      const verificationChecks =
+        await dbPool.query.verificationCheckTable.findMany({
+          where: (table, { eq: eqOp }) => eqOp(table.changeId, change.id),
+          columns: {
+            name: true,
+            category: true,
+            status: true,
+            required: true,
+            summary: true,
+            detailsUrl: true,
+            updatedAt: true,
+          },
+        });
+      const { repository: _repository, ...rest } = change;
+
+      return jsonResult({
+        ...rest,
+        verificationChecks,
+        requiredChecks: {
+          total: verificationChecks.filter((check) => check.required).length,
+          verdict: classifyRequiredChecks(verificationChecks),
+        },
+      });
+    },
+  );
+
+  server.registerTool(
+    "commit_files",
+    {
+      title: "Commit files",
+      description: `Write one commit of whole-file changes to a branch, without a push. Pass expectedHeadSha to add a commit on top of an existing branch's head (refused if the branch has moved since), or baseSha to create the branch from that commit (refused if it exists). Each file carries its full new content (utf8 or base64) or delete: true. At most ${MAX_COMMIT_FILES} files, 1 MB each and 3 MB in all. Requires write access to the branch and to every path`,
+      inputSchema: {
+        owner: z.string().describe("Owner username"),
+        repo: z.string().describe("Repository slug"),
+        branch: z
+          .string()
+          .min(1)
+          .describe("Branch name without refs/heads/, e.g. fix/typo"),
+        baseSha: z
+          .string()
+          .regex(/^[0-9a-f]{40}$/)
+          .optional()
+          .describe("Create the branch from this commit"),
+        expectedHeadSha: z
+          .string()
+          .regex(/^[0-9a-f]{40}$/)
+          .optional()
+          .describe("Add to the branch, which must point at this commit"),
+        message: z.string().min(1).describe("Commit message"),
+        files: z
+          .array(
+            z.object({
+              path: z
+                .string()
+                .min(1)
+                .describe("Repository-relative path, e.g. src/index.html"),
+              content: z
+                .string()
+                .optional()
+                .describe("The file's full new content"),
+              encoding: z
+                .enum(["utf8", "base64"])
+                .optional()
+                .describe("How content is encoded (defaults to utf8)"),
+              delete: z
+                .boolean()
+                .optional()
+                .describe("Remove the file instead"),
+            }),
+          )
+          .min(1)
+          .max(MAX_COMMIT_FILES),
+      },
+      annotations: { readOnlyHint: false },
+    },
+    async ({
+      owner,
+      repo,
+      branch,
+      baseSha,
+      expectedHeadSha,
+      message,
+      files,
+    }) => {
+      if (!baseSha === !expectedHeadSha)
+        return errorResult("Pass exactly one of baseSha or expectedHeadSha");
+      if (branchNameProblem(branch)) return errorResult("Invalid branch name");
+
+      const repository = await gateWrite(caller, owner, repo);
+      if (!repository) return errorResult(NOT_WRITABLE_MESSAGE);
+
+      // The same ref boundary a push meets in the pre-receive hook
+      const gate = await gateRefWrite(
+        caller,
+        repository.id,
+        `refs/heads/${branch}`,
+      );
+      if (!gate)
+        return errorResult("This credential may not write that branch");
+
+      const changes: Parameters<typeof commitFiles>[2]["files"] = [];
+      for (const file of files) {
+        if (!scopeAllowsPath(caller.scope, gate.id, file.path))
+          return errorResult(
+            `This credential may not write ${file.path.slice(0, 200)}`,
+          );
+        if (file.delete === true) {
+          if (file.content !== undefined)
+            return errorResult(`${file.path} has both content and delete`);
+          changes.push({ path: file.path, delete: true });
+          continue;
+        }
+        if (file.content === undefined)
+          return errorResult(`${file.path} needs content or delete: true`);
+        changes.push({
+          path: file.path,
+          content: Buffer.from(
+            file.content,
+            file.encoding === "base64" ? "base64" : "utf8",
+          ),
+        });
+      }
+
+      // The storage limits a push meets
+      const addedBytes = changes.reduce(
+        (sum, change) =>
+          sum + ("content" in change ? change.content.length : 0),
+        0,
+      );
+      try {
+        const repoBytes = await getRepositorySize(owner, repo);
+        if (
+          repoBytes >= gitStorageConfig.maxRepoSize ||
+          addedBytes >
+            Math.min(
+              gitStorageConfig.maxPushSize,
+              gitStorageConfig.maxRepoSize - repoBytes,
+            )
+        )
+          return errorResult("Repository size limit reached");
+        if (gate.organizationId) {
+          const used = await getOrganizationStorageBytes(
+            gate.organizationId,
+            dbPool,
+          );
+          const withinLimit = await isWithinLimit(
+            { organizationId: gate.organizationId },
+            FEATURE_KEYS.MAX_STORAGE_BYTES,
+            used,
+            billingBypassOrgIds,
+          );
+          if (!withinLimit)
+            return errorResult(
+              "Storage limit exceeded for your plan. Upgrade to add more data",
+            );
+        }
+      } catch (err) {
+        console.error("[MCP] commit_files storage check failed:", err);
+        return errorResult("Committing is temporarily unavailable, try again");
+      }
+
+      // Authored as the credential's user, attributed to its agent when set
+      const commitMessage = caller.agent
+        ? `${message.trimEnd()}\n\nArbor-Agent: ${caller.agent.slug}`
+        : message;
+      const headBefore = await gitService
+        .getHead(owner, repo)
+        .catch(() => null);
+
+      try {
+        const result = await commitFiles(owner, repo, {
+          branch,
+          parentOid: (expectedHeadSha ?? baseSha) as string,
+          expectedRefOid: expectedHeadSha ?? null,
+          message: commitMessage,
+          author: {
+            name: caller.user.name || caller.user.username,
+            email: caller.user.email,
+          },
+          files: changes,
+        });
+
+        if (result.status === "ref-moved")
+          return errorResult(
+            "The branch has moved since expectedHeadSha; read its head and try again",
+          );
+        if (result.status === "ref-exists")
+          return errorResult("The branch already exists; pass expectedHeadSha");
+        if (result.status === "unchanged")
+          return jsonResult({ sha: null, branch, unchanged: true });
+
+        const headAfter = await gitService
+          .getHead(owner, repo)
+          .catch(() => null);
+        events
+          .emit({
+            type: "arbor.repository.pushed",
+            data: {
+              repositoryId: gate.id,
+              owner,
+              name: repo,
+              tip: headAfter,
+              previousTip: headBefore,
+              advancedDefaultBranch: Boolean(
+                headAfter && headAfter !== headBefore,
+              ),
+              pushedBy: caller.user.id,
+            },
+            organizationId: gate.organizationId || caller.user.id,
+            subject: gate.id,
+          })
+          .catch((err) => console.warn("[arbor] Event emit failed", err));
+
+        return jsonResult({ sha: result.commitOid, branch });
+      } catch (err) {
+        if (err instanceof CommitFilesError) return errorResult(err.message);
+        console.error("[MCP] commit_files failed:", err);
+        return errorResult("Failed to commit files");
+      } finally {
+        // Whatever the outcome: a failed or refused commit may still have
+        // written objects, and the next storage check must see them
+        invalidateRepositorySizeCache(owner, repo);
+      }
+    },
+  );
+
+  server.registerTool(
     "merge_change",
     {
       title: "Merge change",
@@ -1043,14 +1465,75 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       annotations: { readOnlyHint: false },
     },
     async ({ changeId }) => {
-      const change = await dbPool.query.changeTable.findFirst({
-        where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
-        columns: { id: true, repositoryId: true },
-        with: { stack: { columns: { baseBranch: true } } },
-      });
+      const loadChange = () =>
+        dbPool.query.changeTable.findFirst({
+          where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
+          columns: {
+            id: true,
+            repositoryId: true,
+            headBranch: true,
+            commitSha: true,
+            pullRequestId: true,
+          },
+          with: {
+            stack: { columns: { baseBranch: true } },
+            repository: {
+              columns: { slug: true, ownerId: true, organizationId: true },
+            },
+          },
+        });
+      const change = await loadChange();
 
-      if (!change?.stack)
+      if (!change?.stack || !change.repository)
         return errorResult("Change not found or not writable");
+
+      // A granted product never holds the base branch; it lands its own
+      // change only through the checks-gated path, whatever its scope
+      if (grantableProductFor(caller.user)) {
+        if (!(await gateWriteByRepositoryId(caller, change.repositoryId)))
+          return errorResult("Change not found or not writable");
+
+        const repository = change.repository;
+        // Read fresh each time, so the recheck sees a moved head or a
+        // revoked grant
+        const decide = async () => {
+          const current = await loadChange();
+          if (!current?.stack) return GRANTED_LANDING_MESSAGES["not-granted"];
+          const refusal = await grantedLandingRefusal({
+            user: caller.user,
+            scope: caller.scope,
+            change: {
+              id: current.id,
+              repositoryId: current.repositoryId,
+              headBranch: current.headBranch,
+              commitSha: current.commitSha,
+              pullRequestId: current.pullRequestId,
+              baseBranch: current.stack.baseBranch,
+            },
+            db: dbPool,
+            resolveBranchTip: async (branch) => {
+              const owner = await resolveStorageOwner(repository, dbPool);
+              return owner
+                ? gitService.resolveRef(
+                    owner,
+                    repository.slug,
+                    `refs/heads/${branch}`,
+                  )
+                : null;
+            },
+          });
+          return refusal ? GRANTED_LANDING_MESSAGES[refusal] : null;
+        };
+
+        const refusal = await decide();
+        if (refusal) return errorResult(refusal);
+
+        return jsonResult(
+          await stackService.mergeChange(changeId, caller.user.id, {
+            granted: { productUserId: caller.user.id, recheck: decide },
+          }),
+        );
+      }
 
       // Merging advances the stack's base branch in-process, so it is gated on
       // the credential's ref scope as well as write access: a token confined to
@@ -1105,6 +1588,13 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           .optional()
           .describe("Machine-readable result summary"),
         detailsUrl: z.string().optional().describe("Link to full results"),
+        commitSha: z
+          .string()
+          .regex(/^[0-9a-f]{40}$/)
+          .optional()
+          .describe(
+            "The commit the check ran against. A connected product's change lands only on checks of its own commit",
+          ),
       },
       annotations: { readOnlyHint: false },
     },
@@ -1116,6 +1606,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       required,
       summary,
       detailsUrl,
+      commitSha,
     }) => {
       const change = await dbPool.query.changeTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
@@ -1123,6 +1614,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       });
 
       if (!change) return errorResult("Change not found or not writable");
+
+      // A granted product lands its own changes once checks pass, so it may
+      // never report one: its checks come from the repository's own CI
+      if (grantableProductFor(caller.user))
+        return errorResult("This credential may not report checks");
 
       const gate = await gateWriteByRepositoryId(caller, change.repositoryId);
       if (!gate) return errorResult("Change not found or not writable");
@@ -1139,6 +1635,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             ...(required !== undefined ? { required } : {}),
             summary: summary ?? null,
             detailsUrl: detailsUrl ?? null,
+            commitSha: commitSha ?? null,
           })
           .onConflictDoUpdate({
             target: [
@@ -1151,12 +1648,25 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
               ...(required !== undefined ? { required } : {}),
               summary: summary ?? null,
               detailsUrl: detailsUrl ?? null,
+              // A re-report is of the commit it names, or of none
+              commitSha: commitSha ?? null,
               updatedAt: new Date().toISOString(),
             },
           })
-          .returning({ id: verificationCheckTable.id });
+          .returning({
+            id: verificationCheckTable.id,
+            changeId: verificationCheckTable.changeId,
+            name: verificationCheckTable.name,
+            status: verificationCheckTable.status,
+            required: verificationCheckTable.required,
+            commitSha: verificationCheckTable.commitSha,
+          });
 
         if (!row) return errorResult("Failed to report verification check");
+
+        events
+          .emit(verificationCheckReportedEvent(row, gate))
+          .catch((err) => console.warn("[arbor] Event emit failed", err));
 
         return jsonResult({ id: row.id });
       } catch (err) {

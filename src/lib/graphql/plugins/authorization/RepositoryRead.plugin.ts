@@ -53,8 +53,9 @@ const withinToken = (alias: unknown, tokenRepositories: unknown) => sql`(
 
 /**
  * SQL deciding whether the caller may see the repository at `alias`: public,
- * a personal repository they own, one they collaborate on, or one in a
- * workspace they are a member of (the `organization_member` mirror).
+ * a personal repository they own, one they collaborate on, one in a workspace
+ * they are a member of (the `organization_member` mirror), or, for a product's
+ * service user, one it holds an active grant on.
  *
  * The one definition of "visible", shared by the repository connections and
  * every row that hangs off a repository, so the two cannot drift
@@ -66,6 +67,12 @@ export const repositoryVisibleTo = (alias: unknown, userId: unknown) => sql`(
   or exists (
     select 1 from repository_collaborator rc
     where rc.repository_id = ${alias as never}.id and rc.user_id = ${userId as never}
+  )
+  or exists (
+    select 1 from product_repository_grant prg
+    where prg.repository_id = ${alias as never}.id
+      and prg.service_user_id = ${userId as never}
+      and prg.revoked_at is null
   )
   or exists (
     select 1 from organization_member om

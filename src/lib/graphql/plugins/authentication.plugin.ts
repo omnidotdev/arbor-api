@@ -1,12 +1,13 @@
 import { useExtendContext } from "@envelop/core";
 import { useGenericAuth } from "@envelop/generic-auth";
-import { GraphQLError, getOperationAST } from "graphql";
+import { GraphQLError, Kind, getOperationAST } from "graphql";
 
 import {
   isPersonalAccessToken,
   resolveUserFromPat,
 } from "lib/auth/personalAccessToken";
 import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { grantableProductFor } from "lib/auth/serviceUsers";
 import { scopeAllowsWrite } from "lib/auth/tokenScope";
 import { ensureStaffEnrollment } from "lib/beta/staffEnrollment";
 import { protectRoutes } from "lib/config/env.config";
@@ -15,12 +16,17 @@ import {
   createConfinementLookup,
   tokenRepositoryFilter,
 } from "lib/graphql/plugins/authorization/tokenConfinement";
+import { PRODUCT_CONTROL_MUTATIONS } from "lib/productGrant/productControl";
 import events from "lib/providers";
 
 import type { Plugin } from "@envelop/core";
 import type { ResolveUserFn } from "@envelop/generic-auth";
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { DocumentNode, GraphQLSchema } from "graphql";
+import type {
+  DocumentNode,
+  GraphQLSchema,
+  OperationDefinitionNode,
+} from "graphql";
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
@@ -69,6 +75,35 @@ export const operationExceedsScope = (
 ): boolean => {
   if (!scope || scopeAllowsWrite(scope)) return false;
   return operationType === "mutation";
+};
+
+/**
+ * Whether a read-only credential may still run this mutation: a first-party
+ * product, presenting its own unconfined token, managing its repository grants
+ * (every root field one of `PRODUCT_CONTROL_MUTATIONS`). A product's token is
+ * read-only so it writes no repository content itself, yet it must ask for a
+ * grant and mint the per-job tokens that do. Each of those mutations runs its
+ * own authorization; this only lets the request reach it
+ */
+export const isProductControlOperation = (
+  operation: OperationDefinitionNode | null | undefined,
+  observer: { identityProviderId: string } | null | undefined,
+  scope: TokenScope | undefined,
+): boolean => {
+  if (operation?.operation !== "mutation") return false;
+  if (!scope || scope.repositories !== null || scope.boundOrganizationId)
+    return false;
+  if (!grantableProductFor(observer ?? null)) return false;
+
+  const selections = operation.selectionSet.selections;
+  return (
+    selections.length > 0 &&
+    selections.every(
+      (selection) =>
+        selection.kind === Kind.FIELD &&
+        PRODUCT_CONTROL_MUTATIONS.has(selection.name.value),
+    )
+  );
 };
 
 /**
@@ -213,7 +248,10 @@ const tokenScopeGuardPlugin: Plugin<GraphQLContext> = {
       args.document,
       args.operationName ?? undefined,
     );
-    if (operationExceedsScope(scope, operation?.operation))
+    if (
+      operationExceedsScope(scope, operation?.operation) &&
+      !isProductControlOperation(operation, args.contextValue.observer, scope)
+    )
       throw new GraphQLError("This token is read-only", {
         extensions: { code: "FORBIDDEN" },
       });

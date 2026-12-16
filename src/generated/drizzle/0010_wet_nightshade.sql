@@ -1,0 +1,1 @@
+ALTER TABLE "pull_request_review" ADD COLUMN "commit_sha" text;

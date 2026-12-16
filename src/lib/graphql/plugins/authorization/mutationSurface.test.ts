@@ -102,6 +102,14 @@ const MUTATION_RULES: Record<string, string> = {
     "custom: owner/admin of the source workspace (or personal repo owner) and of the target",
   transferWorkspaceRepository:
     "custom: trusted product service on behalf of an owner/admin of both organizations",
+  grantRepositoryToProduct:
+    "custom: first-party product with its own token, on behalf of a member who administers the repository (member token issued to the product)",
+  setProductGrantLanding:
+    "custom: a repository administrator on a signed-in session, never a product or a token",
+  mintProductRepositoryToken:
+    "custom: first-party product with its own token and an active grant; one-hour token confined to the repository and the grant's refs",
+  revokeProductRepositoryGrant:
+    "custom: the product its own grant, or a repository administrator or admin collaborator",
   setWorkspaceRepositoryVisibility:
     "custom: trusted product service managing the repository, on behalf of an owner/admin of its organization (private limit)",
   initializeRepository:

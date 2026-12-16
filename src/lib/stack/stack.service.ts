@@ -4,6 +4,10 @@ import { evaluateBranchProtection } from "lib/branchProtection/branchProtection"
 import { dbPool } from "lib/db/db";
 import { changeTable, stackTable } from "lib/db/schema";
 import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import {
+  grantedApprovals,
+  grantedCheckVerdict,
+} from "lib/productGrant/grantedLanding";
 import events from "lib/providers";
 import { extractIssueReferences } from "lib/references/issueReferences";
 
@@ -46,6 +50,20 @@ type MergeChangeErrorReason =
  *   that landing is fast-forward only (a diverged base is refused instead)
  */
 type MergeMode = "fast-forward" | "merge-commit";
+
+interface MergeChangeOptions {
+  /**
+   * A granted product's landing, with no human in the loop: only required
+   * checks of the change's commit count and at least one must exist, only
+   * approvals given on the change's commit count (never the product's),
+   * and `recheck` re-runs the grant's landing decision just before the base
+   * branch moves, returning why not or null
+   */
+  granted?: {
+    productUserId: string;
+    recheck: () => Promise<string | null>;
+  };
+}
 
 /**
  * Outcome of attempting to merge a change.
@@ -155,6 +173,7 @@ export const stackService = {
   async mergeChange(
     changeId: string,
     actorUserId: string,
+    { granted }: MergeChangeOptions = {},
   ): Promise<MergeChangeOutcome> {
     const change = await dbPool.query.changeTable.findFirst({
       where: (table, { eq }) => eq(table.id, changeId),
@@ -182,6 +201,19 @@ export const stackService = {
       };
     }
 
+    // A landing with no human in the loop also needs at least one required
+    // check of the very commit that lands, so a repository with none, or a
+    // check of other code, never counts as verified
+    if (granted && (await grantedCheckVerdict(dbPool, change)) !== "passed") {
+      return {
+        ok: false,
+        reason: "not-mergeable",
+        blockingChecks: [
+          "at least one required check of this commit must pass",
+        ],
+      };
+    }
+
     // Gate on the target branch's protection rules (per-branch policy on top of
     // the per-change check gate above; empty by default, so unprotected repos are
     // unaffected). Required checks are already satisfied to reach here, so this
@@ -196,7 +228,9 @@ export const stackService = {
       },
     });
     if (rules.length > 0) {
-      const approvals = await countApprovals(change.pullRequestId);
+      const approvals = granted
+        ? await grantedApprovals(dbPool, change, granted.productUserId)
+        : await countApprovals(change.pullRequestId);
       const protection = evaluateBranchProtection(
         rules,
         change.stack.baseBranch,
@@ -260,6 +294,18 @@ export const stackService = {
       name: actor?.name ?? actor?.username ?? "Arbor",
       email: actor?.email ?? "merge@arbor.omni.dev",
     };
+
+    // A granted landing is decided again as late as possible, so a grant
+    // revoked or landing turned off mid-merge stops the branch from moving
+    if (granted) {
+      const refusal = await granted.recheck();
+      if (refusal)
+        return {
+          ok: false,
+          reason: "not-mergeable",
+          blockingChecks: [refusal],
+        };
+    }
 
     // Land the change onto the base branch by fast-forward only, never
     // rewriting history or dropping work the base has

@@ -14,6 +14,10 @@ import {
   repositoryTable,
   userTable,
 } from "lib/db/schema";
+import {
+  findActiveProductGrant,
+  scopeWithinGrant,
+} from "lib/productGrant/grantAccess";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ClaimsSource, ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -358,6 +362,9 @@ export const canReadRepository = async (
   const collaborator = await findCollaborator(db, repo.id, user.id);
   if (collaborator) return true;
 
+  // A product reads a repository it holds an active grant on
+  if (await findActiveProductGrant(db, repo.id, user.id)) return true;
+
   // Organization members have read access to org repos
   if (repo.organizationId) {
     const organizations = userOrganizationsCache.get(user) ?? [];
@@ -372,13 +379,16 @@ export const canReadRepository = async (
  * Whether a user may WRITE (push) to a repository.
  *
  * Never anonymous. Requires owner (for a workspace repository, while still a
- * member of the workspace), a collaborator with write/admin permission, or an
- * org member with admin/owner role. Fails closed.
+ * member of the workspace), a collaborator with write/admin permission, an
+ * org member with admin/owner role, or a product holding an active grant on
+ * the repository, presenting a token confined to it within the grant's refs
+ * (`scope`, see `scopeWithinGrant`). Fails closed.
  */
 export const canWriteRepository = async (
   user: SelectUser | null,
   repo: RepositorySummary,
   db: GitAccessDb = dbPool,
+  scope: TokenScope | null = null,
 ): Promise<boolean> => {
   if (!user) return false;
 
@@ -405,6 +415,12 @@ export const canWriteRepository = async (
     const organizations = userOrganizationsCache.get(user) ?? [];
     if (await hasOrganizationWriteRole(db, repo.organizationId, organizations))
       return true;
+  }
+
+  // A product writes through its grant only with a token minted for it
+  if (scope && scope.repositories !== null) {
+    const grant = await findActiveProductGrant(db, repo.id, user.id);
+    if (grant && scopeWithinGrant(scope, repo.id, grant)) return true;
   }
 
   return false;

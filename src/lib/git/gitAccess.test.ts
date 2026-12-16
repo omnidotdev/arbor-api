@@ -51,9 +51,14 @@ const makeRepo = (
 const makeDb = (opts: {
   collaborators?: Array<{ userId: string; permission: string }>;
   organization?: { id: string; idpOrganizationId: string } | null;
+  /** An active product grant the caller holds on the repository */
+  grant?: { id: string; refPatterns: string[]; landWhenChecksPass: boolean };
 }) =>
   ({
     query: {
+      productRepositoryGrantTable: {
+        findFirst: async (_args: unknown) => opts.grant ?? null,
+      },
       repositoryTable: {
         findFirst: async (_args: unknown) => ({
           collaborators: opts.collaborators ?? [],
@@ -482,5 +487,91 @@ describe("canWriteRepository", () => {
       organization: { id: "org-1", idpOrganizationId: "idp-org-1" },
     });
     expect(await canWriteRepository(user, repo, db)).toBe(false);
+  });
+});
+
+describe("product repository grants", () => {
+  const grant = {
+    id: "grant-1",
+    refPatterns: ["refs/heads/halcyon/**"],
+    landWhenChecksPass: false,
+  };
+  const product = makeUser({ id: "halcyon-1" });
+  const repo = makeRepo({ ownerId: "owner-1", organizationId: "org-1" });
+  const minted = (refPatterns: string[] | null, repositoryId = "repo-1") => ({
+    permission: "write" as const,
+    repositories: [{ repositoryId, refPatterns, pathPatterns: null }],
+  });
+
+  test("an active grant makes a private repository readable to the product", async () => {
+    __setOrganizationsForUser(product, []);
+    expect(await canReadRepository(product, repo, makeDb({ grant }))).toBe(
+      true,
+    );
+    expect(await canReadRepository(product, repo, makeDb({}))).toBe(false);
+  });
+
+  test("writes only with a token confined to the repository within the grant's refs", async () => {
+    __setOrganizationsForUser(product, []);
+    const db = makeDb({ grant });
+
+    expect(
+      await canWriteRepository(
+        product,
+        repo,
+        db,
+        minted(["refs/heads/halcyon/**"]),
+      ),
+    ).toBe(true);
+    // the product's own unconfined token never writes through a grant
+    expect(
+      await canWriteRepository(product, repo, db, {
+        permission: "write",
+        repositories: null,
+      }),
+    ).toBe(false);
+    expect(await canWriteRepository(product, repo, db)).toBe(false);
+    // every ref, or a ref outside the grant, is wider than the grant
+    expect(await canWriteRepository(product, repo, db, minted(null))).toBe(
+      false,
+    );
+    expect(
+      await canWriteRepository(
+        product,
+        repo,
+        db,
+        minted(["refs/heads/halcyon/**", "refs/heads/master"]),
+      ),
+    ).toBe(false);
+    // a token confined to another repository
+    expect(
+      await canWriteRepository(
+        product,
+        repo,
+        db,
+        minted(["refs/heads/halcyon/**"], "repo-2"),
+      ),
+    ).toBe(false);
+    // a read token
+    expect(
+      await canWriteRepository(product, repo, db, {
+        ...minted(["refs/heads/halcyon/**"]),
+        permission: "read",
+      }),
+    ).toBe(false);
+  });
+
+  test("a revoked grant (none active) reads and writes nothing", async () => {
+    __setOrganizationsForUser(product, []);
+    const db = makeDb({});
+    expect(await canReadRepository(product, repo, db)).toBe(false);
+    expect(
+      await canWriteRepository(
+        product,
+        repo,
+        db,
+        minted(["refs/heads/halcyon/**"]),
+      ),
+    ).toBe(false);
   });
 });
