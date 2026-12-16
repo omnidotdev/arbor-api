@@ -57,6 +57,10 @@ A repository may define conventions for agents in a root `AGENTS.md`. `get_agent
 
 Arbor recognizes `AGENTS.md` only, not vendor-specific filenames, and reads it from the repository root. A repository that defines none gets `present: false`, which is a normal answer rather than an error.
 
+### Working without a clone
+
+`commit_files` writes one commit of whole-file changes (at most 100 files, 1 MB each) to a branch. Pass `expectedHeadSha` to add to an existing branch, refused if the branch moved since, or `baseSha` to create the branch from that commit, refused if it exists. The token must hold the branch and every path, and the repository's storage limits apply as they do to a push; a commit emits `arbor.repository.pushed`. It is authored as the token's user, with an `Arbor-Agent` trailer for an agent token. `close_pull_request` closes a pull request, `get_change` returns a change with its verification checks and their verdict, and `create_change` takes a `pullRequestId` in the stack's repository. Reporting a check, over MCP or GraphQL, emits `arbor.verification_check.reported`.
+
 ## Workspace repositories for Omni products
 
 An Omni product keeps what it produces for a workspace in a repository the workspace owns. Its service user (see `src/lib/auth/serviceUsers.ts`, `actsForMembers`) calls `createWorkspaceRepository` with a member's own access token in the `X-Arbor-Member-Token` header. The member must belong to the workspace; the repository is created as if the member created it (owned by the workspace's organization, cloned at `<member>/<slug>`), and the product is added as a `write` collaborator on that repository only. Workspace members reach it through normal organization access, and an admin can revoke the product by removing the collaborator. The call is idempotent per workspace and slug.
@@ -116,6 +120,14 @@ bun db:backfill-site-visibility --apply   # write
 ```
 
 The workspace plan's private-repository limit is not applied to this migration. Fractal builds clone with read tokens minted for each repository and workspace, so a build keeps working when its repository turns private.
+
+### Product repository grants
+
+A first-party product that works in repositories a workspace already has (today Halcyon) is granted them one at a time by a workspace administrator, rather than holding write as a collaborator. Its service user definition sets `memberTokenAudience` (the product's API, the audience a relayed member token must carry) and `productGrantRefPatterns` (the only branches it may write, `refs/heads/halcyon/**` for Halcyon). With its own token and a member's token in `X-Arbor-Member-Token`, the product lists the repositories the member administers (`productEligibleRepositories`), grants one (`grantRepositoryToProduct`, idempotent), and turns landing on or off (`setProductGrantLanding`). The product or a repository administrator revokes a grant (`revokeProductRepositoryGrant`), and administrators see a repository's grants (`repositoryProductGrants`). Grants emit `arbor.product_grant.created` and `arbor.product_grant.revoked`.
+
+An active grant makes the repository readable to the product. The product's own token is read-only, and it writes only with a one-hour job token from `mintProductRepositoryToken(repositoryId, permission)`, confined to that repository and the grant's branches. A job token cannot mint another, revoking the grant deletes the repository's live job tokens, and expired ones are deleted every 15 minutes. GraphQL write checks never count a grant, so a product writes only over git and MCP, within its branches.
+
+A product lands its own change only through the MCP `merge_change` tool, and only when all of these hold: landing is on for its grant, the change's head is one of the job token's branches and still points at the change's commit, at least one required check ran and every required check passed, and the base branch's protection rules allow it (the product's own approval never counts). It never reports checks itself. The database-backed tests for grants, job tokens and landing run when `PRODUCT_GRANT_TEST_DATABASE_URL` points at a throwaway database (its tables are truncated).
 
 ## Dev commands
 
