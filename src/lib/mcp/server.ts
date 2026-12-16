@@ -1465,22 +1465,26 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       annotations: { readOnlyHint: false },
     },
     async ({ changeId }) => {
-      const change = await dbPool.query.changeTable.findFirst({
-        where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
-        columns: {
-          id: true,
-          repositoryId: true,
-          headBranch: true,
-          commitSha: true,
-          pullRequestId: true,
-        },
-        with: {
-          stack: { columns: { baseBranch: true } },
-          repository: {
-            columns: { slug: true, ownerId: true, organizationId: true },
+      const loadChange = () =>
+        dbPool.query.changeTable.findFirst({
+          where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
+          columns: {
+            id: true,
+            repositoryId: true,
+            headBranch: true,
+            commitSha: true,
+            pullRequestId: true,
+            createdAt: true,
+            updatedAt: true,
           },
-        },
-      });
+          with: {
+            stack: { columns: { baseBranch: true } },
+            repository: {
+              columns: { slug: true, ownerId: true, organizationId: true },
+            },
+          },
+        });
+      const change = await loadChange();
 
       if (!change?.stack || !change.repository)
         return errorResult("Change not found or not writable");
@@ -1492,34 +1496,45 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           return errorResult("Change not found or not writable");
 
         const repository = change.repository;
-        const refusal = await grantedLandingRefusal({
-          user: caller.user,
-          scope: caller.scope,
-          change: {
-            id: change.id,
-            repositoryId: change.repositoryId,
-            headBranch: change.headBranch,
-            commitSha: change.commitSha,
-            pullRequestId: change.pullRequestId,
-            baseBranch: change.stack.baseBranch,
-          },
-          db: dbPool,
-          resolveBranchTip: async (branch) => {
-            const owner = await resolveStorageOwner(repository, dbPool);
-            return owner
-              ? gitService.resolveRef(
-                  owner,
-                  repository.slug,
-                  `refs/heads/${branch}`,
-                )
-              : null;
-          },
-        });
-        if (refusal) return errorResult(GRANTED_LANDING_MESSAGES[refusal]);
+        // Read fresh each time, so the recheck sees a moved head or a
+        // revoked grant
+        const decide = async () => {
+          const current = await loadChange();
+          if (!current?.stack) return GRANTED_LANDING_MESSAGES["not-granted"];
+          const refusal = await grantedLandingRefusal({
+            user: caller.user,
+            scope: caller.scope,
+            change: {
+              id: current.id,
+              repositoryId: current.repositoryId,
+              headBranch: current.headBranch,
+              commitSha: current.commitSha,
+              pullRequestId: current.pullRequestId,
+              baseBranch: current.stack.baseBranch,
+              createdAt: current.createdAt,
+              updatedAt: current.updatedAt,
+            },
+            db: dbPool,
+            resolveBranchTip: async (branch) => {
+              const owner = await resolveStorageOwner(repository, dbPool);
+              return owner
+                ? gitService.resolveRef(
+                    owner,
+                    repository.slug,
+                    `refs/heads/${branch}`,
+                  )
+                : null;
+            },
+          });
+          return refusal ? GRANTED_LANDING_MESSAGES[refusal] : null;
+        };
+
+        const refusal = await decide();
+        if (refusal) return errorResult(refusal);
 
         return jsonResult(
           await stackService.mergeChange(changeId, caller.user.id, {
-            requireRequiredCheck: true,
+            granted: { productUserId: caller.user.id, recheck: decide },
           }),
         );
       }
@@ -1577,6 +1592,13 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           .optional()
           .describe("Machine-readable result summary"),
         detailsUrl: z.string().optional().describe("Link to full results"),
+        commitSha: z
+          .string()
+          .regex(/^[0-9a-f]{40}$/)
+          .optional()
+          .describe(
+            "The commit the check ran against. A connected product's change lands only on checks of its own commit",
+          ),
       },
       annotations: { readOnlyHint: false },
     },
@@ -1588,6 +1610,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       required,
       summary,
       detailsUrl,
+      commitSha,
     }) => {
       const change = await dbPool.query.changeTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
@@ -1616,6 +1639,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             ...(required !== undefined ? { required } : {}),
             summary: summary ?? null,
             detailsUrl: detailsUrl ?? null,
+            commitSha: commitSha ?? null,
           })
           .onConflictDoUpdate({
             target: [
@@ -1628,6 +1652,8 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
               ...(required !== undefined ? { required } : {}),
               summary: summary ?? null,
               detailsUrl: detailsUrl ?? null,
+              // A re-report is of the commit it names, or of none
+              commitSha: commitSha ?? null,
               updatedAt: new Date().toISOString(),
             },
           })

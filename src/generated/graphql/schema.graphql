@@ -4467,6 +4467,9 @@ input VerificationCheckFilter {
   """Filter by the object’s `updatedAt` field."""
   updatedAt: DatetimeFilter
 
+  """Filter by the object’s `commitSha` field."""
+  commitSha: StringFilter
+
   """Filter by the object’s `change` relation."""
   change: ChangeFilter
 
@@ -4504,6 +4507,7 @@ input VerificationCheckDistinctCountAggregateFilter {
   detailsUrl: BigIntFilter
   createdAt: BigIntFilter
   updatedAt: BigIntFilter
+  commitSha: BigIntFilter
 }
 
 """A filter to be used against aggregates of `Change` object types."""
@@ -6863,6 +6867,7 @@ type VerificationCheck implements Node {
   detailsUrl: String
   createdAt: Datetime!
   updatedAt: Datetime!
+  commitSha: String
 
   """Reads a single `Change` that is related to this `VerificationCheck`."""
   change: Change
@@ -6916,6 +6921,9 @@ type VerificationCheckDistinctCountAggregates {
 
   """Distinct count of updatedAt across the matching connection"""
   updatedAt: BigInt
+
+  """Distinct count of commitSha across the matching connection"""
+  commitSha: BigInt
 }
 
 """Grouping methods for `VerificationCheck` for usage during aggregation."""
@@ -6933,6 +6941,7 @@ enum VerificationCheckGroupBy {
   UPDATED_AT
   UPDATED_AT_TRUNCATED_TO_HOUR
   UPDATED_AT_TRUNCATED_TO_DAY
+  COMMIT_SHA
 }
 
 """Conditions for `VerificationCheck` aggregates."""
@@ -7029,6 +7038,9 @@ input VerificationCheckCondition {
 
   """Checks for equality with the object’s `updatedAt` field."""
   updatedAt: Datetime
+
+  """Checks for equality with the object’s `commitSha` field."""
+  commitSha: String
 }
 
 """Methods to use when ordering `VerificationCheck`."""
@@ -7056,6 +7068,8 @@ enum VerificationCheckOrderBy {
   CREATED_AT_DESC
   UPDATED_AT_ASC
   UPDATED_AT_DESC
+  COMMIT_SHA_ASC
+  COMMIT_SHA_DESC
 }
 
 """A `Change` edge in the connection."""
@@ -7385,6 +7399,8 @@ enum ChangeOrderBy {
   VERIFICATION_CHECKS_DISTINCT_COUNT_CREATED_AT_DESC
   VERIFICATION_CHECKS_DISTINCT_COUNT_UPDATED_AT_ASC
   VERIFICATION_CHECKS_DISTINCT_COUNT_UPDATED_AT_DESC
+  VERIFICATION_CHECKS_DISTINCT_COUNT_COMMIT_SHA_ASC
+  VERIFICATION_CHECKS_DISTINCT_COUNT_COMMIT_SHA_DESC
 }
 
 """A `MergeQueueEntry` edge in the connection."""
@@ -13626,55 +13642,6 @@ input PullRequestCommentInput {
   updatedAt: Datetime
 }
 
-"""The output of our create `VerificationCheck` mutation."""
-type CreateVerificationCheckPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `VerificationCheck` that was created by this mutation."""
-  verificationCheck: VerificationCheck
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
-}
-
-"""All input for the create `VerificationCheck` mutation."""
-input CreateVerificationCheckInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-
-  """The `VerificationCheck` to be created by this mutation."""
-  verificationCheck: VerificationCheckInput!
-}
-
-"""An input for mutations affecting `VerificationCheck`"""
-input VerificationCheckInput {
-  rowId: UUID
-  changeId: UUID!
-  name: String!
-  category: String
-  status: String
-  required: Boolean
-  summary: String
-  detailsUrl: String
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our create `RepositoryRelationship` mutation."""
 type CreateRepositoryRelationshipPayload {
   """
@@ -13774,6 +13741,56 @@ input ChangeInput {
   pullRequestId: UUID
   createdAt: Datetime
   updatedAt: Datetime
+}
+
+"""The output of our create `VerificationCheck` mutation."""
+type CreateVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was created by this mutation."""
+  verificationCheck: VerificationCheck
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the create `VerificationCheck` mutation."""
+input CreateVerificationCheckInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` to be created by this mutation."""
+  verificationCheck: VerificationCheckInput!
+}
+
+"""An input for mutations affecting `VerificationCheck`"""
+input VerificationCheckInput {
+  rowId: UUID
+  changeId: UUID!
+  name: String!
+  category: String
+  status: String
+  required: Boolean
+  summary: String
+  detailsUrl: String
+  createdAt: Datetime
+  updatedAt: Datetime
+  commitSha: String
 }
 
 """The output of our create `Project` mutation."""
@@ -14865,58 +14882,6 @@ input PullRequestCommentPatch {
   updatedAt: Datetime
 }
 
-"""The output of our update `VerificationCheck` mutation."""
-type UpdateVerificationCheckPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `VerificationCheck` that was updated by this mutation."""
-  verificationCheck: VerificationCheck
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
-}
-
-"""All input for the `updateVerificationCheck` mutation."""
-input UpdateVerificationCheckInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-
-  """
-  An object where the defined keys will be set on the `VerificationCheck` being updated.
-  """
-  patch: VerificationCheckPatch!
-}
-
-"""
-Represents an update to a `VerificationCheck`. Fields that are set will be updated.
-"""
-input VerificationCheckPatch {
-  name: String
-  category: String
-  status: String
-  required: Boolean
-  summary: String
-  detailsUrl: String
-  createdAt: Datetime
-  updatedAt: Datetime
-}
-
 """The output of our update `RepositoryRelationship` mutation."""
 type UpdateRepositoryRelationshipPayload {
   """
@@ -15018,6 +14983,59 @@ input ChangePatch {
   status: String
   createdAt: Datetime
   updatedAt: Datetime
+}
+
+"""The output of our update `VerificationCheck` mutation."""
+type UpdateVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was updated by this mutation."""
+  verificationCheck: VerificationCheck
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the `updateVerificationCheck` mutation."""
+input UpdateVerificationCheckInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+
+  """
+  An object where the defined keys will be set on the `VerificationCheck` being updated.
+  """
+  patch: VerificationCheckPatch!
+}
+
+"""
+Represents an update to a `VerificationCheck`. Fields that are set will be updated.
+"""
+input VerificationCheckPatch {
+  name: String
+  category: String
+  status: String
+  required: Boolean
+  summary: String
+  detailsUrl: String
+  createdAt: Datetime
+  updatedAt: Datetime
+  commitSha: String
 }
 
 """The output of our update `Project` mutation."""
@@ -15701,40 +15719,6 @@ input DeletePullRequestCommentInput {
   rowId: UUID!
 }
 
-"""The output of our delete `VerificationCheck` mutation."""
-type DeleteVerificationCheckPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `VerificationCheck` that was deleted by this mutation."""
-  verificationCheck: VerificationCheck
-  deletedVerificationCheckId: ID
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `VerificationCheck`. May be used by Relay 1."""
-  verificationCheckEdge(
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): VerificationCheckEdge
-}
-
-"""All input for the `deleteVerificationCheck` mutation."""
-input DeleteVerificationCheckInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-}
-
 """The output of our delete `RepositoryRelationship` mutation."""
 type DeleteRepositoryRelationshipPayload {
   """
@@ -15795,6 +15779,40 @@ type DeleteChangePayload {
 
 """All input for the `deleteChange` mutation."""
 input DeleteChangeInput {
+  """
+  An arbitrary string value with no semantic meaning. Will be included in the
+  payload verbatim. May be used to track mutations by the client.
+  """
+  clientMutationId: String
+  rowId: UUID!
+}
+
+"""The output of our delete `VerificationCheck` mutation."""
+type DeleteVerificationCheckPayload {
+  """
+  The exact same `clientMutationId` that was provided in the mutation input,
+  unchanged and unused. May be used by a client to track mutations.
+  """
+  clientMutationId: String
+
+  """The `VerificationCheck` that was deleted by this mutation."""
+  verificationCheck: VerificationCheck
+  deletedVerificationCheckId: ID
+
+  """
+  Our root query field type. Allows us to run any query from our mutation payload.
+  """
+  query: Query
+
+  """An edge for our `VerificationCheck`. May be used by Relay 1."""
+  verificationCheckEdge(
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!]! = [PRIMARY_KEY_ASC]
+  ): VerificationCheckEdge
+}
+
+"""All input for the `deleteVerificationCheck` mutation."""
+input DeleteVerificationCheckInput {
   """
   An arbitrary string value with no semantic meaning. Will be included in the
   payload verbatim. May be used to track mutations by the client.
@@ -16938,9 +16956,6 @@ type Query implements Node {
   """Get a single `PullRequestComment`."""
   pullRequestComment(rowId: UUID!): PullRequestComment
 
-  """Get a single `VerificationCheck`."""
-  verificationCheck(rowId: UUID!): VerificationCheck
-
   """Get a single `RepositoryRelationship`."""
   repositoryRelationship(rowId: UUID!): RepositoryRelationship
 
@@ -16949,6 +16964,9 @@ type Query implements Node {
 
   """Get a single `Change`."""
   change(rowId: UUID!): Change
+
+  """Get a single `VerificationCheck`."""
+  verificationCheck(rowId: UUID!): VerificationCheck
 
   """Get a single `Project`."""
   project(rowId: UUID!): Project
@@ -17082,14 +17100,6 @@ type Query implements Node {
     id: ID!
   ): PullRequestComment
 
-  """Reads a single `VerificationCheck` using its globally unique `ID`."""
-  verificationCheckById(
-    """
-    The globally unique `ID` to be used in selecting a single `VerificationCheck`.
-    """
-    id: ID!
-  ): VerificationCheck
-
   """
   Reads a single `RepositoryRelationship` using its globally unique `ID`.
   """
@@ -17113,6 +17123,14 @@ type Query implements Node {
     """The globally unique `ID` to be used in selecting a single `Change`."""
     id: ID!
   ): Change
+
+  """Reads a single `VerificationCheck` using its globally unique `ID`."""
+  verificationCheckById(
+    """
+    The globally unique `ID` to be used in selecting a single `VerificationCheck`.
+    """
+    id: ID!
+  ): VerificationCheck
 
   """Reads a single `Project` using its globally unique `ID`."""
   projectById(
@@ -17722,40 +17740,6 @@ type Query implements Node {
     orderBy: [PullRequestCommentOrderBy!] = [PRIMARY_KEY_ASC]
   ): PullRequestCommentConnection
 
-  """Reads and enables pagination through a set of `VerificationCheck`."""
-  verificationChecks(
-    """Only read the first `n` values of the set."""
-    first: Int
-
-    """Only read the last `n` values of the set."""
-    last: Int
-
-    """
-    Skip the first `n` values from our `after` cursor, an alternative to cursor
-    based pagination. May not be used with `last`.
-    """
-    offset: Int
-
-    """Read all values in the set before (above) this cursor."""
-    before: Cursor
-
-    """Read all values in the set after (below) this cursor."""
-    after: Cursor
-
-    """
-    A condition to be used in determining which values should be returned by the collection.
-    """
-    condition: VerificationCheckCondition
-
-    """
-    A filter to be used in determining which values should be returned by the collection.
-    """
-    filter: VerificationCheckFilter
-
-    """The method to use when ordering `VerificationCheck`."""
-    orderBy: [VerificationCheckOrderBy!] = [PRIMARY_KEY_ASC]
-  ): VerificationCheckConnection
-
   """
   Reads and enables pagination through a set of `RepositoryRelationship`.
   """
@@ -17859,6 +17843,40 @@ type Query implements Node {
     """The method to use when ordering `Change`."""
     orderBy: [ChangeOrderBy!] = [PRIMARY_KEY_ASC]
   ): ChangeConnection
+
+  """Reads and enables pagination through a set of `VerificationCheck`."""
+  verificationChecks(
+    """Only read the first `n` values of the set."""
+    first: Int
+
+    """Only read the last `n` values of the set."""
+    last: Int
+
+    """
+    Skip the first `n` values from our `after` cursor, an alternative to cursor
+    based pagination. May not be used with `last`.
+    """
+    offset: Int
+
+    """Read all values in the set before (above) this cursor."""
+    before: Cursor
+
+    """Read all values in the set after (below) this cursor."""
+    after: Cursor
+
+    """
+    A condition to be used in determining which values should be returned by the collection.
+    """
+    condition: VerificationCheckCondition
+
+    """
+    A filter to be used in determining which values should be returned by the collection.
+    """
+    filter: VerificationCheckFilter
+
+    """The method to use when ordering `VerificationCheck`."""
+    orderBy: [VerificationCheckOrderBy!] = [PRIMARY_KEY_ASC]
+  ): VerificationCheckConnection
 
   """Reads and enables pagination through a set of `Project`."""
   projects(
@@ -18160,14 +18178,6 @@ type Mutation {
     input: CreatePullRequestCommentInput!
   ): CreatePullRequestCommentPayload
 
-  """Creates a single `VerificationCheck`."""
-  createVerificationCheck(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: CreateVerificationCheckInput!
-  ): CreateVerificationCheckPayload
-
   """Creates a single `RepositoryRelationship`."""
   createRepositoryRelationship(
     """
@@ -18183,6 +18193,14 @@ type Mutation {
     """
     input: CreateChangeInput!
   ): CreateChangePayload
+
+  """Creates a single `VerificationCheck`."""
+  createVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: CreateVerificationCheckInput!
+  ): CreateVerificationCheckPayload
 
   """Creates a single `Project`."""
   createProject(
@@ -18312,14 +18330,6 @@ type Mutation {
     input: UpdatePullRequestCommentInput!
   ): UpdatePullRequestCommentPayload
 
-  """Updates a single `VerificationCheck` using a unique key and a patch."""
-  updateVerificationCheck(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: UpdateVerificationCheckInput!
-  ): UpdateVerificationCheckPayload
-
   """
   Updates a single `RepositoryRelationship` using a unique key and a patch.
   """
@@ -18337,6 +18347,14 @@ type Mutation {
     """
     input: UpdateChangeInput!
   ): UpdateChangePayload
+
+  """Updates a single `VerificationCheck` using a unique key and a patch."""
+  updateVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: UpdateVerificationCheckInput!
+  ): UpdateVerificationCheckPayload
 
   """Updates a single `Project` using a unique key and a patch."""
   updateProject(
@@ -18482,14 +18500,6 @@ type Mutation {
     input: DeletePullRequestCommentInput!
   ): DeletePullRequestCommentPayload
 
-  """Deletes a single `VerificationCheck` using a unique key."""
-  deleteVerificationCheck(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: DeleteVerificationCheckInput!
-  ): DeleteVerificationCheckPayload
-
   """Deletes a single `RepositoryRelationship` using a unique key."""
   deleteRepositoryRelationship(
     """
@@ -18505,6 +18515,14 @@ type Mutation {
     """
     input: DeleteChangeInput!
   ): DeleteChangePayload
+
+  """Deletes a single `VerificationCheck` using a unique key."""
+  deleteVerificationCheck(
+    """
+    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
+    """
+    input: DeleteVerificationCheckInput!
+  ): DeleteVerificationCheckPayload
 
   """Deletes a single `Project` using a unique key."""
   deleteProject(

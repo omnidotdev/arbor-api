@@ -1,0 +1,1 @@
+ALTER TABLE "verification_check" ADD COLUMN "commit_sha" text;

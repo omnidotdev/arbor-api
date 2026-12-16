@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { PgSimplifyInflectionPreset } from "@graphile/simplify-inflection";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
@@ -36,6 +37,14 @@ const CREATE_CHECK = `
       input: { verificationCheck: { changeId: $changeId, name: "build", status: "passed" } }
     ) {
       verificationCheck { rowId }
+    }
+  }
+`;
+
+const UPDATE_CHANGE = `
+  mutation ($rowId: UUID!) {
+    updateChange(input: { rowId: $rowId, patch: { commitSha: "${"d".repeat(40)}" } }) {
+      change { rowId }
     }
   }
 `;
@@ -214,6 +223,19 @@ describe.skipIf(!TEST_DATABASE_URL)(
         pullRequestId,
         reviewerId: person.id,
       });
+      expect(allowed.errors).toBeUndefined();
+    });
+
+    test("a product collaborator may not rewrite a change", async () => {
+      const refused = await as(product, UPDATE_CHANGE, { rowId: changeId });
+      expect(refused.errors?.[0]?.message).toBe("Unauthorized");
+      const [row] = await db
+        .select({ commitSha: dbSchema.changeTable.commitSha })
+        .from(dbSchema.changeTable)
+        .where(eq(dbSchema.changeTable.id, changeId));
+      expect(row?.commitSha).toBeNull();
+
+      const allowed = await as(person, UPDATE_CHANGE, { rowId: changeId });
       expect(allowed.errors).toBeUndefined();
     });
   },

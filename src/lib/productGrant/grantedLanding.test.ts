@@ -59,6 +59,8 @@ describe("grantedLandingRefusal refuses before reaching the database", () => {
     commitSha: HEAD,
     pullRequestId: null,
     baseBranch: "master",
+    createdAt: "2026-12-16T00:00:00.000Z",
+    updatedAt: "2026-12-16T00:00:00.000Z",
   };
 
   test("a caller that is not a grantable product", async () => {
@@ -93,6 +95,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
     let member: ResolvedUser;
     let change: LandingChange;
     let tip: string | null;
+    let grantId: string;
 
     /** A job token for the site repository, as `mintProductRepositoryToken` mints */
     const jobScope = (
@@ -113,21 +116,28 @@ describe.skipIf(!TEST_DATABASE_URL)(
         resolveBranchTip: async () => tip,
       });
 
+    // An administrator, signed in to Arbor
     const setLanding = (enabled: boolean) =>
       setProductGrantLanding({
-        observer: halcyon,
-        scope: { permission: "read", repositories: null },
-        memberToken: "member-token",
+        observer: admin,
+        scope: { permission: "write", repositories: null },
+        claimsSource: "identity",
+        organizations: member.organizations,
         repositoryId,
+        grantId,
         enabled,
         db,
-        resolveMember: async () => member,
       });
 
-    const addCheck = (name: string, status: string, required = true) =>
+    const addCheck = (
+      name: string,
+      status: string,
+      required = true,
+      commitSha: string | null = HEAD,
+    ) =>
       db
         .insert(schema.verificationCheckTable)
-        .values({ changeId: change.id, name, status, required });
+        .values({ changeId: change.id, name, status, required, commitSha });
 
     beforeAll(async () => {
       pool = new Pool({ connectionString: TEST_DATABASE_URL });
@@ -214,6 +224,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         emit: async () => {},
       });
       expect(granted.error).toBeNull();
+      grantId = granted.grant!.rowId;
     });
 
     beforeEach(async () => {
@@ -255,6 +266,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
         commitSha: row!.commitSha,
         pullRequestId: row!.pullRequestId,
         baseBranch: "master",
+        createdAt: row!.createdAt,
+        updatedAt: row!.updatedAt,
       };
       tip = HEAD;
     });
@@ -275,6 +288,22 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       // an optional check that passed does not count
       await addCheck("preview", "passed", false);
+      expect(await refusal()).toBe("checks-not-passed");
+    });
+
+    test("counts only checks of the commit that lands", async () => {
+      // passed, but of other code, or naming no commit
+      await addCheck("build", "passed", true, "d".repeat(40));
+      await addCheck("lint", "passed", true, null);
+      expect(await refusal()).toBe("checks-not-passed");
+
+      // one of this commit lands it; the others are of other code and
+      // neither count nor block
+      await addCheck("test", "passed");
+      expect(await refusal()).toBeNull();
+
+      // a failure of this commit blocks
+      await addCheck("e2e", "failed");
       expect(await refusal()).toBe("checks-not-passed");
     });
 
@@ -316,6 +345,30 @@ describe.skipIf(!TEST_DATABASE_URL)(
         state: "approved",
       });
       expect(await refusal()).toBeNull();
+
+      // until the change takes a new commit: the approval was of the old one
+      change = {
+        ...change,
+        updatedAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      expect(await refusal()).toBe("branch-protected");
+    });
+
+    test("an approval from before the change took its commit never counts", async () => {
+      await addCheck("build", "passed");
+      await db.insert(schema.branchProtectionRuleTable).values({
+        repositoryId,
+        refPattern: "master",
+        requiredApprovals: 1,
+      });
+      await db.insert(schema.pullRequestReviewTable).values({
+        pullRequestId: change.pullRequestId!,
+        reviewerId: reviewer.id,
+        state: "approved",
+        submittedAt: new Date(Date.parse(change.createdAt) - 60_000),
+      });
+
+      expect(await refusal()).toBe("branch-protected");
     });
 
     test("refuses when landing is off for the grant", async () => {

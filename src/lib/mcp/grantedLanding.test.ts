@@ -84,6 +84,8 @@ mock.module("lib/db/db", () => ({
           headBranch: "halcyon/site/abcd1234",
           commitSha: HEAD,
           pullRequestId: null,
+          createdAt: "2026-12-16T00:00:00.000Z",
+          updatedAt: "2026-12-16T00:00:00.000Z",
           stack: { baseBranch: "master" },
           repository: {
             slug: "site",
@@ -185,8 +187,26 @@ describe("merge_change for a granted product", () => {
       },
     });
     expect(state.mergeCalls).toEqual([
-      [CHANGE_ID, "user-1", { requireRequiredCheck: true }],
+      [
+        CHANGE_ID,
+        "user-1",
+        { granted: { productUserId: "user-1", recheck: expect.any(Function) } },
+      ],
     ]);
+
+    // mergeChange decides again just before the branch moves, freshly
+    const [, , options] = state.mergeCalls[0] as [
+      string,
+      string,
+      { granted: { recheck: () => Promise<string | null> } },
+    ];
+    const { recheck } = options.granted;
+    expect(await recheck()).toBeNull();
+    state.refusal = "landing-off";
+    expect(await recheck()).toBe(
+      realLanding.GRANTED_LANDING_MESSAGES["landing-off"],
+    );
+    expect(state.landingCalls).toHaveLength(3);
   });
 
   test("a refusal stops the merge with a plain message", async () => {
@@ -237,26 +257,39 @@ describe("report_verification_check", () => {
   test("a granted product may not report a check", async () => {
     const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
 
-    const result = await call(client, "report_verification_check", {
+    const refused = await call(client, "report_verification_check", {
       changeId: CHANGE_ID,
       name: "build",
       status: "passed",
-    });
+    })
+      .then((result) => result.isError)
+      .catch(() => true);
 
-    expect(result.isError).toBe(true);
+    expect(refused).toBe(true);
     expect(state.inserted).toHaveLength(0);
   });
 
-  test("anyone else with write access still may", async () => {
+  test("anyone else with write access still may, naming the commit it ran on", async () => {
     const client = await connect(callerWith(crypto.randomUUID(), JOB_SCOPE));
 
     const result = await call(client, "report_verification_check", {
       changeId: CHANGE_ID,
       name: "build",
       status: "passed",
+      commitSha: HEAD,
     });
 
     expect(result.isError).toBe(false);
-    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted).toEqual([
+      expect.objectContaining({ name: "build", commitSha: HEAD }),
+    ]);
+
+    // without one it records none
+    await call(client, "report_verification_check", {
+      changeId: CHANGE_ID,
+      name: "lint",
+      status: "passed",
+    });
+    expect(state.inserted[1]).toMatchObject({ commitSha: null });
   });
 });
