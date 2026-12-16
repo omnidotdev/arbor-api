@@ -88,7 +88,7 @@ It is idempotent (an unchanged visibility succeeds without a write). Refusals co
 
 Members can move a repository themselves with `transferRepository` (from the repository's settings in Arbor): an owner or admin of the workspace it is in (or the owner of a personal repository) who is also an owner or admin of the target. The move is the same as a product's. Every move keeps the old path in `repository_redirect`, so old links into the previous workspace redirect too: `movedRepository(ownerSlug, repoSlug)` answers where a repository that moved away from a path lives now, only to callers who may read it, and the app redirects old `/@<workspace>/<repo>` links there.
 
-Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at the permission the definition declares (`patPermission`). Fractal has two read-only principals: the shared build reader (`fractal-builds`), whose PAT is the clone credential copied into every project namespace and so reads public repositories only, and the token minter (`fractal-token-minter`), whose PAT stays in Fractal's control plane and is the only credential that mints build read tokens (below). The minter has no Gatekeeper account, so its PAT is the only way to act as it. Like every service user that reaches git while Arbor is pre-launch, its local user id (printed by the mint script) must be on `ARBOR_BETA_WHITELIST_USER_IDS`, since minted tokens act as it.
+Service-user PATs are minted once with `bun db:mint-service-pat <username>`, at the permission the definition declares (`patPermission`). Fractal has one read-only principal, the token minter (`fractal-token-minter`), whose PAT stays in Fractal's control plane and is the only credential that mints build read tokens (below). The minter has no Gatekeeper account, so its PAT is the only way to act as it. Like every service user that reaches git while Arbor is pre-launch, its local user id (printed by the mint script) must be on `ARBOR_BETA_WHITELIST_USER_IDS`, since minted tokens act as it.
 
 ### Build read tokens
 
@@ -115,7 +115,7 @@ bun db:backfill-site-visibility           # dry run
 bun db:backfill-site-visibility --apply   # write
 ```
 
-The workspace plan's private-repository limit is not applied to this migration. Apply it only once Fractal builds clone with minted read tokens: until then they clone with the shared `fractal-builds` token, which reads public repositories only, so a build fails once its repository is private.
+The workspace plan's private-repository limit is not applied to this migration. Fractal builds clone with read tokens minted for each repository and workspace, so a build keeps working when its repository turns private.
 
 ## Dev commands
 

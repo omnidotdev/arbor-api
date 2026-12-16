@@ -143,8 +143,8 @@ describe("mintRepositoryReadToken", () => {
     const cases: Array<[string, ReadTokenMinter | null]> = [
       ["no caller", null],
       [
-        // its token is the clone credential every project namespace holds
-        "the shared build reader",
+        // its token was the clone credential every project namespace held
+        "the retired shared build reader",
         {
           user: {
             id: "fractal-builds-row",
