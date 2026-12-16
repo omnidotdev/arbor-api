@@ -2,17 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { readMemberToken, resolveProductMember } from "lib/auth/memberToken";
 import { setWorkspaceRepositoryVisibility } from "lib/repository";
 
 import type { FieldArgs } from "postgraphile/grafast";
-
-/**
- * Header carrying the member's own access token, as for
- * `createWorkspaceRepository`: a header rather than an input field, so the
- * token never sits in GraphQL variables
- */
-const MEMBER_TOKEN_HEADER = "x-arbor-member-token";
 
 /**
  * `setWorkspaceRepositoryVisibility`: a first-party product (e.g. Keystone)
@@ -87,8 +80,8 @@ const WorkspaceRepositoryVisibilityPlugin = extendSchema(() => ({
             object,
             context,
             setWorkspaceRepositoryVisibility,
-            resolveUserFromToken,
-            MEMBER_TOKEN_HEADER,
+            resolveProductMember,
+            readMemberToken,
           ) =>
             (_$root: any, fieldArgs: FieldArgs) => {
               const $input = fieldArgs.getRaw("input");
@@ -108,14 +101,13 @@ const WorkspaceRepositoryVisibilityPlugin = extendSchema(() => ({
 
                   return await setWorkspaceRepositoryVisibility({
                     observer,
-                    memberToken:
-                      (request as Request | undefined)?.headers
-                        .get(MEMBER_TOKEN_HEADER)
-                        ?.replace(/^Bearer\s+/i, "")
-                        .trim() || null,
+                    memberToken: readMemberToken(
+                      request as Request | undefined,
+                    ),
                     input,
                     db,
-                    resolveMember: (token) => resolveUserFromToken(token),
+                    resolveMember: (token) =>
+                      resolveProductMember(observer, token),
                   });
                 },
               );
@@ -125,8 +117,8 @@ const WorkspaceRepositoryVisibilityPlugin = extendSchema(() => ({
             object,
             context,
             setWorkspaceRepositoryVisibility,
-            resolveUserFromToken,
-            MEMBER_TOKEN_HEADER,
+            resolveProductMember,
+            readMemberToken,
           ],
         ),
       },

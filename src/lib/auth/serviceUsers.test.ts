@@ -4,6 +4,7 @@ import {
   FIRST_PARTY_SERVICE_USERS,
   isServiceUser,
   isServiceUserWith,
+  memberTokenAudienceFor,
 } from "lib/auth/serviceUsers";
 
 const UUID_RE =
@@ -69,12 +70,36 @@ describe("FIRST_PARTY_SERVICE_USERS", () => {
     expect(minter?.actsForMembers).toBe(false);
   });
 
-  test("only the Keystone publisher acts for members", () => {
+  test("only the Keystone publisher and Halcyon act for members", () => {
     expect(
       FIRST_PARTY_SERVICE_USERS.filter((d) => d.actsForMembers).map(
         (d) => d.username,
       ),
-    ).toEqual(["keystone"]);
+    ).toEqual(["keystone", "halcyon"]);
+  });
+
+  test("pins Halcyon to the shared Gatekeeper sub, read-only, with its API as the member token audience", () => {
+    const halcyon = FIRST_PARTY_SERVICE_USERS.find(
+      (d) => d.username === "halcyon",
+    );
+    // Must match gatekeeper-app FIRST_PARTY_SERVICE_USERS halcyon.id
+    expect(halcyon?.identityProviderId).toBe(
+      "02ee38fc-a0c9-4804-b931-535e72bee6fb",
+    );
+    expect(halcyon?.email).toBe("halcyon-forge@omni.dev");
+    expect(halcyon?.patName).toBe("halcyon-forge");
+    expect(halcyon?.patPermission).toBe("read");
+    expect(halcyon?.mintsRepositoryReadTokens).toBe(false);
+    expect(halcyon?.memberTokenAudience).toBe("https://api.halcyon.omni.dev");
+  });
+
+  test("Keystone and the token minter pin no member token audience", () => {
+    for (const username of ["keystone", "fractal-token-minter"]) {
+      expect(
+        FIRST_PARTY_SERVICE_USERS.find((d) => d.username === username)
+          ?.memberTokenAudience,
+      ).toBeNull();
+    }
   });
 
   test("only the dedicated token minter mints repository read tokens", () => {
@@ -124,5 +149,24 @@ describe("isServiceUser", () => {
       expect(isServiceUser(def)).toBe(true);
     }
     expect(isServiceUser({ identityProviderId: "someone" })).toBe(false);
+  });
+});
+
+describe("memberTokenAudienceFor", () => {
+  test("answers the pinned audience, or null for a product without one and anyone else", () => {
+    expect(
+      memberTokenAudienceFor({
+        identityProviderId: "02ee38fc-a0c9-4804-b931-535e72bee6fb",
+      }),
+    ).toBe("https://api.halcyon.omni.dev");
+    expect(
+      memberTokenAudienceFor({
+        identityProviderId: "17362f35-7ff9-44e3-9fd3-99ed4adf36d9",
+      }),
+    ).toBeNull();
+    expect(
+      memberTokenAudienceFor({ identityProviderId: "someone" }),
+    ).toBeNull();
+    expect(memberTokenAudienceFor(null)).toBeNull();
   });
 });

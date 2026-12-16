@@ -56,6 +56,14 @@ export interface ServiceUserDef {
    * holding it could mint for every workspace
    */
   mintsRepositoryReadTokens: boolean;
+  /**
+   * The only audience a member token this product presents (in
+   * `X-Arbor-Member-Token`) is accepted with: the product's own API, so a
+   * token a member signed in to some other Omni product with cannot be
+   * relayed through this one. Verified as a Gatekeeper JWT, failing closed.
+   * `null` keeps the userinfo check alone (no audience pinned)
+   */
+  memberTokenAudience: string | null;
 }
 
 /**
@@ -79,6 +87,7 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patPermission: "write",
     actsForMembers: true,
     mintsRepositoryReadTokens: false,
+    memberTokenAudience: null,
   },
   {
     // Fractal's read-token minter. The platform's control plane alone holds
@@ -99,6 +108,25 @@ export const FIRST_PARTY_SERVICE_USERS: ServiceUserDef[] = [
     patPermission: "read",
     actsForMembers: false,
     mintsRepositoryReadTokens: true,
+    memberTokenAudience: null,
+  },
+  {
+    // Halcyon's forge principal. Halcyon opens pull requests with fixes in a
+    // workspace repository an admin of it granted to Halcyon, through
+    // short-lived tokens minted per repository. Its own PAT is read-only and
+    // reaches no private repository by itself. A member token it relays must
+    // have been issued to Halcyon's API. The identityProviderId is the
+    // Gatekeeper sub the gatekeeper-app service-user seed pins for
+    // halcyon-forge@omni.dev
+    identityProviderId: "02ee38fc-a0c9-4804-b931-535e72bee6fb",
+    username: "halcyon",
+    name: "Halcyon",
+    email: "halcyon-forge@omni.dev",
+    patName: "halcyon-forge",
+    patPermission: "read",
+    actsForMembers: true,
+    mintsRepositoryReadTokens: false,
+    memberTokenAudience: "https://api.halcyon.omni.dev",
   },
 ];
 
@@ -124,3 +152,16 @@ export const isServiceUser = (user: { identityProviderId: string }): boolean =>
   FIRST_PARTY_SERVICE_USERS.some(
     (def) => def.identityProviderId === user.identityProviderId,
   );
+
+/**
+ * The audience a member token presented by this service user must carry, or
+ * null when its definition pins none (or it is no service user at all)
+ */
+export const memberTokenAudienceFor = (
+  user: { identityProviderId: string } | null,
+): string | null =>
+  (user &&
+    FIRST_PARTY_SERVICE_USERS.find(
+      (def) => def.identityProviderId === user.identityProviderId,
+    )?.memberTokenAudience) ??
+  null;
