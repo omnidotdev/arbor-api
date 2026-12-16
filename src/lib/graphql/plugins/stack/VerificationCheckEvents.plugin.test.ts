@@ -65,9 +65,11 @@ const CREATE = `
   }
 `;
 
+const COMMIT = "c".repeat(40);
+
 const UPDATE = `
   mutation Update($rowId: UUID!, $status: String!) {
-    updateVerificationCheck(input: { rowId: $rowId, patch: { status: $status } }) {
+    updateVerificationCheck(input: { rowId: $rowId, patch: { status: $status, commitSha: "${COMMIT}" } }) {
       verificationCheck { rowId status }
     }
   }
@@ -197,6 +199,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
             name: "build",
             status: "running",
             required: true,
+            commitSha: null,
           },
           organizationId: repository.ownerId,
           subject: changeId,
@@ -208,9 +211,11 @@ describe.skipIf(!TEST_DATABASE_URL)(
       await settle();
 
       expect(emitted).toHaveLength(2);
+      // the commit a check names over GraphQL travels with its event
       expect(emitted[1]?.data as object).toMatchObject({
         checkId: rowId,
         status: "passed",
+        commitSha: COMMIT,
       });
     });
 

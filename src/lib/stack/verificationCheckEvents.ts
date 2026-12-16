@@ -17,6 +17,8 @@ interface ReportedCheck {
   name: string;
   status: string;
   required: boolean;
+  /** The commit the check ran against, when the reporter named one */
+  commitSha: string | null;
 }
 
 interface CheckRepository {
@@ -38,6 +40,7 @@ export const verificationCheckReportedEvent = (
     name: check.name,
     status: check.status,
     required: check.required,
+    commitSha: check.commitSha,
   },
   organizationId: repository.organizationId || repository.ownerId,
   subject: check.changeId,
@@ -61,6 +64,7 @@ export const emitVerificationCheckReported = async (
         name: true,
         status: true,
         required: true,
+        commitSha: true,
       },
       with: {
         change: {

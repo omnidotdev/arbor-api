@@ -314,6 +314,7 @@ describe("report_verification_check", () => {
           name: "build",
           status: "passed",
           required: true,
+          commitSha: HEAD,
         },
         organizationId: "owner-1",
         subject: CHANGE_ID,

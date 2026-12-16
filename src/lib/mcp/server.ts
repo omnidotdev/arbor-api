@@ -1659,6 +1659,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             name: verificationCheckTable.name,
             status: verificationCheckTable.status,
             required: verificationCheckTable.required,
+            commitSha: verificationCheckTable.commitSha,
           });
 
         if (!row) return errorResult("Failed to report verification check");
