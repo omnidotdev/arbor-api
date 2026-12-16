@@ -20,7 +20,7 @@ import {
   repositoryBlastRadius,
 } from "lib/dependencies";
 import { isWithinLimit } from "lib/entitlements";
-import { gitService } from "lib/git";
+import { gitService, resolveStorageOwner } from "lib/git";
 import {
   CommitFilesError,
   MAX_COMMIT_FILES,
@@ -39,6 +39,10 @@ import {
 } from "lib/graphql/plugins/authorization/constants";
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
 import { classifyRequiredChecks } from "lib/mergeQueue/queueGate";
+import {
+  GRANTED_LANDING_MESSAGES,
+  grantedLandingRefusal,
+} from "lib/productGrant/grantedLanding";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 import { createRepository } from "lib/repository";
@@ -1463,12 +1467,62 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ changeId }) => {
       const change = await dbPool.query.changeTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
-        columns: { id: true, repositoryId: true },
-        with: { stack: { columns: { baseBranch: true } } },
+        columns: {
+          id: true,
+          repositoryId: true,
+          headBranch: true,
+          commitSha: true,
+          pullRequestId: true,
+        },
+        with: {
+          stack: { columns: { baseBranch: true } },
+          repository: {
+            columns: { slug: true, ownerId: true, organizationId: true },
+          },
+        },
       });
 
-      if (!change?.stack)
+      if (!change?.stack || !change.repository)
         return errorResult("Change not found or not writable");
+
+      // A granted product never holds the base branch; it lands its own
+      // change only through the checks-gated path, whatever its scope
+      if (grantableProductFor(caller.user)) {
+        if (!(await gateWriteByRepositoryId(caller, change.repositoryId)))
+          return errorResult("Change not found or not writable");
+
+        const repository = change.repository;
+        const refusal = await grantedLandingRefusal({
+          user: caller.user,
+          scope: caller.scope,
+          change: {
+            id: change.id,
+            repositoryId: change.repositoryId,
+            headBranch: change.headBranch,
+            commitSha: change.commitSha,
+            pullRequestId: change.pullRequestId,
+            baseBranch: change.stack.baseBranch,
+          },
+          db: dbPool,
+          resolveBranchTip: async (branch) => {
+            const owner = await resolveStorageOwner(repository, dbPool);
+            return owner
+              ? gitService.resolveRef(
+                  owner,
+                  repository.slug,
+                  `refs/heads/${branch}`,
+                )
+              : null;
+          },
+        });
+        if (refusal) return errorResult(GRANTED_LANDING_MESSAGES[refusal]);
+
+        return jsonResult(
+          await stackService.mergeChange(changeId, caller.user.id, {
+            requireRequiredCheck: true,
+          }),
+        );
+      }
 
       // Merging advances the stack's base branch in-process, so it is gated on
       // the credential's ref scope as well as write access: a token confined to
@@ -1541,6 +1595,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       });
 
       if (!change) return errorResult("Change not found or not writable");
+
+      // A granted product lands its own changes once checks pass, so it may
+      // never report one: its checks come from the repository's own CI
+      if (grantableProductFor(caller.user))
+        return errorResult("This credential may not report checks");
 
       const gate = await gateWriteByRepositoryId(caller, change.repositoryId);
       if (!gate) return errorResult("Change not found or not writable");

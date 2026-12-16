@@ -4,6 +4,7 @@ import { evaluateBranchProtection } from "lib/branchProtection/branchProtection"
 import { dbPool } from "lib/db/db";
 import { changeTable, stackTable } from "lib/db/schema";
 import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import { classifyRequiredChecks } from "lib/mergeQueue/queueGate";
 import events from "lib/providers";
 import { extractIssueReferences } from "lib/references/issueReferences";
 
@@ -46,6 +47,14 @@ type MergeChangeErrorReason =
  *   that landing is fast-forward only (a diverged base is refused instead)
  */
 type MergeMode = "fast-forward" | "merge-commit";
+
+interface MergeChangeOptions {
+  /**
+   * Refuse a change with no required checks, rather than treating it as
+   * vacuously verified. Set for a granted product's landing
+   */
+  requireRequiredCheck?: boolean;
+}
 
 /**
  * Outcome of attempting to merge a change.
@@ -155,6 +164,7 @@ export const stackService = {
   async mergeChange(
     changeId: string,
     actorUserId: string,
+    { requireRequiredCheck = false }: MergeChangeOptions = {},
   ): Promise<MergeChangeOutcome> {
     const change = await dbPool.query.changeTable.findFirst({
       where: (table, { eq }) => eq(table.id, changeId),
@@ -180,6 +190,24 @@ export const stackService = {
         reason: "not-mergeable",
         blockingChecks: mergeability.blockingChecks,
       };
+    }
+
+    // A landing with no human in the loop also needs at least one required
+    // check, so a repository with none never counts as verified
+    if (requireRequiredCheck) {
+      const checks = await dbPool.query.verificationCheckTable.findMany({
+        where: (table, { eq }) => eq(table.changeId, changeId),
+        columns: { status: true, required: true },
+      });
+      if (
+        classifyRequiredChecks(checks, { requireAtLeastOne: true }) !== "passed"
+      ) {
+        return {
+          ok: false,
+          reason: "not-mergeable",
+          blockingChecks: ["at least one required check must pass"],
+        };
+      }
     }
 
     // Gate on the target branch's protection rules (per-branch policy on top of

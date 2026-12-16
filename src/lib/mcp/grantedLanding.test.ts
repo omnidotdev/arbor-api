@@ -1,0 +1,262 @@
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+/**
+ * A granted product's `merge_change` always takes the checks-gated path
+ * (lib/productGrant/grantedLanding.ts, tested against Postgres there), and a
+ * product never reports its own checks. Driven through a real MCP client; the
+ * landing decision, the merge and the database are stubbed at their modules
+ */
+
+const HALCYON_SUB = "02ee38fc-a0c9-4804-b931-535e72bee6fb";
+const REPO_ID = "11111111-1111-4111-8111-111111111111";
+const CHANGE_ID = "33333333-3333-4333-8333-333333333333";
+const HEAD = "c".repeat(40);
+
+const state = {
+  canWrite: true,
+  refusal: null as string | null,
+  landingCalls: [] as Record<string, unknown>[],
+  mergeCalls: [] as unknown[][],
+  inserted: [] as Record<string, unknown>[],
+};
+
+const realGit: typeof import("lib/git") = await import(
+  `../git/index.ts?real=${"mcpGrantedLanding"}`
+);
+const realLanding: typeof import("lib/productGrant/grantedLanding") =
+  await import(`../productGrant/grantedLanding.ts?real=${"mcpGrantedLanding"}`);
+const realStack: typeof import("lib/stack") = await import(
+  `../stack/index.ts?real=${"mcpGrantedLanding"}`
+);
+
+mock.module("lib/git", () => ({
+  ...realGit,
+  canReadRepository: async () => true,
+  canWriteRepository: async () => state.canWrite,
+  resolveStorageOwner: async () => "acme",
+  repositoryService: {},
+  gitService: { resolveRef: async () => HEAD },
+}));
+
+mock.module("lib/productGrant/grantedLanding", () => ({
+  ...realLanding,
+  grantedLandingRefusal: async (args: Record<string, unknown>) => {
+    state.landingCalls.push(args);
+    return state.refusal;
+  },
+}));
+
+mock.module("lib/stack", () => ({
+  ...realStack,
+  stackService: {
+    ...realStack.stackService,
+    mergeChange: async (...args: unknown[]) => {
+      state.mergeCalls.push(args);
+      return {
+        ok: true,
+        changeId: CHANGE_ID,
+        mode: "fast-forward",
+        recordedTargetOid: HEAD,
+        deferred: false,
+      };
+    },
+  },
+}));
+
+mock.module("lib/db/db", () => ({
+  dbPool: {
+    query: {
+      repositoryTable: {
+        findFirst: async () => ({
+          id: REPO_ID,
+          visibility: "private",
+          ownerId: "owner-1",
+          organizationId: null,
+        }),
+      },
+      changeTable: {
+        findFirst: async () => ({
+          id: CHANGE_ID,
+          repositoryId: REPO_ID,
+          headBranch: "halcyon/site/abcd1234",
+          commitSha: HEAD,
+          pullRequestId: null,
+          stack: { baseBranch: "master" },
+          repository: {
+            slug: "site",
+            ownerId: "owner-1",
+            organizationId: null,
+          },
+        }),
+      },
+    },
+    insert: () => ({
+      values: (values: Record<string, unknown>) => {
+        state.inserted.push(values);
+        return {
+          onConflictDoUpdate: () => ({ returning: async () => [values] }),
+        };
+      },
+    }),
+  },
+}));
+
+const { createArborMcpServer } = await import("./server");
+
+import type { TokenScope } from "lib/auth/tokenScope";
+import type { McpCaller } from "./auth";
+
+const JOB_SCOPE: TokenScope = {
+  permission: "write",
+  repositories: [
+    {
+      repositoryId: REPO_ID,
+      refPatterns: ["refs/heads/halcyon/**"],
+      pathPatterns: null,
+    },
+  ],
+};
+
+const callerWith = (identityProviderId: string, scope: TokenScope) =>
+  ({
+    user: {
+      id: "user-1",
+      identityProviderId,
+      username: "u",
+      email: "u@example.test",
+    },
+    agent: null,
+    scope,
+    organizations: [],
+    claimsSource: "identity",
+  }) as unknown as McpCaller;
+
+const connect = async (caller: McpCaller) => {
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await Promise.all([
+    client.connect(clientTransport),
+    createArborMcpServer(caller).server.connect(serverTransport),
+  ]);
+  return client;
+};
+
+const call = async (
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+) => {
+  const result = (await client.callTool({ name, arguments: args })) as {
+    content: { text?: string }[];
+    isError?: boolean;
+  };
+  return {
+    isError: Boolean(result.isError),
+    text: result.content[0]?.text ?? "",
+  };
+};
+
+beforeEach(() => {
+  state.canWrite = true;
+  state.refusal = null;
+  state.landingCalls = [];
+  state.mergeCalls = [];
+  state.inserted = [];
+});
+
+describe("merge_change for a granted product", () => {
+  test("lands through the checks-gated path, requiring a required check", async () => {
+    const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
+
+    const result = await call(client, "merge_change", { changeId: CHANGE_ID });
+
+    expect(result.isError).toBe(false);
+    expect(state.landingCalls).toHaveLength(1);
+    expect(state.landingCalls[0]).toMatchObject({
+      change: {
+        id: CHANGE_ID,
+        headBranch: "halcyon/site/abcd1234",
+        commitSha: HEAD,
+        baseBranch: "master",
+      },
+    });
+    expect(state.mergeCalls).toEqual([
+      [CHANGE_ID, "user-1", { requireRequiredCheck: true }],
+    ]);
+  });
+
+  test("a refusal stops the merge with a plain message", async () => {
+    state.refusal = "checks-not-passed";
+    const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
+
+    const result = await call(client, "merge_change", { changeId: CHANGE_ID });
+
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("every required check must pass");
+    expect(state.mergeCalls).toHaveLength(0);
+  });
+
+  test("takes the gated path even with a scope that covers the base branch", async () => {
+    state.refusal = "not-granted";
+    const client = await connect(
+      callerWith(HALCYON_SUB, { permission: "write", repositories: null }),
+    );
+
+    expect(
+      (await call(client, "merge_change", { changeId: CHANGE_ID })).isError,
+    ).toBe(true);
+    expect(state.landingCalls).toHaveLength(1);
+    expect(state.mergeCalls).toHaveLength(0);
+  });
+
+  test("a person keeps the ordinary path: write access to the base branch", async () => {
+    const person = crypto.randomUUID();
+
+    const confined = await connect(callerWith(person, JOB_SCOPE));
+    expect(
+      (await call(confined, "merge_change", { changeId: CHANGE_ID })).isError,
+    ).toBe(true);
+
+    const unconfined = await connect(
+      callerWith(person, { permission: "write", repositories: null }),
+    );
+    expect(
+      (await call(unconfined, "merge_change", { changeId: CHANGE_ID })).isError,
+    ).toBe(false);
+
+    expect(state.landingCalls).toHaveLength(0);
+    expect(state.mergeCalls).toEqual([[CHANGE_ID, "user-1"]]);
+  });
+});
+
+describe("report_verification_check", () => {
+  test("a granted product may not report a check", async () => {
+    const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
+
+    const result = await call(client, "report_verification_check", {
+      changeId: CHANGE_ID,
+      name: "build",
+      status: "passed",
+    });
+
+    expect(result.isError).toBe(true);
+    expect(state.inserted).toHaveLength(0);
+  });
+
+  test("anyone else with write access still may", async () => {
+    const client = await connect(callerWith(crypto.randomUUID(), JOB_SCOPE));
+
+    const result = await call(client, "report_verification_check", {
+      changeId: CHANGE_ID,
+      name: "build",
+      status: "passed",
+    });
+
+    expect(result.isError).toBe(false);
+    expect(state.inserted).toHaveLength(1);
+  });
+});
