@@ -128,6 +128,22 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
       description:
         "A change landed, carrying linked issue/task references for Backfeed/Runa",
     },
+    {
+      name: "arbor.verification_check.reported",
+      source: "omni.arbor",
+      description:
+        "A verification check was created or updated on a change (ids and outcome only)",
+    },
+    {
+      name: "arbor.product_grant.created",
+      source: "omni.arbor",
+      description: "A repository was granted to a first-party product",
+    },
+    {
+      name: "arbor.product_grant.revoked",
+      source: "omni.arbor",
+      description: "A first-party product's repository grant was revoked",
+    },
     // shared cross-product contract: registers the validated payload schema
     // (required identity, non-empty handle) Bifrost ingests, not a bare name,
     // plus version 2 carrying the applicant's Gatekeeper id

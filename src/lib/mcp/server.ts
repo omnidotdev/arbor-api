@@ -46,7 +46,7 @@ import {
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 import { createRepository } from "lib/repository";
-import { stackService } from "lib/stack";
+import { stackService, verificationCheckReportedEvent } from "lib/stack";
 import {
   callerMayRead,
   gateCreate,
@@ -1653,9 +1653,19 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
               updatedAt: new Date().toISOString(),
             },
           })
-          .returning({ id: verificationCheckTable.id });
+          .returning({
+            id: verificationCheckTable.id,
+            changeId: verificationCheckTable.changeId,
+            name: verificationCheckTable.name,
+            status: verificationCheckTable.status,
+            required: verificationCheckTable.required,
+          });
 
         if (!row) return errorResult("Failed to report verification check");
+
+        events
+          .emit(verificationCheckReportedEvent(row, gate))
+          .catch((err) => console.warn("[arbor] Event emit failed", err));
 
         return jsonResult({ id: row.id });
       } catch (err) {

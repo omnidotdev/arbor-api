@@ -21,6 +21,7 @@ const state = {
   landingCalls: [] as Record<string, unknown>[],
   mergeCalls: [] as unknown[][],
   inserted: [] as Record<string, unknown>[],
+  emitted: [] as Record<string, unknown>[],
 };
 
 const realGit: typeof import("lib/git") = await import(
@@ -31,6 +32,20 @@ const realLanding: typeof import("lib/productGrant/grantedLanding") =
 const realStack: typeof import("lib/stack") = await import(
   `../stack/index.ts?real=${"mcpGrantedLanding"}`
 );
+
+const realProviders: typeof import("lib/providers") = await import(
+  `../providers/index.ts?real=${"mcpGrantedLanding"}`
+);
+
+mock.module("lib/providers", () => ({
+  ...realProviders,
+  default: {
+    emit: async (event: { type: string; data?: Record<string, unknown> }) => {
+      state.emitted.push(event);
+    },
+  },
+  billing: {},
+}));
 
 mock.module("lib/git", () => ({
   ...realGit,
@@ -99,7 +114,11 @@ mock.module("lib/db/db", () => ({
       values: (values: Record<string, unknown>) => {
         state.inserted.push(values);
         return {
-          onConflictDoUpdate: () => ({ returning: async () => [values] }),
+          onConflictDoUpdate: () => ({
+            returning: async () => [
+              { id: "check-1", required: true, ...values },
+            ],
+          }),
         };
       },
     }),
@@ -168,6 +187,7 @@ beforeEach(() => {
   state.landingCalls = [];
   state.mergeCalls = [];
   state.inserted = [];
+  state.emitted = [];
 });
 
 describe("merge_change for a granted product", () => {
@@ -267,6 +287,7 @@ describe("report_verification_check", () => {
 
     expect(refused).toBe(true);
     expect(state.inserted).toHaveLength(0);
+    expect(state.emitted).toHaveLength(0);
   });
 
   test("anyone else with write access still may, naming the commit it ran on", async () => {
@@ -282,6 +303,21 @@ describe("report_verification_check", () => {
     expect(result.isError).toBe(false);
     expect(state.inserted).toEqual([
       expect.objectContaining({ name: "build", commitSha: HEAD }),
+    ]);
+    expect(state.emitted).toEqual([
+      {
+        type: "arbor.verification_check.reported",
+        data: {
+          checkId: "check-1",
+          changeId: CHANGE_ID,
+          repositoryId: REPO_ID,
+          name: "build",
+          status: "passed",
+          required: true,
+        },
+        organizationId: "owner-1",
+        subject: CHANGE_ID,
+      },
     ]);
 
     // without one it records none

@@ -118,14 +118,19 @@ jobs:
       - name: Verify read authorization
         run: bun run src/scripts/verifyReadAuthorization.ts
 
-      # Last: it truncates every table. Exercises the "Download your data"
-      # export against real rows (workspace scoping, paging, secrets kept out),
-      # which the unit suite skips without a database
       - name: Product grants against Postgres
         run: bun test src/lib/productGrant src/lib/graphql/plugins/productGrant/ProductWriteGuard.plugin.test.ts src/lib/graphql/plugins/authorization/ReviewedCommit.plugin.test.ts
         env:
           PRODUCT_GRANT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
+      - name: Check events against Postgres
+        run: bun test src/lib/graphql/plugins/stack
+        env:
+          CHECK_EVENTS_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      # Last: it truncates every table. Exercises the "Download your data"
+      # export against real rows (workspace scoping, paging, secrets kept out),
+      # which the unit suite skips without a database
       - name: Account export against Postgres
         run: bun test src/routes/accountExport.routes.test.ts
         env:

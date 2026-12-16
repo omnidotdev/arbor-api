@@ -67,7 +67,10 @@ import {
   PullRequestSearchPlugin,
   RepositorySearchPlugin,
 } from "lib/graphql/plugins/search";
-import { StackMutationsPlugin } from "lib/graphql/plugins/stack";
+import {
+  StackMutationsPlugin,
+  VerificationCheckEventsPlugin,
+} from "lib/graphql/plugins/stack";
 import { PullRequestCommentSubscriptionPlugin } from "lib/graphql/plugins/subscriptions";
 import {
   MyTesterApplicationPlugin,
@@ -156,6 +159,8 @@ const graphilePreset: GraphileConfig.Preset = {
     SetPullRequestStatePlugin,
     // Stacked-change mergeability + merge (records intent, defers base advance)
     StackMutationsPlugin,
+    // arbor.verification_check.reported after a GraphQL check write
+    VerificationCheckEventsPlugin,
     // Merge queue: enqueue stacks and run a serial processing pass
     MergeQueueMutationsPlugin,
     // Dependency discovery: reconcile the graph from a repository's manifest
