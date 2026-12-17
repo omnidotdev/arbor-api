@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -24,18 +24,21 @@ const state = {
   emitted: [] as Record<string, unknown>[],
 };
 
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"mcpGrantedLanding"}`
-);
-const realLanding: typeof import("lib/productGrant/grantedLanding") =
-  await import(`../productGrant/grantedLanding.ts?real=${"mcpGrantedLanding"}`);
-const realStack: typeof import("lib/stack") = await import(
-  `../stack/index.ts?real=${"mcpGrantedLanding"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"mcpGrantedLanding"}`)),
+};
+const realLanding: typeof import("lib/productGrant/grantedLanding") = {
+  ...(await import(
+    `../productGrant/grantedLanding.ts?real=${"mcpGrantedLanding"}`
+  )),
+};
+const realStack: typeof import("lib/stack") = {
+  ...(await import(`../stack/index.ts?real=${"mcpGrantedLanding"}`)),
+};
 
-const realProviders: typeof import("lib/providers") = await import(
-  `../providers/index.ts?real=${"mcpGrantedLanding"}`
-);
+const realProviders: typeof import("lib/providers") = {
+  ...(await import(`../providers/index.ts?real=${"mcpGrantedLanding"}`)),
+};
 
 mock.module("lib/providers", () => ({
   ...realProviders,
@@ -80,6 +83,16 @@ mock.module("lib/stack", () => ({
     },
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/providers", () => realProviders);
+  mock.module("lib/git", () => realGit);
+  mock.module("lib/productGrant/grantedLanding", () => realLanding);
+  mock.module("lib/stack", () => realStack);
+});
 
 mock.module("lib/db/db", () => ({
   dbPool: {
