@@ -1,7 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 
 import {
+  Server,
+  ServerCredentials,
+  loadPackageDefinition,
+} from "@grpc/grpc-js";
+import { loadSync } from "@grpc/proto-loader";
+
+import {
+  MAX_COMMIT_FILES,
+  MAX_COMMIT_FILE_BYTES,
+  MAX_COMMIT_TOTAL_BYTES,
+} from "./commitFiles";
+import {
+  CHANNEL_OPTIONS,
+  MAX_GRPC_SEND_BYTES,
   checkArborGitHealth,
+  commitFilesViaBackend,
   createGitServiceClient,
   getArborGitClient,
   isArborGitEnabled,
@@ -166,5 +182,101 @@ describe("receivePackViaBackend confinement mapping", () => {
     expect(init?.refPatterns).toEqual([]);
     expect(init?.pathConfined).toBe(true);
     expect(init?.pathPatterns).toEqual(["src/**"]);
+  });
+});
+
+describe("commitFilesViaBackend message size", () => {
+  test("sends at the limit arbor-git decodes", () => {
+    // arbor-git's MAX_GRPC_MESSAGE_BYTES
+    expect(MAX_GRPC_SEND_BYTES).toBe(32 * 1024 * 1024);
+    expect(CHANNEL_OPTIONS["grpc.max_send_message_length"]).toBe(
+      MAX_GRPC_SEND_BYTES,
+    );
+  });
+
+  test("the largest commit reaches a server at arbor-git's limit", async () => {
+    // A stand-in for arbor-git over the same proto, receiving at its limit
+    const definition = loadSync(
+      path.join(import.meta.dir, "proto", "arbor_git.proto"),
+      {
+        keepCase: false,
+        longs: String,
+        enums: String,
+        defaults: true,
+        oneofs: true,
+      },
+    );
+    const pkg = loadPackageDefinition(definition) as unknown as {
+      arbor: {
+        git: {
+          v1: { GitService: { service: Parameters<Server["addService"]>[0] } };
+        };
+      };
+    };
+    let received = { files: 0, bytes: 0 };
+    const server = new Server({
+      "grpc.max_receive_message_length": MAX_GRPC_SEND_BYTES,
+    });
+    server.addService(pkg.arbor.git.v1.GitService.service, {
+      commitFiles: (
+        call: { request: { files: Array<{ content?: Buffer }> } },
+        callback: (error: null, response: unknown) => void,
+      ) => {
+        received = {
+          files: call.request.files.length,
+          bytes: call.request.files.reduce(
+            (sum, file) => sum + (file.content?.length ?? 0),
+            0,
+          ),
+        };
+        callback(null, { status: "committed", commitOid: "c".repeat(40) });
+      },
+    });
+    const port = await new Promise<number>((resolve, reject) =>
+      server.bindAsync(
+        "127.0.0.1:0",
+        ServerCredentials.createInsecure(),
+        (error, bound) => (error ? reject(error) : resolve(bound)),
+      ),
+    );
+
+    const client = createGitServiceClient(`127.0.0.1:${port}`);
+    try {
+      // Every byte of content and every other file at the longest path
+      const result = await commitFilesViaBackend(client, "o", "r", {
+        branch: "halcyon/site/abcd1234",
+        parentOid: "a".repeat(40),
+        expectedRefOid: null,
+        message: "Update dependencies",
+        author: { name: "Halcyon", email: "halcyon@example.test" },
+        files: [
+          {
+            path: "package-lock.json",
+            content: Buffer.alloc(MAX_COMMIT_FILE_BYTES),
+          },
+          {
+            path: "rest.bin",
+            content: Buffer.alloc(
+              MAX_COMMIT_TOTAL_BYTES -
+                MAX_COMMIT_FILE_BYTES -
+                (MAX_COMMIT_FILES - 2),
+            ),
+          },
+          ...Array.from({ length: MAX_COMMIT_FILES - 2 }, (_, i) => ({
+            path: `long/${i}/${"p".repeat(4096 - `long/${i}/`.length)}`,
+            content: Buffer.from("x"),
+          })),
+        ],
+      });
+
+      expect(result.status).toBe("committed");
+      expect(received).toEqual({
+        files: MAX_COMMIT_FILES,
+        bytes: MAX_COMMIT_TOTAL_BYTES,
+      });
+    } finally {
+      client.close();
+      server.forceShutdown();
+    }
   });
 });

@@ -31,22 +31,23 @@ const jsonRpcError = (
  *
  * Stateless: a fresh McpServer and transport are created per request (no session
  * management), so concurrent callers never share state and the resolved caller
- * is captured directly in each tool closure. A body over `MCP_MAX_BODY_BYTES`
- * is refused unread. Every request is authenticated via its bearer token
- * before any tool can run; unauthenticated requests are rejected with a
- * JSON-RPC error.
+ * is captured directly in each tool closure. Every request is authenticated
+ * via its bearer token (headers only) before its body is read, so an
+ * unauthenticated caller never gets one buffered; unauthenticated requests are
+ * rejected with a JSON-RPC error. A body over `MCP_MAX_BODY_BYTES` is refused
+ * without being read whole.
  */
 const handleMcpRequest = async (incoming: Request): Promise<Response> => {
   try {
-    const request = await readRequestWithin(incoming, MCP_MAX_BODY_BYTES);
-    if (!request)
-      return jsonRpcError(413, JSONRPC_INVALID_REQUEST, "Request too large");
-
-    const caller = await resolveMcpCaller(request);
+    const caller = await resolveMcpCaller(incoming);
 
     if (!caller) {
       return jsonRpcError(401, JSONRPC_UNAUTHORIZED, "Authentication required");
     }
+
+    const request = await readRequestWithin(incoming, MCP_MAX_BODY_BYTES);
+    if (!request)
+      return jsonRpcError(413, JSONRPC_INVALID_REQUEST, "Request too large");
 
     const server = createArborMcpServer(caller);
 

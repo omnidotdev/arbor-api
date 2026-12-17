@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
+import {
+  MAX_COMMIT_FILES,
+  MAX_COMMIT_FILE_BYTES,
+  MAX_COMMIT_TOTAL_BYTES,
+} from "lib/git/commitFiles";
 import { MCP_MAX_BODY_BYTES, readRequestWithin } from "./bodyLimit";
 
 const URL_ = "http://localhost/mcp";
@@ -34,8 +39,45 @@ describe("readRequestWithin", () => {
   });
 
   test("the limit leaves room for the largest commit_files call", () => {
-    // 3 MiB of content is 4 MiB as base64
-    expect(MCP_MAX_BODY_BYTES).toBeGreaterThan(4 * 1024 * 1024);
+    // Every byte of content as base64 (a full-size file and the rest of the
+    // total) and every other file at the longest path allowed
+    const files = [
+      {
+        path: "package-lock.json",
+        content: Buffer.alloc(MAX_COMMIT_FILE_BYTES).toString("base64"),
+        encoding: "base64",
+      },
+      {
+        path: "rest.bin",
+        content: Buffer.alloc(
+          MAX_COMMIT_TOTAL_BYTES -
+            MAX_COMMIT_FILE_BYTES -
+            (MAX_COMMIT_FILES - 2),
+        ).toString("base64"),
+        encoding: "base64",
+      },
+      ...Array.from({ length: MAX_COMMIT_FILES - 2 }, (_, i) => ({
+        path: `long/${i}/${"p".repeat(4096 - `long/${i}/`.length)}`,
+        content: "x",
+      })),
+    ];
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "commit_files",
+        arguments: {
+          owner: "acme",
+          repo: "site",
+          branch: "halcyon/site/abcd1234",
+          baseSha: "a".repeat(40),
+          message: "Update dependencies",
+          files,
+        },
+      },
+    });
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES);
   });
 
   test("refuses an undeclared body once it passes the limit", async () => {

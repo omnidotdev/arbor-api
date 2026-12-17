@@ -37,6 +37,7 @@ const {
   CommitFilesError,
   MAX_COMMIT_FILES,
   MAX_COMMIT_FILE_BYTES,
+  MAX_COMMIT_TOTAL_BYTES,
   branchNameProblem,
   commitFiles,
   commitFilesProblem,
@@ -136,6 +137,44 @@ describe("commitFilesProblem", () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  test("takes a large lockfile, and caps the commit's total", () => {
+    const MIB = 1024 * 1024;
+    expect(MAX_COMMIT_FILE_BYTES).toBe(16 * MIB);
+    expect(MAX_COMMIT_TOTAL_BYTES).toBe(24 * MIB);
+
+    // A full-size file plus the rest of the total is exactly at the cap
+    expect(
+      commitFilesProblem(
+        request({
+          files: [
+            {
+              path: "package-lock.json",
+              content: Buffer.alloc(MAX_COMMIT_FILE_BYTES),
+            },
+            {
+              path: "rest.bin",
+              content: Buffer.alloc(
+                MAX_COMMIT_TOTAL_BYTES - MAX_COMMIT_FILE_BYTES,
+              ),
+            },
+          ],
+        }),
+      ),
+    ).toBeNull();
+
+    // Two full-size files: each within its cap, together over the total
+    expect(
+      commitFilesProblem(
+        request({
+          files: [
+            { path: "a.bin", content: Buffer.alloc(MAX_COMMIT_FILE_BYTES) },
+            { path: "b.bin", content: Buffer.alloc(MAX_COMMIT_FILE_BYTES) },
+          ],
+        }),
+      ),
+    ).toContain(`at most ${MAX_COMMIT_TOTAL_BYTES} bytes`);
   });
 
   test("refuses bad commits, heads, messages and authors", () => {

@@ -24,6 +24,8 @@ import { gitService, resolveStorageOwner } from "lib/git";
 import {
   CommitFilesError,
   MAX_COMMIT_FILES,
+  MAX_COMMIT_FILE_BYTES,
+  MAX_COMMIT_TOTAL_BYTES,
   branchNameProblem,
   commitFiles,
 } from "lib/git/commitFiles";
@@ -72,6 +74,9 @@ const MCP_SERVER_VERSION = "0.1.0";
 /** Default page size for list tools, and the hard ceiling a caller may request */
 const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
+
+/** Bytes in a mebibyte, for sizes in tool descriptions */
+const MIB = 1024 * 1024;
 
 /**
  * The agent instruction file Arbor recognizes.
@@ -1257,7 +1262,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     "commit_files",
     {
       title: "Commit files",
-      description: `Write one commit of whole-file changes to a branch, without a push. Pass expectedHeadSha to add a commit on top of an existing branch's head (refused if the branch has moved since), or baseSha to create the branch from that commit (refused if it exists). Each file carries its full new content (utf8 or base64) or delete: true. At most ${MAX_COMMIT_FILES} files, 1 MB each and 3 MB in all. Requires write access to the branch and to every path`,
+      description: `Write one commit of whole-file changes to a branch, without a push. Pass expectedHeadSha to add a commit on top of an existing branch's head (refused if the branch has moved since), or baseSha to create the branch from that commit (refused if it exists). Each file carries its full new content (utf8 or base64) or delete: true. At most ${MAX_COMMIT_FILES} files, ${MAX_COMMIT_FILE_BYTES / MIB} MiB each and ${MAX_COMMIT_TOTAL_BYTES / MIB} MiB in all. Requires write access to the branch and to every path`,
       inputSchema: {
         owner: z.string().describe("Owner username"),
         repo: z.string().describe("Repository slug"),

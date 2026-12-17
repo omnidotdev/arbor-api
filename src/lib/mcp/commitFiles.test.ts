@@ -115,8 +115,8 @@ mock.module("lib/git/commitFiles", () => ({
 mock.module("lib/git/storage.config", () => ({
   gitStorageConfig: {
     repositoriesPath: "/nonexistent",
-    maxRepoSize: 10 * 1024 * 1024,
-    maxPushSize: 4 * 1024 * 1024,
+    maxRepoSize: 64 * 1024 * 1024,
+    maxPushSize: 32 * 1024 * 1024,
     defaultBranch: "master",
   },
   getRepositoryPath: (owner: string, repo: string) =>
@@ -473,7 +473,9 @@ describe("commit_files", () => {
         files: [
           {
             path: "site/big.bin",
-            content: Buffer.alloc(1024 * 1024 + 1).toString("base64"),
+            content: Buffer.alloc(
+              realCommitFiles.MAX_COMMIT_FILE_BYTES + 1,
+            ).toString("base64"),
             encoding: "base64",
           },
         ],
@@ -482,8 +484,8 @@ describe("commit_files", () => {
     expect(tooBig.isError).toBe(true);
     expect(tooBig.text).toContain("larger than");
 
-    // The repository is near its size limit (10 MiB in this stub)
-    state.repoBytes = 10 * 1024 * 1024 - 10;
+    // The repository is near its size limit (64 MiB in this stub)
+    state.repoBytes = 64 * 1024 * 1024 - 10;
     const full = await call(
       client,
       "commit_files",
@@ -495,6 +497,30 @@ describe("commit_files", () => {
     expect(full.text).toContain("size limit");
 
     expect(state.commitCalls).toHaveLength(0);
+  });
+
+  test("commits a full-size lockfile sent as base64", async () => {
+    const client = await connect();
+    const lockfile = Buffer.alloc(realCommitFiles.MAX_COMMIT_FILE_BYTES, "a");
+
+    const result = await call(
+      client,
+      "commit_files",
+      commitArgs({
+        files: [
+          {
+            path: "site/package-lock.json",
+            content: lockfile.toString("base64"),
+            encoding: "base64",
+          },
+        ],
+      }),
+    );
+
+    expect(result.isError).toBe(false);
+    expect(state.commitCalls[0]?.input.files).toEqual([
+      { path: "site/package-lock.json", content: lockfile },
+    ]);
   });
 
   test("refuses a file with both content and delete, or neither", async () => {

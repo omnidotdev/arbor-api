@@ -1,10 +1,12 @@
 /**
- * Largest MCP request body, in bytes. The largest tool call, `commit_files`
- * at its 3 MiB content cap, is about 4 MiB once base64 encoded; this leaves
- * room for JSON escaping and the envelope while keeping one request from
- * holding much more than that in memory
+ * Largest MCP request body, in bytes (40 MiB). The largest tool call,
+ * `commit_files` at its 24 MiB content cap, is 32 MiB once base64 encoded
+ * (a 16 MiB file alone is about 21.4 MiB); this leaves room for its paths,
+ * JSON escaping of utf8 content and the envelope while keeping one request
+ * from holding much more than that in memory. Only an authenticated caller
+ * gets this far (see `mcp.routes.ts`)
  */
-export const MCP_MAX_BODY_BYTES = 8 * 1024 * 1024;
+export const MCP_MAX_BODY_BYTES = 40 * 1024 * 1024;
 
 /**
  * The request with its body read into memory, or null when the body (declared

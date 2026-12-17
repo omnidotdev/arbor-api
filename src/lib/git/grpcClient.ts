@@ -35,13 +35,22 @@ const loadGitServiceCtor = () => {
 };
 
 /**
- * Reconnect backoff for the backend channel. Capped low so arbor-api recovers
- * within seconds once arbor-git comes back (e.g. both pods rescheduled together)
- * instead of the multi-minute grpc-js default
+ * Largest message sent to arbor-git, in bytes (32 MiB). Matches arbor-git's
+ * decode limit, so the largest CommitFiles request (24 MiB of content plus
+ * its paths, message and envelope) fits
  */
-const CHANNEL_OPTIONS = {
+export const MAX_GRPC_SEND_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Options for the backend channel. Reconnect backoff is capped low so
+ * arbor-api recovers within seconds once arbor-git comes back (e.g. both pods
+ * rescheduled together) instead of the multi-minute grpc-js default, and the
+ * send limit is explicit rather than the grpc-js default
+ */
+export const CHANNEL_OPTIONS = {
   "grpc.initial_reconnect_backoff_ms": 500,
   "grpc.max_reconnect_backoff_ms": 5000,
+  "grpc.max_send_message_length": MAX_GRPC_SEND_BYTES,
 };
 
 /** Create a GitService client for a `host:port` address (insecure, cluster-internal). */
