@@ -23,7 +23,11 @@ type UserUpsertDb = Pick<typeof dbPool, "insert">;
 
 interface UserInfoClaims extends JWTPayload {
   sub: string;
+  /** The person's Omni account name */
+  name?: string;
   preferred_username?: string;
+  /** The person's Omni account photo */
+  picture?: string;
   email?: string;
   [key: string]: unknown;
 }
@@ -204,6 +208,25 @@ const fetchUserInfoClaims = async (
 };
 
 /**
+ * The user row for a person's userinfo claims. Name and photo mirror their
+ * Omni account and refresh on every sign-in, so comments and reviews show the
+ * person (their real name, not their handle) and their current photo
+ */
+export const userFromClaims = (
+  claims: UserInfoClaims & { email: string },
+): InsertUser => {
+  const username = claims.preferred_username ?? claims.email;
+
+  return {
+    identityProviderId: claims.sub,
+    name: claims.name?.trim() || username,
+    username,
+    avatarUrl: claims.picture?.trim() || null,
+    email: claims.email,
+  };
+};
+
+/**
  * Resolve an Arbor user (and their organization claims) from a raw access token.
  *
  * Framework-agnostic core shared by the GraphQL authentication plugin and the
@@ -239,12 +262,7 @@ export const resolveUserFromToken = async (
 
     const organizations = extractOrgClaims(claims);
 
-    const insertedUser: InsertUser = {
-      identityProviderId: claims.sub,
-      name: claims.preferred_username ?? claims.email,
-      username: claims.preferred_username ?? claims.email,
-      email: claims.email,
-    };
+    const insertedUser = userFromClaims({ ...claims, email: claims.email });
 
     const { identityProviderId, ...rest } = insertedUser;
 
