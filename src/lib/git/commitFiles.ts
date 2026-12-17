@@ -29,14 +29,11 @@ import type { CommitFilesStatus } from "./grpcClient";
 /** Most files one commit may change */
 export const MAX_COMMIT_FILES = 100;
 
-/** Largest content one file may carry, in bytes */
-export const MAX_COMMIT_FILE_BYTES = 1024 * 1024;
+/** Largest content one file may carry, in bytes (16 MiB, room for a large lockfile) */
+export const MAX_COMMIT_FILE_BYTES = 16 * 1024 * 1024;
 
-/**
- * Largest content one commit may carry in total, in bytes. Keeps every request
- * inside arbor-git's default 4 MiB message limit with room for the envelope
- */
-export const MAX_COMMIT_TOTAL_BYTES = 3 * 1024 * 1024;
+/** Largest content one commit may carry in total, in bytes (24 MiB) */
+export const MAX_COMMIT_TOTAL_BYTES = 24 * 1024 * 1024;
 
 /** Most commits this process runs at once, across every repository */
 export const MAX_CONCURRENT_COMMITS = 8;
