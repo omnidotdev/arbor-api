@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * `stackService.mergeChange` on a granted product's landing: only required
@@ -59,9 +59,9 @@ const change = {
   },
 };
 
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"grantedMerge"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"grantedMerge"}`)),
+};
 const realProviders: typeof import("lib/providers") = await import(
   `../providers/index.ts?real=${"grantedMerge"}`
 );
@@ -77,6 +77,13 @@ mock.module("lib/git", () => ({
     },
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/providers", () => ({
   ...realProviders,

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * Access gates for the MCP tool surface.
@@ -25,9 +25,9 @@ const state: {
 // carries the real module's other exports: a later file importing any of
 // them still links. Loaded cache-busted so it is the real module even when
 // another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"gates"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"gates"}`)),
+};
 
 mock.module("lib/git", () => ({
   ...realGit,
@@ -35,6 +35,13 @@ mock.module("lib/git", () => ({
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => state.canWrite,
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/db/db", () => ({
   dbPool: {

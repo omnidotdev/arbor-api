@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -69,9 +69,9 @@ const state = {
 // Bun module mocks are process-wide and outlive this file, so each stub
 // carries the real module's other exports. Loaded cache-busted so they are
 // the real modules even when another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"mcpCommitFiles"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"mcpCommitFiles"}`)),
+};
 const realCommitFiles: typeof import("lib/git/commitFiles") = await import(
   `../git/commitFiles.ts?real=${"mcpCommitFiles"}`
 );
@@ -93,6 +93,13 @@ mock.module("lib/git", () => ({
     listBranches: async () => state.branches.map((name) => ({ name })),
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/git/commitFiles", () => ({
   ...realCommitFiles,

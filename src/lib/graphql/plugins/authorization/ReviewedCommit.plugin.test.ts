@@ -28,9 +28,9 @@ const MOVED = "f".repeat(40);
 /** The stubbed head of BRANCH in this test's repository */
 let head: string | null = HARMLESS;
 
-const realGit: typeof import("lib/git") = await import(
-  `../../../git/index.ts?real=${"reviewedCommit"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../../../git/index.ts?real=${"reviewedCommit"}`)),
+};
 mock.module("lib/git", () => ({
   ...realGit,
   gitService: {
@@ -43,6 +43,13 @@ mock.module("lib/git", () => ({
         : realGit.gitService.resolveRef(owner, repo, ref),
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 const { makeSchema } = await import("postgraphile");
 const { createWithPgClient, makePgService } = await import(

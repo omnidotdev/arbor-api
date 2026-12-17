@@ -42,9 +42,9 @@ const merges: unknown[][] = [];
 let landingGate: Promise<void> | null = null;
 
 // Bun module mocks are process-wide, so the stubs keep the real exports
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"expectedCommit"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"expectedCommit"}`)),
+};
 const realProviders: typeof import("lib/providers") = await import(
   `../providers/index.ts?real=${"expectedCommit"}`
 );
@@ -62,6 +62,13 @@ mock.module("lib/git", () => ({
     },
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/providers", () => ({
   ...realProviders,

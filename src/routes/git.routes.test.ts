@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * Route-level authorization tests for the Smart-HTTP git endpoints.
@@ -81,15 +81,18 @@ const noopResult = { success: true, data: new Uint8Array([1, 2, 3]) };
 // carries the real module's other exports: a later file importing any of
 // them still links. Loaded cache-busted so it is the real module even when
 // another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../lib/git/index.ts?real=${"git.routes"}`
-);
-const realEntitlements: typeof import("lib/entitlements") = await import(
-  `../lib/entitlements/index.ts?real=${"git.routes"}`
-);
-const realProviders: typeof import("lib/providers") = await import(
-  `../lib/providers/index.ts?real=${"git.routes"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../lib/git/index.ts?real=${"git.routes"}`)),
+};
+const realEntitlements: typeof import("lib/entitlements") = {
+  ...(await import(`../lib/entitlements/index.ts?real=${"git.routes"}`)),
+};
+const realProviders: typeof import("lib/providers") = {
+  ...(await import(`../lib/providers/index.ts?real=${"git.routes"}`)),
+};
+const realDependencies: typeof import("lib/dependencies") = {
+  ...(await import(`../lib/dependencies/index.ts?real=${"git.routes"}`)),
+};
 
 mock.module("lib/git", () => ({
   ...realGit,
@@ -202,6 +205,16 @@ mock.module("lib/providers", () => ({
   },
   billing: {},
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+  mock.module("lib/dependencies", () => realDependencies);
+  mock.module("lib/entitlements", () => realEntitlements);
+  mock.module("lib/providers", () => realProviders);
+});
 
 mock.module("lib/db/db", () => ({
   dbPool: {
