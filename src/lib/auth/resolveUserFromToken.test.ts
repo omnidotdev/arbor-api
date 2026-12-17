@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
-import { resolveUserFromToken } from "./resolveUserFromToken";
+import { resolveUserFromToken, userFromClaims } from "./resolveUserFromToken";
 
 import type { SelectUser } from "lib/db/schema";
 
@@ -72,5 +72,63 @@ describe("resolveUserFromToken", () => {
     const resolved = await resolveUserFromToken("opaque-claims-source", db);
 
     expect(resolved?.claimsSource).toBe("identity");
+  });
+
+  test("stores the person's Omni name and photo, refreshed on each sign-in", async () => {
+    let written: Record<string, unknown> | undefined;
+    let refreshed: Record<string, unknown> | undefined;
+    const capturing = {
+      insert: () => ({
+        values: (values: Record<string, unknown>) => {
+          written = values;
+          return {
+            onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
+              refreshed = set;
+              return { returning: async () => [user] };
+            },
+          };
+        },
+      }),
+    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: user.identityProviderId,
+        email: user.email,
+        name: "Aurora Westbrook",
+        preferred_username: "aurora",
+        picture: "https://img.omni.dev/u/aurora.jpg",
+      })) as unknown as typeof fetch;
+
+    await resolveUserFromToken("opaque-identity-refresh", capturing);
+
+    expect(written).toMatchObject({
+      name: "Aurora Westbrook",
+      username: "aurora",
+      avatarUrl: "https://img.omni.dev/u/aurora.jpg",
+    });
+    expect(refreshed).toMatchObject({
+      name: "Aurora Westbrook",
+      avatarUrl: "https://img.omni.dev/u/aurora.jpg",
+    });
+  });
+});
+
+describe("userFromClaims", () => {
+  test("falls back to the handle for the name, and to no photo", () => {
+    expect(
+      userFromClaims({
+        sub: "idp-1",
+        email: "a@example.com",
+        preferred_username: "aurora",
+        name: " ",
+      }),
+    ).toMatchObject({ name: "aurora", username: "aurora", avatarUrl: null });
+  });
+
+  test("uses the email when there is no handle", () => {
+    expect(
+      userFromClaims({ sub: "idp-1", email: "a@example.com" }),
+    ).toMatchObject({ name: "a@example.com", username: "a@example.com" });
   });
 });
