@@ -32,6 +32,8 @@ function mergeErrorMessage(reason: string): string {
       return "The change is out of date with its base branch, update it first and try again";
     case "unrelated-histories":
       return "No common ancestor found";
+    case "head-moved":
+      return "The change has moved since it was checked, so nothing was merged";
     default:
       return "Merge could not be completed";
   }
@@ -74,6 +76,12 @@ const StackMutationsPlugin = extendSchema((_build) => {
         The change ID to merge.
         """
         changeId: UUID!
+
+        """
+        The commit checked before merging. When given, the change merges only
+        if it still points at this commit, otherwise nothing lands.
+        """
+        expectedCommitSha: String
       }
 
       """
@@ -249,7 +257,7 @@ const StackMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const { changeId } = input;
+                    const { changeId, expectedCommitSha } = input;
 
                     // Load the change's repository with the observer's
                     // collaborator row to gate on write access, matching the
@@ -300,10 +308,11 @@ const StackMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const outcome = await stackService.mergeChange(
-                      changeId,
-                      observer.id,
-                    );
+                    const outcome = expectedCommitSha
+                      ? await stackService.mergeChange(changeId, observer.id, {
+                          expectedCommitSha,
+                        })
+                      : await stackService.mergeChange(changeId, observer.id);
 
                     if (!outcome.ok) {
                       return {

@@ -16713,6 +16713,12 @@ type StackMergeabilityResult {
 input MergeChangeInput {
   """The change ID to merge."""
   changeId: UUID!
+
+  """
+  The commit checked before merging. When given, the change merges only
+  if it still points at this commit, otherwise nothing lands.
+  """
+  expectedCommitSha: String
 }
 
 """Payload for the mergeChange mutation."""

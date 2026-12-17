@@ -1461,10 +1461,17 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         "Land the bottom mergeable change of a stack onto its base branch. Requires write access to the repository. Only the bottom unmerged change merges, and only when every required check has passed; the base branch is advanced forward (fast-forward or a merge commit), never rewriting history",
       inputSchema: {
         changeId: z.string().uuid().describe("The change to merge"),
+        expectedCommitSha: z
+          .string()
+          .regex(/^[0-9a-f]{40}$/)
+          .optional()
+          .describe(
+            "The commit checked before merging. When given, the change merges only if it still points at this commit, otherwise nothing lands and the reason is head-moved",
+          ),
       },
       annotations: { readOnlyHint: false },
     },
-    async ({ changeId }) => {
+    async ({ changeId, expectedCommitSha }) => {
       const loadChange = () =>
         dbPool.query.changeTable.findFirst({
           where: (table, { eq: eqOp }) => eqOp(table.id, changeId),
@@ -1531,6 +1538,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         return jsonResult(
           await stackService.mergeChange(changeId, caller.user.id, {
             granted: { productUserId: caller.user.id, recheck: decide },
+            ...(expectedCommitSha ? { expectedCommitSha } : {}),
           }),
         );
       }
@@ -1547,7 +1555,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
       // stackService.mergeChange enforces the verification gate, bottom-of-stack
       // ordering, and safe forward-only branch advance; it never throws
-      const outcome = await stackService.mergeChange(changeId, caller.user.id);
+      const outcome = expectedCommitSha
+        ? await stackService.mergeChange(changeId, caller.user.id, {
+            expectedCommitSha,
+          })
+        : await stackService.mergeChange(changeId, caller.user.id);
 
       return jsonResult(outcome);
     },

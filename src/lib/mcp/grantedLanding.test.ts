@@ -273,6 +273,62 @@ describe("merge_change for a granted product", () => {
   });
 });
 
+describe("merge_change with an expected commit", () => {
+  test("a granted product passes it to the checks-gated merge", async () => {
+    const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
+
+    const result = await call(client, "merge_change", {
+      changeId: CHANGE_ID,
+      expectedCommitSha: HEAD,
+    });
+
+    expect(result.isError).toBe(false);
+    expect(state.landingCalls).toHaveLength(1);
+    expect(state.mergeCalls).toEqual([
+      [
+        CHANGE_ID,
+        "user-1",
+        {
+          granted: { productUserId: "user-1", recheck: expect.any(Function) },
+          expectedCommitSha: HEAD,
+        },
+      ],
+    ]);
+  });
+
+  test("a person passes it to the ordinary merge", async () => {
+    const client = await connect(
+      callerWith(crypto.randomUUID(), {
+        permission: "write",
+        repositories: null,
+      }),
+    );
+
+    await call(client, "merge_change", {
+      changeId: CHANGE_ID,
+      expectedCommitSha: HEAD,
+    });
+
+    expect(state.mergeCalls).toEqual([
+      [CHANGE_ID, "user-1", { expectedCommitSha: HEAD }],
+    ]);
+  });
+
+  test("anything but a full commit id is refused before merging", async () => {
+    const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
+
+    const refused = await call(client, "merge_change", {
+      changeId: CHANGE_ID,
+      expectedCommitSha: "main",
+    })
+      .then((result) => result.isError)
+      .catch(() => true);
+
+    expect(refused).toBe(true);
+    expect(state.mergeCalls).toHaveLength(0);
+  });
+});
+
 describe("report_verification_check", () => {
   test("a granted product may not report a check", async () => {
     const client = await connect(callerWith(HALCYON_SUB, JOB_SCOPE));
