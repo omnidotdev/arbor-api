@@ -162,6 +162,7 @@ export class GraphTierError extends Error {
  * Default free-tier limits applied when no billing account exists.
  * Prevents hard failures for orgs that haven't been provisioned in Aether.
  */
+// catalog-snapshot: arbor max_collaborators max_private_repos max_storage_bytes graph_level (omni-api planConfigs.ts)
 const DEFAULT_LIMITS: Record<string, Record<string, number>> = {
   // -1 = unlimited: every tier includes unlimited collaborators
   max_collaborators: { free: -1, pro: -1, team: -1 },
