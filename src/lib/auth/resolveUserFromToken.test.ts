@@ -38,11 +38,15 @@ const db = {
 
 const originalFetch = globalThis.fetch;
 
+/** Arbor's own sign-in client in the tests below */
+const TEST_CLIENT = "arbor-test-client";
+
 /** Arbor's token check against a test identity provider, reading `globalThis.fetch` */
 const verify = () =>
   createArborTokenChecks({
     authBaseUrl: "https://identity.test",
     audience: "https://api.arbor.test",
+    clientIds: TEST_CLIENT,
     mode: "enforce",
     fetch: ((...args: Parameters<typeof fetch>) =>
       globalThis.fetch(...args)) as typeof fetch,
@@ -65,7 +69,11 @@ describe("resolveUserFromToken", () => {
       if (revoked)
         return Response.json({ error: "invalid_token" }, { status: 401 });
 
-      return Response.json({ sub: user.identityProviderId, email: user.email });
+      return Response.json({
+        sub: user.identityProviderId,
+        email: user.email,
+        azp: TEST_CLIENT,
+      });
     }) as unknown as typeof fetch;
 
     // An opaque token unique to this test, so no other test's cached claims apply
@@ -98,6 +106,7 @@ describe("resolveUserFromToken", () => {
       Response.json({
         sub: user.identityProviderId,
         email: user.email,
+        azp: TEST_CLIENT,
       })) as unknown as typeof fetch;
 
     const resolved = await resolveUserFromToken(
@@ -133,6 +142,7 @@ describe("resolveUserFromToken", () => {
         name: "Aurora Westbrook",
         preferred_username: "aurora",
         picture: "https://img.omni.dev/u/aurora.jpg",
+        azp: TEST_CLIENT,
       })) as unknown as typeof fetch;
 
     await resolveUserFromToken("opaque-identity-refresh", capturing, verify());
@@ -180,13 +190,13 @@ describe("resolveUserFromToken token policy", () => {
   let jwks: JWTVerifyGetKey;
 
   beforeAll(async () => {
-    const pair = await generateKeyPair("RS256");
+    const pair = await generateKeyPair("EdDSA");
     privateKey = pair.privateKey;
-    strangerKey = (await generateKeyPair("RS256")).privateKey;
+    strangerKey = (await generateKeyPair("EdDSA")).privateKey;
     const jwk = {
       ...(await exportJWK(pair.publicKey)),
       kid: "k1",
-      alg: "RS256",
+      alg: "EdDSA",
     };
     jwks = createLocalJWKSet({ keys: [jwk] });
   });
@@ -194,7 +204,7 @@ describe("resolveUserFromToken token policy", () => {
   /** A token signed the way Gatekeeper signs one */
   const sign = (payload: JWTPayload, key: CryptoKey = privateKey) =>
     new SignJWT(payload)
-      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setProtectedHeader({ alg: "EdDSA", kid: "k1" })
       .setIssuedAt()
       .setExpirationTime("10m")
       .sign(key);
@@ -437,10 +447,45 @@ describe("resolveUserFromToken token policy", () => {
       await resolvedId(await accessToken(KEYSTONE, {}, strangerKey), relayed),
     ).toBeNull();
     expect(await resolvedId(await idToken(), relayed)).toBeNull();
-    // The only warning is the relayed check's own "no client ids" notice
     expect(warnings.filter((w) => w.includes("(log mode, accepted)"))).toEqual(
       [],
     );
+  });
+
+  test("accepts a relayed opaque member token from another product's client in enforce mode", async () => {
+    const { checks, warnings } = setup("enforce");
+
+    // The relaying product's client issued it, never Arbor's
+    expect(
+      await resolvedId("opaque-foreign-relayed", checks.verifyRelayed(null)),
+    ).toBe(user.id);
+    expect(warnings.filter((w) => w.includes("AUTH_CLIENT_IDS"))).toEqual([]);
+  });
+
+  test("still signs out a relayed opaque token userinfo refuses", async () => {
+    const { checks } = setup("enforce", "refused");
+
+    expect(
+      await resolvedId("opaque-refused-relayed", checks.verifyRelayed(null)),
+    ).toBeNull();
+  });
+
+  test("signs out a JWT signed with another algorithm, even with a trusted key id", async () => {
+    const { checks } = setup("enforce");
+    const { privateKey: rsaKey } = await generateKeyPair("RS256");
+    const token = await new SignJWT({
+      iss: ISSUER,
+      sub: user.identityProviderId,
+      aud: ARBOR,
+      azp: ARBOR_CLIENT,
+      scope: "openid",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuedAt()
+      .setExpirationTime("10m")
+      .sign(rsaKey);
+
+    expect(await resolvedId(token, checks.verify)).toBeNull();
   });
 
   test("relayed member tokens follow log mode too, so log refuses no more than before", async () => {
