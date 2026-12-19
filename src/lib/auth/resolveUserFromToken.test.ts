@@ -1,8 +1,28 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 
-import { createAccessTokenCheck } from "./accessToken";
-import { resolveUserFromToken, userFromClaims } from "./resolveUserFromToken";
+import {
+  SignJWT,
+  createLocalJWKSet,
+  decodeJwt,
+  exportJWK,
+  generateKeyPair,
+} from "jose";
 
+import {
+  createArborTokenChecks,
+  resolveUserFromToken,
+  userFromClaims,
+} from "./resolveUserFromToken";
+
+import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { SelectUser } from "lib/db/schema";
 
 const user = {
@@ -25,17 +45,15 @@ const db = {
 const originalFetch = globalThis.fetch;
 
 /** Arbor's token check against a test identity provider, reading `globalThis.fetch` */
-const verify = () => {
-  const check = createAccessTokenCheck({
+const verify = () =>
+  createArborTokenChecks({
     authBaseUrl: "https://identity.test",
-    audience: ["https://api.arbor.test"],
+    audience: "https://api.arbor.test",
     mode: "enforce",
     fetch: ((...args: Parameters<typeof fetch>) =>
       globalThis.fetch(...args)) as typeof fetch,
-  });
-
-  return (token: string) => check.verify(token);
-};
+    logger: { info: () => {}, warn: () => {} },
+  }).verify;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -153,5 +171,276 @@ describe("userFromClaims", () => {
     expect(
       userFromClaims({ sub: "idp-1", email: "a@example.com" }),
     ).toMatchObject({ name: "a@example.com", username: "a@example.com" });
+  });
+});
+
+describe("resolveUserFromToken token policy", () => {
+  const ISSUER = "https://identity.omni.dev";
+  const ARBOR = "https://api.arbor.omni.dev";
+  const ARBOR_CLIENT = "arbor-app-client";
+  const KEYSTONE = "https://api.keystone.omni.dev";
+  const MCP = "https://mcp.runa.omni.dev";
+
+  let privateKey: CryptoKey;
+  let strangerKey: CryptoKey;
+  let jwks: JWTVerifyGetKey;
+
+  beforeAll(async () => {
+    const pair = await generateKeyPair("RS256");
+    privateKey = pair.privateKey;
+    strangerKey = (await generateKeyPair("RS256")).privateKey;
+    const jwk = {
+      ...(await exportJWK(pair.publicKey)),
+      kid: "k1",
+      alg: "RS256",
+    };
+    jwks = createLocalJWKSet({ keys: [jwk] });
+  });
+
+  /** A token signed the way Gatekeeper signs one */
+  const sign = (payload: JWTPayload, key: CryptoKey = privateKey) =>
+    new SignJWT(payload)
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuedAt()
+      .setExpirationTime("10m")
+      .sign(key);
+
+  /** A Gatekeeper access token minted for `resource` */
+  const accessToken = (
+    resource: string,
+    overrides: JWTPayload = {},
+    key: CryptoKey = privateKey,
+  ) =>
+    sign(
+      {
+        iss: ISSUER,
+        sub: user.identityProviderId,
+        aud: [resource, `${ISSUER}/oauth2/userinfo`],
+        azp: ARBOR_CLIENT,
+        scope: "openid profile email",
+        ...overrides,
+      },
+      key,
+    );
+
+  /** A Gatekeeper ID token: audience is the client id, no scope */
+  const idToken = () =>
+    sign({
+      iss: ISSUER,
+      sub: user.identityProviderId,
+      aud: ARBOR_CLIENT,
+      email: user.email,
+    });
+
+  type Userinfo = "ok" | "refused" | "down";
+
+  /** Arbor's checks as configured from env, against a fake userinfo */
+  const setup = (mode: string | undefined, userinfo: Userinfo = "ok") => {
+    const calls: string[] = [];
+    const warnings: string[] = [];
+    let state = userinfo;
+    const checks = createArborTokenChecks({
+      authBaseUrl: ISSUER,
+      audience: undefined,
+      clientIds: ` ${ARBOR_CLIENT} , arbor-cli-client`,
+      mode,
+      jwks,
+      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const token = String(headers.Authorization).replace("Bearer ", "");
+        calls.push(token);
+        if (state === "down") return new Response("", { status: 503 });
+        if (state === "refused") return new Response("", { status: 401 });
+        // Gatekeeper's userinfo answers only access tokens, never an ID token
+        if (token.split(".").length === 3 && !decodeJwt(token).scope) {
+          return new Response("", { status: 401 });
+        }
+        // An opaque token's issuing client travels in userinfo's `azp`
+        const azp = token.startsWith("opaque-foreign")
+          ? "keystone-client"
+          : ARBOR_CLIENT;
+        return Response.json({
+          sub: user.identityProviderId,
+          email: user.email,
+          azp,
+        });
+      }) as typeof fetch,
+      logger: { info: () => {}, warn: (message) => warnings.push(message) },
+    });
+
+    return {
+      checks,
+      calls,
+      warnings,
+      setUserinfo: (next: Userinfo) => {
+        state = next;
+      },
+    };
+  };
+
+  const resolvedId = async (token: string, verify: (t: string) => unknown) =>
+    (
+      await resolveUserFromToken(
+        token,
+        db,
+        verify as Parameters<typeof resolveUserFromToken>[2],
+      )
+    )?.user.id ?? null;
+
+  for (const mode of ["log", "enforce"]) {
+    test(`resolves a JWT minted for Arbor in ${mode} mode`, async () => {
+      const { checks, calls, warnings } = setup(mode);
+      const token = await accessToken(ARBOR);
+
+      expect(await resolvedId(token, checks.verify)).toBe(user.id);
+      expect(calls).toEqual([token]);
+      expect(warnings).toEqual([]);
+    });
+
+    test(`resolves an opaque token from Arbor's own client in ${mode} mode`, async () => {
+      const { checks, warnings } = setup(mode);
+
+      expect(await resolvedId(`opaque-own-${mode}`, checks.verify)).toBe(
+        user.id,
+      );
+      expect(warnings).toEqual([]);
+    });
+
+    test(`signs out an ID token in ${mode} mode`, async () => {
+      const { checks, calls } = setup(mode);
+
+      expect(await resolvedId(await idToken(), checks.verify)).toBeNull();
+      // Enforce refuses it outright; log mode leaves it to userinfo, which
+      // answers only access tokens
+      expect(calls).toHaveLength(mode === "enforce" ? 0 : 1);
+    });
+
+    test(`signs out a JWT signed by another key in ${mode} mode`, async () => {
+      const { checks, calls } = setup(mode);
+
+      expect(
+        await resolvedId(
+          await accessToken(ARBOR, {}, strangerKey),
+          checks.verify,
+        ),
+      ).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
+    test(`signs out a token userinfo refuses in ${mode} mode`, async () => {
+      const { checks } = setup(mode, "refused");
+
+      expect(
+        await resolvedId(await accessToken(ARBOR), checks.verify),
+      ).toBeNull();
+    });
+  }
+
+  for (const [label, audience] of [
+    ["another API's", KEYSTONE],
+    ["an MCP server's", MCP],
+  ] as const) {
+    test(`resolves ${label} JWT in log mode and warns with its aud and azp`, async () => {
+      const { checks, warnings } = setup("log");
+      const token = await accessToken(audience, { azp: "other-client" });
+
+      expect(await resolvedId(token, checks.verify)).toBe(user.id);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("INVALID_TOKEN_AUDIENCE");
+      expect(warnings[0]).toContain(audience);
+      expect(warnings[0]).toContain("other-client");
+      expect(warnings[0]).not.toContain(token);
+    });
+
+    test(`signs out ${label} JWT in enforce mode without asking userinfo`, async () => {
+      const { checks, calls } = setup("enforce");
+
+      expect(
+        await resolvedId(await accessToken(audience), checks.verify),
+      ).toBeNull();
+      expect(calls).toEqual([]);
+    });
+  }
+
+  test("resolves an opaque token from another client in log mode and warns", async () => {
+    const { checks, warnings } = setup("log");
+
+    expect(await resolvedId("opaque-foreign-log", checks.verify)).toBe(user.id);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("INVALID_TOKEN_CLIENT");
+    expect(warnings[0]).toContain("keystone-client");
+  });
+
+  test("signs out an opaque token from another client in enforce mode", async () => {
+    const { checks } = setup("enforce");
+
+    expect(
+      await resolvedId("opaque-foreign-enforce", checks.verify),
+    ).toBeNull();
+  });
+
+  test("defaults to log mode when AUTH_AUDIENCE_MODE is unset", async () => {
+    const consoleWarn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { checks, warnings } = setup(undefined);
+
+      expect(await resolvedId(await accessToken(KEYSTONE), checks.verify)).toBe(
+        user.id,
+      );
+      expect(warnings).toHaveLength(1);
+      expect(consoleWarn).toHaveBeenCalledWith(
+        expect.stringContaining("AUTH_AUDIENCE_MODE not set"),
+      );
+    } finally {
+      consoleWarn.mockRestore();
+    }
+  });
+
+  test("serves a token's last verified claims through a userinfo outage", async () => {
+    const { checks, setUserinfo } = setup("enforce");
+    const token = await accessToken(ARBOR);
+    const start = Date.now();
+
+    expect(await resolvedId(token, checks.verify)).toBe(user.id);
+
+    // Past the 30 second cache, userinfo is asked again and cannot answer
+    setUserinfo("down");
+    setSystemTime(new Date(start + 31_000));
+
+    expect(await resolvedId(token, checks.verify)).toBe(user.id);
+  });
+
+  test("signs out a token userinfo cannot check and never verified", async () => {
+    const { checks } = setup("enforce", "down");
+
+    expect(
+      await resolvedId(await accessToken(ARBOR), checks.verify),
+    ).toBeNull();
+  });
+
+  test("checks a relayed member token against the product's pinned audience", async () => {
+    const { checks } = setup("log");
+    const halcyon = "https://api.halcyon.omni.dev";
+    const relayed = checks.verifyRelayed(halcyon);
+
+    expect(await resolvedId(await accessToken(halcyon), relayed)).toBe(user.id);
+    expect(await resolvedId(await accessToken(KEYSTONE), relayed)).toBeNull();
+  });
+
+  test("checks a relayed member token by signature when the product pins no audience", async () => {
+    const { checks, warnings } = setup("enforce");
+    const relayed = checks.verifyRelayed(null);
+
+    expect(
+      await resolvedId(
+        await accessToken(KEYSTONE, { azp: "keystone-client" }),
+        relayed,
+      ),
+    ).toBe(user.id);
+    expect(
+      await resolvedId(await accessToken(KEYSTONE, {}, strangerKey), relayed),
+    ).toBeNull();
+    expect(await resolvedId(await idToken(), relayed)).toBeNull();
+    expect(warnings).toEqual([]);
   });
 });

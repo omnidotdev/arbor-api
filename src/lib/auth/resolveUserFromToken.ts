@@ -1,27 +1,26 @@
 import {
   AuthenticationError,
   OMNI_CLAIMS_NAMESPACE,
+  createAccessTokenVerifier,
+  createAuthQueryClient,
   extractOrgClaims,
+  resolveAccessTokenMode,
 } from "@omnidotdev/providers";
+import { createRemoteJWKSet, decodeJwt } from "jose";
 
-import {
-  createAccessTokenCheck,
-  parseAudienceMode,
-  parseAudiences,
-} from "lib/auth/accessToken";
 import { syncOrganizationMemberships } from "lib/auth/organizationMembership";
 import { UNRESTRICTED_SCOPE } from "lib/auth/tokenScope";
 import {
   AUTH_AUDIENCE,
   AUTH_AUDIENCE_MODE,
   AUTH_BASE_URL,
+  AUTH_CLIENT_IDS,
 } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { JWTPayload } from "jose";
-import type { AccessTokenCheck } from "lib/auth/accessToken";
+import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 
@@ -71,17 +70,128 @@ export interface ResolvedUser {
   scope: TokenScope;
 }
 
+/** Arbor's own resource identifier, the audience its JWTs carry */
+const DEFAULT_AUDIENCE = "https://api.arbor.omni.dev";
+
 /**
- * Gatekeeper token checks, created on first use so build scripts load this
- * module without AUTH_BASE_URL. Userinfo claims are cached per token for 30
- * seconds, so a token the identity provider stops honoring (expired, or
+ * The audiences in a comma-separated `AUTH_AUDIENCE`, or Arbor's own when it
+ * names none
+ * @param value - Raw `AUTH_AUDIENCE`
+ */
+const parseAudiences = (value: string | undefined): string[] => {
+  const audiences = (value ?? "")
+    .split(",")
+    .map((audience) => audience.trim())
+    .filter((audience) => audience.length > 0);
+
+  return audiences.length > 0 ? audiences : [DEFAULT_AUDIENCE];
+};
+
+interface ArborTokenChecksConfig {
+  /** Gatekeeper base URL, also the expected issuer */
+  authBaseUrl: string;
+  /** Comma-separated `AUTH_AUDIENCE` (defaults to Arbor's own URL) */
+  audience?: string;
+  /** Comma-separated `AUTH_CLIENT_IDS` */
+  clientIds?: string;
+  /** Raw `AUTH_AUDIENCE_MODE` (unset means `log`) */
+  mode?: string;
+  /** Key set override (tests) */
+  jwks?: JWTVerifyGetKey;
+  /** Fetch override (tests) */
+  fetch?: typeof fetch;
+  /** Logger override (tests) */
+  logger?: Pick<Console, "info" | "warn">;
+}
+
+export interface ArborTokenChecks {
+  /**
+   * Verify a bearer token presented to Arbor: a JWT must name Arbor in its
+   * audience and an opaque token must come from Arbor's own client (see
+   * `AUTH_AUDIENCE_MODE` for the rollout)
+   */
+  verify: VerifyAccessToken;
+  /**
+   * Verify a member token a first-party product relayed. With an audience the
+   * JWT must carry it; with none, any Gatekeeper access token is checked by
+   * signature, issuer, `scope` and userinfo, as before audiences were pinned
+   */
+  verifyRelayed: (audience: string | null) => VerifyAccessToken;
+}
+
+/**
+ * Create Arbor's Gatekeeper token checks. Userinfo claims are cached per token
+ * for 30 seconds, so a token the identity provider stops honoring (expired, or
  * revoked at sign-out) stops authenticating within 30 seconds, and a short
  * identity provider outage serves a token's last verified claims for up to 5
  * minutes
+ * @param config - Identity provider and Arbor's token policy
  */
-let accessTokenCheck: AccessTokenCheck | null = null;
+export const createArborTokenChecks = (
+  config: ArborTokenChecksConfig,
+): ArborTokenChecks => {
+  const queryClient = createAuthQueryClient();
 
-const getAccessTokenCheck = (): AccessTokenCheck => {
+  // One key set for every verifier, so keys are fetched and cached once
+  let remoteJwks: JWTVerifyGetKey | undefined;
+  const jwks: JWTVerifyGetKey =
+    config.jwks ??
+    ((...args) => {
+      remoteJwks ??= createRemoteJWKSet(
+        new URL(`${config.authBaseUrl.replace(/\/+$/, "")}/jwks`),
+      );
+      return remoteJwks(...args);
+    });
+
+  const shared = {
+    authBaseUrl: config.authBaseUrl,
+    queryClient,
+    jwks,
+    fetch: config.fetch,
+    logger: config.logger,
+  };
+
+  const own = createAccessTokenVerifier({
+    ...shared,
+    audience: parseAudiences(config.audience),
+    clientIds: config.clientIds,
+    mode: resolveAccessTokenMode(config.mode),
+  });
+
+  /** An enforcing check for a relayed member token issued to `audience` */
+  const relayedVerifier = (audience: string | string[]) =>
+    createAccessTokenVerifier({ ...shared, audience });
+
+  /** The audiences a JWT names, read before it is verified */
+  const audiencesOf = (token: string): string[] => {
+    // An opaque token carries none and is checked by userinfo alone
+    if (token.split(".").length !== 3) return [];
+
+    try {
+      const { aud } = decodeJwt(token);
+      return (Array.isArray(aud) ? aud : [aud]).filter(
+        (value): value is string => typeof value === "string",
+      );
+    } catch {
+      return [];
+    }
+  };
+
+  return {
+    verify: async (token) => (await own.verify(token)).claims,
+    verifyRelayed: (audience) => async (token) =>
+      (await relayedVerifier(audience ?? audiencesOf(token)).verify(token))
+        .claims,
+  };
+};
+
+/**
+ * Arbor's token checks from env, created on first use so build scripts load
+ * this module without AUTH_BASE_URL
+ */
+let arborTokenChecks: ArborTokenChecks | null = null;
+
+const getArborTokenChecks = (): ArborTokenChecks => {
   if (!AUTH_BASE_URL) {
     throw new AuthenticationError(
       "AUTH_BASE_URL is not configured",
@@ -89,25 +199,21 @@ const getAccessTokenCheck = (): AccessTokenCheck => {
     );
   }
 
-  accessTokenCheck ??= createAccessTokenCheck({
+  arborTokenChecks ??= createArborTokenChecks({
     authBaseUrl: AUTH_BASE_URL,
-    audience: parseAudiences(AUTH_AUDIENCE),
-    mode: parseAudienceMode(AUTH_AUDIENCE_MODE),
+    audience: AUTH_AUDIENCE,
+    clientIds: AUTH_CLIENT_IDS,
+    mode: AUTH_AUDIENCE_MODE,
     // Late-bound so the fetch in use at call time answers
     fetch: ((...args: Parameters<typeof fetch>) =>
       globalThis.fetch(...args)) as typeof fetch,
   });
 
-  return accessTokenCheck;
+  return arborTokenChecks;
 };
 
-/**
- * Verify a bearer token presented to Arbor: a JWT must name Arbor in its
- * audience (see `AUTH_AUDIENCE_MODE` for the rollout), an opaque token is
- * validated by userinfo
- */
 const verifyArborAccessToken: VerifyAccessToken = (token) =>
-  getAccessTokenCheck().verify(token);
+  getArborTokenChecks().verify(token);
 
 /**
  * A verifier for a member token a first-party product relayed: issued to the
@@ -117,7 +223,7 @@ const verifyArborAccessToken: VerifyAccessToken = (token) =>
 export const verifyRelayedMemberToken =
   (audience: string | null): VerifyAccessToken =>
   (token) =>
-    getAccessTokenCheck().verifyRelayed(token, audience);
+    getArborTokenChecks().verifyRelayed(audience)(token);
 
 /**
  * The user row for a person's userinfo claims. Name and photo mirror their
