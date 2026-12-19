@@ -179,7 +179,14 @@ export const createArborTokenChecks = (
 
     if (!verifier) {
       if (relayed.size >= MAX_RELAYED_VERIFIERS) relayed.clear();
-      verifier = createAccessTokenVerifier({ ...shared, audience, mode });
+      // A relayed member token was issued to the relaying product's client,
+      // never Arbor's, so an opaque one is accepted from any client, as before
+      verifier = createAccessTokenVerifier({
+        ...shared,
+        audience,
+        mode,
+        opaqueClients: "any",
+      });
       relayed.set(key, verifier);
     }
 
