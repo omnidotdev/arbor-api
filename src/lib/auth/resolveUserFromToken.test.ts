@@ -8,13 +8,7 @@ import {
   test,
 } from "bun:test";
 
-import {
-  SignJWT,
-  createLocalJWKSet,
-  decodeJwt,
-  exportJWK,
-  generateKeyPair,
-} from "jose";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 
 import {
   createArborTokenChecks,
@@ -251,10 +245,6 @@ describe("resolveUserFromToken token policy", () => {
         calls.push(token);
         if (state === "down") return new Response("", { status: 503 });
         if (state === "refused") return new Response("", { status: 401 });
-        // Gatekeeper's userinfo answers only access tokens, never an ID token
-        if (token.split(".").length === 3 && !decodeJwt(token).scope) {
-          return new Response("", { status: 401 });
-        }
         // An opaque token's issuing client travels in userinfo's `azp`
         const azp = token.startsWith("opaque-foreign")
           ? "keystone-client"
@@ -306,15 +296,6 @@ describe("resolveUserFromToken token policy", () => {
       expect(warnings).toEqual([]);
     });
 
-    test(`signs out an ID token in ${mode} mode`, async () => {
-      const { checks, calls } = setup(mode);
-
-      expect(await resolvedId(await idToken(), checks.verify)).toBeNull();
-      // Enforce refuses it outright; log mode leaves it to userinfo, which
-      // answers only access tokens
-      expect(calls).toHaveLength(mode === "enforce" ? 0 : 1);
-    });
-
     test(`signs out a JWT signed by another key in ${mode} mode`, async () => {
       const { checks, calls } = setup(mode);
 
@@ -361,6 +342,21 @@ describe("resolveUserFromToken token policy", () => {
       expect(calls).toEqual([]);
     });
   }
+
+  test("signs out an ID token in enforce mode without asking userinfo", async () => {
+    const { checks, calls } = setup("enforce");
+
+    expect(await resolvedId(await idToken(), checks.verify)).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  test("leaves an ID token to userinfo in log mode, as before, and warns", async () => {
+    const { checks, calls, warnings } = setup("log");
+
+    expect(await resolvedId(await idToken(), checks.verify)).toBe(user.id);
+    expect(calls).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+  });
 
   test("resolves an opaque token from another client in log mode and warns", async () => {
     const { checks, warnings } = setup("log");
@@ -419,7 +415,7 @@ describe("resolveUserFromToken token policy", () => {
   });
 
   test("checks a relayed member token against the product's pinned audience", async () => {
-    const { checks } = setup("log");
+    const { checks } = setup("enforce");
     const halcyon = "https://api.halcyon.omni.dev";
     const relayed = checks.verifyRelayed(halcyon);
 
@@ -441,6 +437,26 @@ describe("resolveUserFromToken token policy", () => {
       await resolvedId(await accessToken(KEYSTONE, {}, strangerKey), relayed),
     ).toBeNull();
     expect(await resolvedId(await idToken(), relayed)).toBeNull();
-    expect(warnings).toEqual([]);
+    // The only warning is the relayed check's own "no client ids" notice
+    expect(warnings.filter((w) => w.includes("(log mode, accepted)"))).toEqual(
+      [],
+    );
+  });
+
+  test("relayed member tokens follow log mode too, so log refuses no more than before", async () => {
+    const { checks, warnings } = setup("log");
+
+    expect(await resolvedId(await idToken(), checks.verifyRelayed(null))).toBe(
+      user.id,
+    );
+    expect(
+      await resolvedId(
+        await accessToken(KEYSTONE, {}, strangerKey),
+        checks.verifyRelayed(null),
+      ),
+    ).toBeNull();
+    expect(
+      warnings.filter((w) => w.includes("(log mode, accepted)")),
+    ).toHaveLength(1);
   });
 });

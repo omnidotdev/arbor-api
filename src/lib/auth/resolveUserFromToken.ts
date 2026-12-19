@@ -19,7 +19,10 @@ import {
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
 
-import type { OrganizationClaim } from "@omnidotdev/providers";
+import type {
+  AccessTokenVerifier,
+  OrganizationClaim,
+} from "@omnidotdev/providers";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { InsertUser, SelectUser } from "lib/db/schema";
@@ -73,6 +76,9 @@ export interface ResolvedUser {
 /** Arbor's own resource identifier, the audience its JWTs carry */
 const DEFAULT_AUDIENCE = "https://api.arbor.omni.dev";
 
+/** Most relayed member token checks kept at once */
+const MAX_RELAYED_VERIFIERS = 32;
+
 /**
  * The audiences in a comma-separated `AUTH_AUDIENCE`, or Arbor's own when it
  * names none
@@ -112,9 +118,10 @@ export interface ArborTokenChecks {
    */
   verify: VerifyAccessToken;
   /**
-   * Verify a member token a first-party product relayed. With an audience the
-   * JWT must carry it; with none, any Gatekeeper access token is checked by
-   * signature, issuer, `scope` and userinfo, as before audiences were pinned
+   * Verify a member token a first-party product relayed, in the same mode as
+   * Arbor's own tokens. With an audience the JWT must carry it; with none,
+   * any Gatekeeper access token is checked by signature, issuer, `scope` and
+   * userinfo, as before audiences were pinned
    */
   verifyRelayed: (audience: string | null) => VerifyAccessToken;
 }
@@ -151,16 +158,33 @@ export const createArborTokenChecks = (
     logger: config.logger,
   };
 
+  const mode = resolveAccessTokenMode(config.mode);
+
   const own = createAccessTokenVerifier({
     ...shared,
     audience: parseAudiences(config.audience),
     clientIds: config.clientIds,
-    mode: resolveAccessTokenMode(config.mode),
+    mode,
   });
 
-  /** An enforcing check for a relayed member token issued to `audience` */
-  const relayedVerifier = (audience: string | string[]) =>
-    createAccessTokenVerifier({ ...shared, audience });
+  // Relayed member token checks by audience, in the same mode as Arbor's own,
+  // so `log` refuses no more than before. Only product service users reach
+  // them, so a handful of audiences ever appear; the bound is a backstop
+  const relayed = new Map<string, AccessTokenVerifier>();
+
+  /** The check for a relayed member token issued to `audience` */
+  const relayedVerifier = (audience: string | string[]) => {
+    const key = [audience].flat().sort().join(" ");
+    let verifier = relayed.get(key);
+
+    if (!verifier) {
+      if (relayed.size >= MAX_RELAYED_VERIFIERS) relayed.clear();
+      verifier = createAccessTokenVerifier({ ...shared, audience, mode });
+      relayed.set(key, verifier);
+    }
+
+    return verifier;
+  };
 
   /** The audiences a JWT names, read before it is verified */
   const audiencesOf = (token: string): string[] => {
