@@ -1,6 +1,9 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import {
+  resolveUserFromToken,
+  verifyRelayedMemberToken,
+} from "lib/auth/resolveUserFromToken";
 import { memberTokenAudienceFor } from "lib/auth/serviceUsers";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 
@@ -15,7 +18,9 @@ import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
  * same keys, so a product whose definition pins `memberTokenAudience` gets a
  * member resolved only from a token issued to that audience: a token the
  * member holds for another Omni product cannot be relayed through it. Opaque
- * tokens carry no audience and are refused for such a product
+ * tokens carry no audience and are refused for such a product. A product that
+ * pins no audience relays whatever its own API accepted, so its member token
+ * is checked by signature, issuer and userinfo, not against Arbor's audience
  */
 
 /** Header carrying the member's access token on a product's request */
@@ -63,12 +68,14 @@ interface ResolveProductMemberSeams {
 export const resolveProductMember = async (
   observer: { identityProviderId: string } | null,
   token: string,
-  {
-    resolveMember = (t) => resolveUserFromToken(t),
-    verifyAudience = verifyMemberTokenAudience,
-  }: ResolveProductMemberSeams = {},
+  seams: ResolveProductMemberSeams = {},
 ): Promise<ResolvedUser | null> => {
   const audience = memberTokenAudienceFor(observer);
+  const {
+    resolveMember = (t) =>
+      resolveUserFromToken(t, undefined, verifyRelayedMemberToken(audience)),
+    verifyAudience = verifyMemberTokenAudience,
+  } = seams;
 
   if (audience) {
     try {

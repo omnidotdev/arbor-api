@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
+import { createAccessTokenCheck } from "./accessToken";
 import { resolveUserFromToken, userFromClaims } from "./resolveUserFromToken";
 
 import type { SelectUser } from "lib/db/schema";
@@ -23,6 +24,19 @@ const db = {
 
 const originalFetch = globalThis.fetch;
 
+/** Arbor's token check against a test identity provider, reading `globalThis.fetch` */
+const verify = () => {
+  const check = createAccessTokenCheck({
+    authBaseUrl: "https://identity.test",
+    audience: ["https://api.arbor.test"],
+    mode: "enforce",
+    fetch: ((...args: Parameters<typeof fetch>) =>
+      globalThis.fetch(...args)) as typeof fetch,
+  });
+
+  return (token: string) => check.verify(token);
+};
+
 afterEach(() => {
   globalThis.fetch = originalFetch;
   setSystemTime();
@@ -45,20 +59,25 @@ describe("resolveUserFromToken", () => {
     // An opaque token unique to this test, so no other test's cached claims apply
     const token = "opaque-revalidation-token";
     const start = Date.now();
+    const check = verify();
 
-    expect((await resolveUserFromToken(token, db))?.user.id).toBe(user.id);
+    expect((await resolveUserFromToken(token, db, check))?.user.id).toBe(
+      user.id,
+    );
 
     // The token is revoked at the identity provider, e.g. by a sign-out
     revoked = true;
 
     // Within 30 seconds the cached claims still answer
-    expect((await resolveUserFromToken(token, db))?.user.id).toBe(user.id);
+    expect((await resolveUserFromToken(token, db, check))?.user.id).toBe(
+      user.id,
+    );
     expect(userinfoCalls).toBe(1);
 
     // Past 30 seconds the identity provider is asked again and refuses it
     setSystemTime(new Date(start + 31_000));
 
-    expect(await resolveUserFromToken(token, db)).toBeNull();
+    expect(await resolveUserFromToken(token, db, check)).toBeNull();
     expect(userinfoCalls).toBe(2);
   });
 
@@ -69,7 +88,11 @@ describe("resolveUserFromToken", () => {
         email: user.email,
       })) as unknown as typeof fetch;
 
-    const resolved = await resolveUserFromToken("opaque-claims-source", db);
+    const resolved = await resolveUserFromToken(
+      "opaque-claims-source",
+      db,
+      verify(),
+    );
 
     expect(resolved?.claimsSource).toBe("identity");
   });
@@ -100,7 +123,7 @@ describe("resolveUserFromToken", () => {
         picture: "https://img.omni.dev/u/aurora.jpg",
       })) as unknown as typeof fetch;
 
-    await resolveUserFromToken("opaque-identity-refresh", capturing);
+    await resolveUserFromToken("opaque-identity-refresh", capturing, verify());
 
     expect(written).toMatchObject({
       name: "Aurora Westbrook",

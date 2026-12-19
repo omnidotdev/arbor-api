@@ -17,6 +17,13 @@ export const {
   // DATABASE_URL, which is the current single-role behaviour
   GRAPHQL_DATABASE_URL,
   AUTH_BASE_URL,
+  // Comma-separated audiences a JWT access token must carry (defaults to
+  // https://api.arbor.omni.dev). Opaque tokens carry none and are checked by
+  // userinfo
+  AUTH_AUDIENCE,
+  // `log` (default) accepts a JWT for another audience and logs it; `enforce`
+  // refuses it
+  AUTH_AUDIENCE_MODE,
   // Bearer key presented to Gatekeeper's /api/stats for the public Omni
   // userbase count shown on /apply (unset = falls back to the local applicant
   // count)
