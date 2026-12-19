@@ -1,17 +1,29 @@
-import { OMNI_CLAIMS_NAMESPACE, extractOrgClaims } from "@omnidotdev/providers";
-import { QueryClient } from "@tanstack/query-core";
-import { createRemoteJWKSet, jwtVerify } from "jose";
-import ms from "ms";
+import {
+  AuthenticationError,
+  OMNI_CLAIMS_NAMESPACE,
+  createAccessTokenVerifier,
+  createAuthQueryClient,
+  extractOrgClaims,
+  resolveAccessTokenMode,
+} from "@omnidotdev/providers";
+import { createRemoteJWKSet, decodeJwt } from "jose";
 
 import { syncOrganizationMemberships } from "lib/auth/organizationMembership";
 import { UNRESTRICTED_SCOPE } from "lib/auth/tokenScope";
-import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import {
+  AUTH_AUDIENCE,
+  AUTH_AUDIENCE_MODE,
+  AUTH_BASE_URL,
+  AUTH_CLIENT_IDS,
+} from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
 
-import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { JWTPayload } from "jose";
+import type {
+  AccessTokenVerifier,
+  OrganizationClaim,
+} from "@omnidotdev/providers";
+import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { InsertUser, SelectUser } from "lib/db/schema";
 
@@ -32,15 +44,8 @@ interface UserInfoClaims extends JWTPayload {
   [key: string]: unknown;
 }
 
-class AuthenticationError extends Error {
-  readonly code: string;
-
-  constructor(message: string, code: string) {
-    super(message);
-    this.name = "AuthenticationError";
-    this.code = code;
-  }
-}
+/** Check a bearer token and resolve its userinfo claims, throwing when refused */
+export type VerifyAccessToken = (token: string) => Promise<UserInfoClaims>;
 
 /**
  * Where a caller's organization claims came from. `identity`: the identity
@@ -68,144 +73,181 @@ export interface ResolvedUser {
   scope: TokenScope;
 }
 
-/**
- * Userinfo claims are cached per token for 30 seconds and dropped a minute
- * after their last fetch, so a token the IDP stops honoring (expired, or
- * revoked at sign-out) stops authenticating within 30 seconds
- */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: ms("30s"),
-      gcTime: ms("1m"),
-    },
-  },
-});
+/** Arbor's own resource identifier, the audience its JWTs carry */
+const DEFAULT_AUDIENCE = "https://api.arbor.omni.dev";
+
+/** Most relayed member token checks kept at once */
+const MAX_RELAYED_VERIFIERS = 32;
 
 /**
- * Remote JWKS for verifying JWT signatures from Gatekeeper.
- * jose's createRemoteJWKSet handles caching and key rotation automatically.
- * Lazily initialized to avoid errors during build scripts when AUTH_BASE_URL is not set.
- * @see https://www.better-auth.com/docs/plugins/jwt
+ * The audiences in a comma-separated `AUTH_AUDIENCE`, or Arbor's own when it
+ * names none
+ * @param value - Raw `AUTH_AUDIENCE`
  */
-let JWKS: ReturnType<typeof createRemoteJWKSet> | null = null;
+const parseAudiences = (value: string | undefined): string[] => {
+  const audiences = (value ?? "")
+    .split(",")
+    .map((audience) => audience.trim())
+    .filter((audience) => audience.length > 0);
 
-const getJWKS = () => {
-  if (!JWKS) {
-    if (!AUTH_BASE_URL) {
-      throw new AuthenticationError(
-        "AUTH_BASE_URL is not configured",
-        "AUTH_CONFIG_MISSING",
-      );
-    }
-    JWKS = createRemoteJWKSet(
-      new URL(`${AUTH_BASE_URL}/.well-known/jwks.json`),
-    );
-  }
-  return JWKS;
+  return audiences.length > 0 ? audiences : [DEFAULT_AUDIENCE];
 };
 
+interface ArborTokenChecksConfig {
+  /** Gatekeeper base URL, also the expected issuer */
+  authBaseUrl: string;
+  /** Comma-separated `AUTH_AUDIENCE` (defaults to Arbor's own URL) */
+  audience?: string;
+  /** Comma-separated `AUTH_CLIENT_IDS` */
+  clientIds?: string;
+  /** Raw `AUTH_AUDIENCE_MODE` (unset means `log`) */
+  mode?: string;
+  /** Key set override (tests) */
+  jwks?: JWTVerifyGetKey;
+  /** Fetch override (tests) */
+  fetch?: typeof fetch;
+  /** Logger override (tests) */
+  logger?: Pick<Console, "info" | "warn">;
+}
+
+export interface ArborTokenChecks {
+  /**
+   * Verify a bearer token presented to Arbor: a JWT must name Arbor in its
+   * audience and an opaque token must come from Arbor's own client (see
+   * `AUTH_AUDIENCE_MODE` for the rollout)
+   */
+  verify: VerifyAccessToken;
+  /**
+   * Verify a member token a first-party product relayed, in the same mode as
+   * Arbor's own tokens. With an audience the JWT must carry it; with none,
+   * any Gatekeeper access token is checked by signature, issuer, `scope` and
+   * userinfo, as before audiences were pinned
+   */
+  verifyRelayed: (audience: string | null) => VerifyAccessToken;
+}
+
 /**
- * Verify JWT signature using Gatekeeper's JWKS endpoint.
- * Returns the verified payload or throws an error.
+ * Create Arbor's Gatekeeper token checks. Userinfo claims are cached per token
+ * for 30 seconds, so a token the identity provider stops honoring (expired, or
+ * revoked at sign-out) stops authenticating within 30 seconds, and a short
+ * identity provider outage serves a token's last verified claims for up to 5
+ * minutes
+ * @param config - Identity provider and Arbor's token policy
  */
-const verifyAccessToken = async (token: string): Promise<UserInfoClaims> => {
-  const { payload } = await jwtVerify(token, getJWKS(), {
-    issuer: AUTH_BASE_URL,
+export const createArborTokenChecks = (
+  config: ArborTokenChecksConfig,
+): ArborTokenChecks => {
+  const queryClient = createAuthQueryClient();
+
+  // One key set for every verifier, so keys are fetched and cached once
+  let remoteJwks: JWTVerifyGetKey | undefined;
+  const jwks: JWTVerifyGetKey =
+    config.jwks ??
+    ((...args) => {
+      remoteJwks ??= createRemoteJWKSet(
+        new URL(`${config.authBaseUrl.replace(/\/+$/, "")}/jwks`),
+      );
+      return remoteJwks(...args);
+    });
+
+  const shared = {
+    authBaseUrl: config.authBaseUrl,
+    queryClient,
+    jwks,
+    fetch: config.fetch,
+    logger: config.logger,
+  };
+
+  const mode = resolveAccessTokenMode(config.mode);
+
+  const own = createAccessTokenVerifier({
+    ...shared,
+    audience: parseAudiences(config.audience),
+    clientIds: config.clientIds,
+    mode,
   });
 
-  if (!payload.sub) {
-    throw new AuthenticationError(
-      "Missing required 'sub' claim",
-      "MISSING_SUB_CLAIM",
-    );
-  }
+  // Relayed member token checks by audience, in the same mode as Arbor's own,
+  // so `log` refuses no more than before. Only product service users reach
+  // them, so a handful of audiences ever appear; the bound is a backstop
+  const relayed = new Map<string, AccessTokenVerifier>();
 
-  return payload as UserInfoClaims;
-};
+  /** The check for a relayed member token issued to `audience` */
+  const relayedVerifier = (audience: string | string[]) => {
+    const key = [audience].flat().sort().join(" ");
+    let verifier = relayed.get(key);
 
-/**
- * Validate token claims.
- */
-const validateClaims = (claims: UserInfoClaims): void => {
-  const now = Math.floor(Date.now() / 1000);
+    if (!verifier) {
+      if (relayed.size >= MAX_RELAYED_VERIFIERS) relayed.clear();
+      verifier = createAccessTokenVerifier({ ...shared, audience, mode });
+      relayed.set(key, verifier);
+    }
 
-  // validate `exp`
-  if (claims.exp !== undefined && claims.exp < now)
-    throw new AuthenticationError("Token has expired", "TOKEN_EXPIRED");
+    return verifier;
+  };
 
-  // validate `iat` (reject tokens issued in the future with clock skew allowance)
-  if (claims.iat !== undefined && claims.iat > now + ms("1m"))
-    throw new AuthenticationError(
-      "Token issued in the future",
-      "INVALID_TOKEN_IAT",
-    );
+  /** The audiences a JWT names, read before it is verified */
+  const audiencesOf = (token: string): string[] => {
+    // An opaque token carries none and is checked by userinfo alone
+    if (token.split(".").length !== 3) return [];
 
-  // validate issuer
-  if (AUTH_BASE_URL && claims.iss !== undefined && claims.iss !== AUTH_BASE_URL)
-    throw new AuthenticationError(
-      "Token issuer mismatch",
-      "INVALID_TOKEN_ISSUER",
-    );
-};
-
-/**
- * Fetch and validate user claims from the IDP userinfo endpoint.
- * This is the authoritative validation of an opaque or JWT access token.
- */
-const fetchUserInfoClaims = async (
-  accessToken: string,
-): Promise<UserInfoClaims | null> => {
-  // Better Auth OIDC access tokens are opaque tokens, not JWTs.
-  // Validation is done via the userinfo endpoint which verifies the token server-side.
-  // If the access token looks like a JWT (3 dot-separated parts), we can optionally
-  // verify it for additional security, but this is not required.
-  const isJwtFormat = accessToken.split(".").length === 3;
-  if (isJwtFormat) {
     try {
-      const verifiedPayload = await verifyAccessToken(accessToken);
-      validateClaims(verifiedPayload);
-    } catch (jwtError) {
-      // JWT verification failed - this is expected for opaque tokens
-      // Continue with userinfo validation which will definitively validate the token
-      console.warn(
-        "[Auth] JWT verification skipped (opaque token):",
-        jwtError instanceof Error ? jwtError.message : jwtError,
+      const { aud } = decodeJwt(token);
+      return (Array.isArray(aud) ? aud : [aud]).filter(
+        (value): value is string => typeof value === "string",
       );
+    } catch {
+      return [];
     }
+  };
+
+  return {
+    verify: async (token) => (await own.verify(token)).claims,
+    verifyRelayed: (audience) => async (token) =>
+      (await relayedVerifier(audience ?? audiencesOf(token)).verify(token))
+        .claims,
+  };
+};
+
+/**
+ * Arbor's token checks from env, created on first use so build scripts load
+ * this module without AUTH_BASE_URL
+ */
+let arborTokenChecks: ArborTokenChecks | null = null;
+
+const getArborTokenChecks = (): ArborTokenChecks => {
+  if (!AUTH_BASE_URL) {
+    throw new AuthenticationError(
+      "AUTH_BASE_URL is not configured",
+      "AUTH_CONFIG_MISSING",
+    );
   }
 
-  // Fetch user claims from userinfo endpoint - this validates the access token
-  // and provides the authoritative user identity claims. fetchQuery honors
-  // staleTime; ensureQueryData would serve the cached claims for the life of
-  // the process (queries are never garbage collected on a server by default),
-  // so an expired or revoked token would keep authenticating
-  const claims = await fetchWithOutageGrace(queryClient, {
-    queryKey: ["UserInfo", { accessToken }],
-    queryFn: async () => {
-      const response = await fetch(`${AUTH_BASE_URL}/oauth2/userinfo`, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
-
-      if (!response.ok) {
-        throw new AuthenticationError(
-          `Userinfo request failed (${response.status})`,
-          "USERINFO_FAILED",
-        );
-      }
-
-      const userInfoClaims: UserInfoClaims = await response.json();
-
-      return userInfoClaims;
-    },
+  arborTokenChecks ??= createArborTokenChecks({
+    authBaseUrl: AUTH_BASE_URL,
+    audience: AUTH_AUDIENCE,
+    clientIds: AUTH_CLIENT_IDS,
+    mode: AUTH_AUDIENCE_MODE,
+    // Late-bound so the fetch in use at call time answers
+    fetch: ((...args: Parameters<typeof fetch>) =>
+      globalThis.fetch(...args)) as typeof fetch,
   });
 
-  return claims ?? null;
+  return arborTokenChecks;
 };
+
+const verifyArborAccessToken: VerifyAccessToken = (token) =>
+  getArborTokenChecks().verify(token);
+
+/**
+ * A verifier for a member token a first-party product relayed: issued to the
+ * product's pinned audience, or any Gatekeeper access token when it pins none
+ * @param audience - The product's member token audience, if pinned
+ */
+export const verifyRelayedMemberToken =
+  (audience: string | null): VerifyAccessToken =>
+  (token) =>
+    getArborTokenChecks().verifyRelayed(audience)(token);
 
 /**
  * The user row for a person's userinfo claims. Name and photo mirror their
@@ -230,29 +272,24 @@ export const userFromClaims = (
  * Resolve an Arbor user (and their organization claims) from a raw access token.
  *
  * Framework-agnostic core shared by the GraphQL authentication plugin and the
- * Smart-HTTP git access layer. Validates the token via Gatekeeper's userinfo
- * endpoint (and optional JWKS signature verification for JWT-format tokens),
- * then upserts the resulting identity into the `user` table.
+ * Smart-HTTP git access layer. Checks the token with `verify` (by default
+ * Arbor's own audience check and Gatekeeper's userinfo endpoint), then upserts
+ * the resulting identity into the `user` table.
  *
  * @param accessToken - Raw bearer access token (no scheme prefix)
  * @param db - Database surface used for the user upsert (defaults to the pool)
+ * @param verify - Token check (defaults to `verifyArborAccessToken`)
  * @returns The resolved user with org claims, or null when invalid/absent
  */
 export const resolveUserFromToken = async (
   accessToken: string | null | undefined,
   db: UserUpsertDb = dbPool,
+  verify: VerifyAccessToken = verifyArborAccessToken,
 ): Promise<ResolvedUser | null> => {
   try {
     if (!accessToken) return null;
 
-    const claims = await fetchUserInfoClaims(accessToken);
-
-    if (!claims) {
-      throw new AuthenticationError(
-        "Invalid access token or request failed",
-        "INVALID_CLAIMS",
-      );
-    }
+    const claims = await verify(accessToken);
 
     if (!claims.email)
       throw new AuthenticationError(
