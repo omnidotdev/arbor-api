@@ -130,9 +130,24 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-insert -update",
             },
           },
+          // Kept out of the API entirely. An organization row is readable by
+          // anyone who can see one of its repositories (so a public repository
+          // shows its workspace), and which billing account pays for it, or
+          // whether and why it was deleted, is not for them. Only the server
+          // reads these, through Drizzle
           billing_account_id: {
             tags: {
-              behavior: "-insert -update",
+              behavior: "-*",
+            },
+          },
+          deleted_at: {
+            tags: {
+              behavior: "-*",
+            },
+          },
+          deletion_reason: {
+            tags: {
+              behavior: "-*",
             },
           },
           // Mirrored from the identity provider's claims; it decides which
