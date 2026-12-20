@@ -10,12 +10,14 @@ import {
   BranchProtectionRulePlugin,
   ImmutableReferencesPlugin,
   NoNodeIdMutationsPlugin,
+  NoRelationOrderingPlugin,
   OrganizationPlugin,
   PrimaryKeyMutationsOnlyPlugin,
   ProjectPlugin,
   PullRequestCommentPlugin,
   PullRequestPlugin,
   PullRequestReviewPlugin,
+  RelationFiltersPlugin,
   RepositoryCollaboratorPlugin,
   RepositoryPlugin,
   RepositoryReadPlugin,
@@ -105,6 +107,10 @@ const graphilePreset: GraphileConfig.Preset = {
     RepositoryPlugin,
     // Read authorization: scope repository connections to what the caller may see
     RepositoryReadPlugin,
+    // Relation filters and aggregate ordering run subqueries the read scope
+    // never sees; only whitelisted relations stay filterable
+    RelationFiltersPlugin,
+    NoRelationOrderingPlugin,
     RepositoryCollaboratorPlugin,
     RepositoryRelationshipPlugin,
     // Branch protection rules (admin-gated merge policy)

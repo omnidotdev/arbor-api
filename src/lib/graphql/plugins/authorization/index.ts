@@ -8,6 +8,10 @@ export { default as ProjectPlugin } from "./Project.plugin";
 export { default as PullRequestPlugin } from "./PullRequest.plugin";
 export { default as PullRequestCommentPlugin } from "./PullRequestComment.plugin";
 export { default as PullRequestReviewPlugin } from "./PullRequestReview.plugin";
+export {
+  NoRelationOrderingPlugin,
+  RelationFiltersPlugin,
+} from "./RelationFilters.plugin";
 export { default as RepositoryPlugin } from "./Repository.plugin";
 export { default as RepositoryCollaboratorPlugin } from "./RepositoryCollaborator.plugin";
 export { default as RepositoryReadPlugin } from "./RepositoryRead.plugin";
