@@ -842,11 +842,8 @@ type Organization implements Node {
   slug: String
   description: String
   avatarUrl: String
-  billingAccountId: String
   createdAt: Datetime!
   updatedAt: Datetime!
-  deletedAt: Datetime
-  deletionReason: String
 
   """Reads and enables pagination through a set of `Agent`."""
   agents(
@@ -3102,20 +3099,11 @@ input OrganizationFilter {
   """Filter by the object’s `avatarUrl` field."""
   avatarUrl: StringFilter
 
-  """Filter by the object’s `billingAccountId` field."""
-  billingAccountId: StringFilter
-
   """Filter by the object’s `createdAt` field."""
   createdAt: DatetimeFilter
 
   """Filter by the object’s `updatedAt` field."""
   updatedAt: DatetimeFilter
-
-  """Filter by the object’s `deletedAt` field."""
-  deletedAt: DatetimeFilter
-
-  """Filter by the object’s `deletionReason` field."""
-  deletionReason: StringFilter
 
   """Checks for all expressions in this list."""
   and: [OrganizationFilter!]
@@ -9479,20 +9467,11 @@ type OrganizationDistinctCountAggregates {
   """Distinct count of avatarUrl across the matching connection"""
   avatarUrl: BigInt
 
-  """Distinct count of billingAccountId across the matching connection"""
-  billingAccountId: BigInt
-
   """Distinct count of createdAt across the matching connection"""
   createdAt: BigInt
 
   """Distinct count of updatedAt across the matching connection"""
   updatedAt: BigInt
-
-  """Distinct count of deletedAt across the matching connection"""
-  deletedAt: BigInt
-
-  """Distinct count of deletionReason across the matching connection"""
-  deletionReason: BigInt
 }
 
 """Grouping methods for `Organization` for usage during aggregation."""
@@ -9501,17 +9480,12 @@ enum OrganizationGroupBy {
   SLUG
   DESCRIPTION
   AVATAR_URL
-  BILLING_ACCOUNT_ID
   CREATED_AT
   CREATED_AT_TRUNCATED_TO_HOUR
   CREATED_AT_TRUNCATED_TO_DAY
   UPDATED_AT
   UPDATED_AT_TRUNCATED_TO_HOUR
   UPDATED_AT_TRUNCATED_TO_DAY
-  DELETED_AT
-  DELETED_AT_TRUNCATED_TO_HOUR
-  DELETED_AT_TRUNCATED_TO_DAY
-  DELETION_REASON
 }
 
 """Conditions for `Organization` aggregates."""
@@ -9532,55 +9506,46 @@ input OrganizationHavingInput {
 input OrganizationHavingSumInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingDistinctCountInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingMinInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingMaxInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingAverageInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingStddevSampleInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingStddevPopulationInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingVarianceSampleInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 input OrganizationHavingVariancePopulationInput {
   createdAt: HavingDatetimeFilter
   updatedAt: HavingDatetimeFilter
-  deletedAt: HavingDatetimeFilter
 }
 
 """
@@ -9606,20 +9571,11 @@ input OrganizationCondition {
   """Checks for equality with the object’s `avatarUrl` field."""
   avatarUrl: String
 
-  """Checks for equality with the object’s `billingAccountId` field."""
-  billingAccountId: String
-
   """Checks for equality with the object’s `createdAt` field."""
   createdAt: Datetime
 
   """Checks for equality with the object’s `updatedAt` field."""
   updatedAt: Datetime
-
-  """Checks for equality with the object’s `deletedAt` field."""
-  deletedAt: Datetime
-
-  """Checks for equality with the object’s `deletionReason` field."""
-  deletionReason: String
 }
 
 """Methods to use when ordering `Organization`."""
@@ -9639,16 +9595,10 @@ enum OrganizationOrderBy {
   DESCRIPTION_DESC
   AVATAR_URL_ASC
   AVATAR_URL_DESC
-  BILLING_ACCOUNT_ID_ASC
-  BILLING_ACCOUNT_ID_DESC
   CREATED_AT_ASC
   CREATED_AT_DESC
   UPDATED_AT_ASC
   UPDATED_AT_DESC
-  DELETED_AT_ASC
-  DELETED_AT_DESC
-  DELETION_REASON_ASC
-  DELETION_REASON_DESC
 }
 
 """The output of our create `TopicPullRequest` mutation."""
@@ -10453,8 +10403,6 @@ input OrganizationInput {
   avatarUrl: String
   createdAt: Datetime
   updatedAt: Datetime
-  deletedAt: Datetime
-  deletionReason: String
 }
 
 """The output of our update `TopicPullRequest` mutation."""
@@ -11375,8 +11323,6 @@ input OrganizationPatch {
   avatarUrl: String
   createdAt: Datetime
   updatedAt: Datetime
-  deletedAt: Datetime
-  deletionReason: String
 }
 
 """The output of our update `Repository` mutation."""

@@ -133,6 +133,14 @@ jobs:
         env:
           EXPECTED_COMMIT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
+      # The read scope on every path to a row (nested relations, single-row
+      # lookups, node) and the relation filter whitelist, as real queries
+      - name: Read scope and relation filters against Postgres
+        run: bun test src/lib/graphql/plugins/authorization/RepositoryRead.plugin.test.ts src/lib/graphql/plugins/authorization/RelationFilters.plugin.test.ts
+        env:
+          READ_SCOPE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+          RELATION_FILTER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
       # which the unit suite skips without a database
