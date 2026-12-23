@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { checkPermission } from "lib/authz";
-import {
-  mayChangeOrganization,
-  patchDeletesOrganization,
-} from "./organizationChange";
+import { mayChangeOrganization } from "./organizationChange";
 
 import type { OrganizationChange } from "./organizationChange";
 
@@ -209,22 +206,5 @@ describe("mayChangeOrganization without Warden configured", () => {
     expect(await decide(["admin"], "delete")).toBe(false);
     expect(await decide(["member"], "update")).toBe(false);
     expect(await decide(null, "update")).toBe(false);
-  });
-});
-
-describe("patchDeletesOrganization", () => {
-  test("a patch setting or clearing the deletion marker is a deletion", () => {
-    expect(
-      patchDeletesOrganization({ deletedAt: "2026-12-14T00:00:00Z" }),
-    ).toBe(true);
-    expect(patchDeletesOrganization({ deletionReason: "spam" })).toBe(true);
-    expect(patchDeletesOrganization({ name: "x", deletedAt: null })).toBe(true);
-  });
-
-  test("any other patch is an update", () => {
-    expect(patchDeletesOrganization({ name: "Renamed" })).toBe(false);
-    expect(patchDeletesOrganization({})).toBe(false);
-    expect(patchDeletesOrganization(null)).toBe(false);
-    expect(patchDeletesOrganization(undefined)).toBe(false);
   });
 });

@@ -82,102 +82,111 @@ export const repositoryVisibleTo = (alias: unknown, userId: unknown) => sql`(
   )
 )`;
 
-/** SQL for the set of repository ids the caller may see */
-const visibleRepositoryIds = (
+/**
+ * SQL deciding whether the caller may read the row at `alias`.
+ *
+ * `userId` and `tokenRepositories` are the caller's placeholders (see
+ * `readRule`). Every predicate is correlated to the row: it reaches the row's
+ * parent by primary key (or, for an organization, through the
+ * `repository.organization_id` index), so Postgres checks the rows a query
+ * returns instead of building the caller's whole visible set first
+ */
+type ReadPredicate = (
+  alias: unknown,
   userId: unknown,
   tokenRepositories: unknown,
-) => sql`
-  select r.id from repository r
-  where ${repositoryVisibleTo(sql`r`, userId)}
-    and ${withinToken(sql`r`, tokenRepositories)}`;
+) => unknown;
+
+/** A repository the caller may see, within their token's confinement */
+const repositoryReadable: ReadPredicate = (alias, userId, tokenRepositories) =>
+  sql`(${repositoryVisibleTo(alias, userId) as never} and ${withinToken(alias, tokenRepositories) as never})`;
+
+/** Rows whose `column` points at a repository the caller may read */
+const viaRepository =
+  (column: string): ReadPredicate =>
+  (alias, userId, tokenRepositories) =>
+    sql`exists (
+    select 1 from repository r
+    where r.id = ${alias as never}.${sql.identifier(column)}
+      and ${repositoryReadable(sql`r`, userId, tokenRepositories) as never}
+  )`;
 
 /** Rows with a direct repository_id column */
-const direct = (alias: unknown) => sql`${alias as never}.repository_id`;
+const direct = viaRepository("repository_id");
 
-/**
- * Rows reaching a repository through their pull request.
- *
- * Shaped as `<column> in (subquery)` rather than a correlated subquery on the
- * left of the comparison, matching `direct`, which is the form known to apply.
- */
-const viaPullRequest = (alias: unknown) =>
-  sql`${alias as never}.pull_request_id`;
+/** Rows reaching a repository through their pull request */
+const viaPullRequest: ReadPredicate = (alias, userId, tokenRepositories) =>
+  sql`exists (
+    select 1 from pull_request pr
+    where pr.id = ${alias as never}.pull_request_id
+      and ${direct(sql`pr`, userId, tokenRepositories) as never}
+  )`;
 
 /** Rows reaching a repository through their change */
-const viaChange = (alias: unknown) => sql`${alias as never}.change_id`;
+const viaChange: ReadPredicate = (alias, userId, tokenRepositories) =>
+  sql`exists (
+    select 1 from change c
+    where c.id = ${alias as never}.change_id
+      and ${direct(sql`c`, userId, tokenRepositories) as never}
+  )`;
 
-/** Pull request ids belonging to repositories the caller may see */
-const visiblePullRequestIds = (userId: unknown, tokenRepositories: unknown) =>
-  sql`select pr.id from pull_request pr where pr.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
-
-/** Change ids belonging to repositories the caller may see */
-const visibleChangeIds = (userId: unknown, tokenRepositories: unknown) =>
-  sql`select c.id from change c where c.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
-
-/** The row's own primary key, for connections scoped by an id set over themselves */
-const own = (alias: unknown) => sql`${alias as never}.id`;
-
-/** Rows reaching their scope through a repository relationship */
-const viaRelationship = (alias: unknown) =>
-  sql`${alias as never}.relationship_id`;
-
-/** Rows reaching their scope through a personal access token */
-const viaToken = (alias: unknown) =>
-  sql`${alias as never}.personal_access_token_id`;
-
-/** Rows reaching their scope through an organization */
-const viaOrganization = (alias: unknown) =>
-  sql`${alias as never}.organization_id`;
+/** Rows whose organization_id is a workspace the caller belongs to */
+const inCallerOrganization = (alias: unknown, userId: unknown) => sql`exists (
+  select 1 from organization_member om
+  where om.organization_id = ${alias as never}.organization_id
+    and om.user_id = ${userId as never}
+)`;
 
 /**
- * Project ids the caller may see.
+ * A project the caller may see.
  *
  * A project aggregates repositories, so its name and description describe work
  * that may be entirely private. Visibility is ownership or membership of the
  * owning organization, matching agents; there is no public project.
  */
-const visibleProjectIds = (userId: unknown) => sql`
-  select p.id from project p where (
-    p.owner_id = ${userId as never}
-    or exists (
-      select 1 from organization_member om
-      where om.organization_id = p.organization_id and om.user_id = ${userId as never}
-    )
-  )`;
+const projectReadable: ReadPredicate = (alias, userId) => sql`(
+  ${alias as never}.owner_id = ${userId as never}
+  or ${inCallerOrganization(alias, userId) as never}
+)`;
 
 /**
- * Topic ids the caller may see.
+ * A topic the caller may see.
  *
  * A topic is a cross-repository change set; like a project it groups private
  * work, so visibility is ownership or membership of the owning organization,
  * with no public topic.
  */
-const visibleTopicIds = (userId: unknown) => sql`
-  select t.id from topic t where (
-    t.owner_id = ${userId as never}
-    or exists (
-      select 1 from organization_member om
-      where om.organization_id = t.organization_id and om.user_id = ${userId as never}
-    )
-  )`;
+const topicReadable: ReadPredicate = (alias, userId) => sql`(
+  ${alias as never}.owner_id = ${userId as never}
+  or ${inCallerOrganization(alias, userId) as never}
+)`;
 
 /**
- * Relationship ids where BOTH ends are visible.
+ * A relationship whose BOTH ends are visible.
  *
  * The dependency graph is the product, so an edge leaks the existence of a
  * private repository at either end and the id needed to try reaching it. An edge
  * from a public repository to a private one must not be readable.
  */
-const visibleRelationshipIds = (
-  userId: unknown,
-  tokenRepositories: unknown,
-) => sql`
-  select rr.id from repository_relationship rr
-  where rr.source_repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})
-    and rr.target_repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
+const relationshipReadable: ReadPredicate = (
+  alias,
+  userId,
+  tokenRepositories,
+) => sql`(
+  ${viaRepository("source_repository_id")(alias, userId, tokenRepositories) as never}
+  and ${viaRepository("target_repository_id")(alias, userId, tokenRepositories) as never}
+)`;
+
+/** Rows reaching their scope through a repository relationship */
+const viaRelationship: ReadPredicate = (alias, userId, tokenRepositories) =>
+  sql`exists (
+    select 1 from repository_relationship rr
+    where rr.id = ${alias as never}.relationship_id
+      and ${relationshipReadable(sql`rr`, userId, tokenRepositories) as never}
+  )`;
 
 /**
- * Membership ids where BOTH the project and the repository are visible.
+ * A project membership whose BOTH project and repository are visible.
  *
  * A `project_repository` row carries `repository_id`, and
  * `ProjectRepository.repository` is a single-row relation that cannot be
@@ -185,36 +194,49 @@ const visibleRelationshipIds = (
  * see would leak its existence and name through that relation. Requiring both
  * ends closes it, mirroring the both-ends rule the relationship graph uses.
  */
-const visibleMembershipIds = (
-  userId: unknown,
-  tokenRepositories: unknown,
-) => sql`
-  select pr.id from project_repository pr
-  where pr.project_id in (${visibleProjectIds(userId)})
-    and pr.repository_id in (${visibleRepositoryIds(userId, tokenRepositories)})`;
+const projectMembershipReadable: ReadPredicate = (
+  alias,
+  userId,
+  tokenRepositories,
+) => sql`(
+  exists (
+    select 1 from project p
+    where p.id = ${alias as never}.project_id
+      and ${projectReadable(sql`p`, userId, tokenRepositories) as never}
+  )
+  and ${direct(alias, userId, tokenRepositories) as never}
+)`;
 
 /**
- * Topic-membership ids where BOTH the topic and the pull request are visible.
+ * A topic membership whose BOTH topic and pull request are visible.
  *
  * A topic membership carries a pull_request_id, and a private pull request (one
  * in a repository the caller cannot see) must not leak through it, so both the
  * topic and the pull request's repository must be visible.
  */
-const visibleTopicMembershipIds = (
-  userId: unknown,
-  tokenRepositories: unknown,
-) => sql`
-  select tpr.id from topic_pull_request tpr
-  where tpr.topic_id in (${visibleTopicIds(userId)})
-    and tpr.pull_request_id in (${visiblePullRequestIds(userId, tokenRepositories)})`;
+const topicMembershipReadable: ReadPredicate = (
+  alias,
+  userId,
+  tokenRepositories,
+) => sql`(
+  exists (
+    select 1 from topic t
+    where t.id = ${alias as never}.topic_id
+      and ${topicReadable(sql`t`, userId, tokenRepositories) as never}
+  )
+  and ${viaPullRequest(alias, userId, tokenRepositories) as never}
+)`;
 
-/** Personal access token ids belonging to the caller */
-const visibleTokenIds = (userId: unknown) =>
-  sql`select pat.id from personal_access_token pat where pat.user_id = ${userId as never}`;
+/** A personal access token belonging to the caller */
+const ownToken: ReadPredicate = (alias, userId) =>
+  sql`${alias as never}.user_id = ${userId as never}`;
 
-/** Organization ids the caller belongs to */
-const observerOrganizationIds = (userId: unknown) =>
-  sql`select om.organization_id from organization_member om where om.user_id = ${userId as never}`;
+/** Rows reaching their scope through a personal access token */
+const viaToken: ReadPredicate = (alias, userId) => sql`exists (
+  select 1 from personal_access_token pat
+  where pat.id = ${alias as never}.personal_access_token_id
+    and pat.user_id = ${userId as never}
+)`;
 
 /**
  * Scope the organizations connection to the caller's memberships.
@@ -253,59 +275,71 @@ const scopeOrganizationsToCaller = EXPORTABLE(
 );
 
 /**
- * Organization ids whose rows the caller may read: their own memberships, plus
- * any workspace that owns a repository they can see, so a public repository
- * page can still show the workspace that owns it. Only the name, slug, and
- * profile fields are in the API; billing and deletion state are hidden (see
- * `SmartTag.plugin.ts`)
+ * An organization whose row the caller may read: one of their memberships, or
+ * a workspace that owns a repository they can see, so a public repository page
+ * can still show the workspace that owns it. Only the name, slug, and profile
+ * fields are in the API; billing and deletion state are hidden (see
+ * `SmartTag.plugin.ts`).
+ *
+ * Correlated on purpose: `exists` over `repository.organization_id` stops at
+ * the workspace's first visible repository. The earlier `id in (memberships
+ * union <workspace of every visible repository>)` could not be narrowed per
+ * row, so every select of an organization (each repository list selects
+ * `organization { slug }`) listed the workspace of every public repository on
+ * the platform
  */
-const readableOrganizationIds = (
-  userId: unknown,
-  tokenRepositories: unknown,
-) => sql`
-  ${observerOrganizationIds(userId)}
-  union
-  select r.organization_id from repository r
-  where r.organization_id is not null
-    and ${repositoryVisibleTo(sql`r`, userId)}
-    and ${withinToken(sql`r`, tokenRepositories)}`;
+const organizationReadable: ReadPredicate = (
+  alias,
+  userId,
+  tokenRepositories,
+) => sql`(
+  exists (
+    select 1 from organization_member om
+    where om.organization_id = ${alias as never}.id
+      and om.user_id = ${userId as never}
+  )
+  or exists (
+    select 1 from repository r
+    where r.organization_id = ${alias as never}.id
+      and ${repositoryReadable(sql`r`, userId, tokenRepositories) as never}
+  )
+)`;
 
-/** Tester application ids belonging to the caller */
-const ownTesterApplicationIds = (userId: unknown) =>
-  sql`select ta.id from tester_application ta where ta.user_id = ${userId as never}`;
+/** A tester application belonging to the caller */
+const ownTesterApplication: ReadPredicate = (alias, userId) =>
+  sql`${alias as never}.user_id = ${userId as never}`;
 
-/** Agent ids the caller may see: their own, or their workspaces' */
-const visibleAgentIds = (userId: unknown) => sql`
-  select a.id from agent a where (
-    a.owner_id = ${userId as never}
-    or a.organization_id in (${observerOrganizationIds(userId) as never})
-  )`;
+/** An agent the caller may see: their own, or their workspaces' */
+const agentReadable: ReadPredicate = (alias, userId) => sql`(
+  ${alias as never}.owner_id = ${userId as never}
+  or ${inCallerOrganization(alias, userId) as never}
+)`;
 
 /**
- * Relationship type ids the caller may see: the global set plus the types
- * their workspaces define. A null `organization_id` never matches an `in`, so
- * the global arm is spelled out
+ * A relationship type the caller may see: the global set plus the types their
+ * workspaces define
  */
-const visibleRelationshipTypeIds = (userId: unknown) => sql`
-  select t.id from repository_relationship_type t
-  where t.organization_id is null
-    or t.organization_id in (${observerOrganizationIds(userId) as never})`;
+const relationshipTypeReadable: ReadPredicate = (alias, userId) => sql`(
+  ${alias as never}.organization_id is null
+  or ${inCallerOrganization(alias, userId) as never}
+)`;
+
+/** A membership row of a workspace the caller belongs to */
+const organizationMemberReadable: ReadPredicate = (alias, userId) =>
+  inCallerOrganization(alias, userId);
 
 type SelectAuth = ($step: PgSelectStep<any>) => void;
 
 /**
- * Build a read rule: `<ref(row)> in (<ids(caller)>)`.
+ * Build a read rule from its predicate.
  *
  * The caller's id and token confinement are bound as placeholders on the
  * select, so the rule follows the select wherever grafast plans it (a root
  * list, a relation off another row, a single-row lookup, `node`)
  */
-const readRule = (
-  buildRef: (alias: unknown) => unknown,
-  buildIdSet: (userId: unknown, tokenRepositories: unknown) => unknown,
-): SelectAuth =>
+const readRule = (buildPredicate: ReadPredicate): SelectAuth =>
   EXPORTABLE(
-    (context, lambda, sql, TYPES, buildIdSet, buildRef): SelectAuth =>
+    (context, lambda, TYPES, buildPredicate): SelectAuth =>
       ($step) => {
         const $observer = context().get("observer");
         // null when unauthenticated, so every arm but `public` fails to match
@@ -317,10 +351,10 @@ const readRule = (
         );
 
         $step.where(
-          sql`${buildRef($step.alias) as never} in (${buildIdSet(userId, tokenRepositories) as never})`,
+          buildPredicate($step.alias, userId, tokenRepositories) as never,
         );
       },
-    [context, lambda, sql, TYPES, buildIdSet, buildRef],
+    [context, lambda, TYPES, buildPredicate],
   );
 
 /**
@@ -340,64 +374,38 @@ const readRule = (
  * coverage
  */
 export const READ_RULES: Record<string, SelectAuth> = {
-  repository: EXPORTABLE(
-    (
-      context,
-      lambda,
-      sql,
-      TYPES,
-      repositoryVisibleTo,
-      withinToken,
-    ): SelectAuth =>
-      ($step) => {
-        const $observer = context().get("observer");
-        const $userId = lambda($observer, (observer) => observer?.id ?? null);
-        const userId = $step.placeholder($userId, TYPES.uuid);
-        const tokenRepositories = $step.placeholder(
-          context().get("tokenRepositoryIds"),
-          TYPES.text,
-        );
-
-        $step.where(
-          sql`${repositoryVisibleTo($step.alias, userId) as never} and ${withinToken($step.alias, tokenRepositories) as never}`,
-        );
-      },
-    [context, lambda, sql, TYPES, repositoryVisibleTo, withinToken],
-  ),
+  repository: readRule(repositoryReadable),
   // rows carrying a direct repository_id
-  pull_request: readRule(direct, visibleRepositoryIds),
-  stack: readRule(direct, visibleRepositoryIds),
-  change: readRule(direct, visibleRepositoryIds),
-  branch_protection_rule: readRule(direct, visibleRepositoryIds),
-  external_dependency: readRule(direct, visibleRepositoryIds),
-  merge_batch: readRule(direct, visibleRepositoryIds),
-  merge_queue_entry: readRule(direct, visibleRepositoryIds),
-  repository_collaborator: readRule(direct, visibleRepositoryIds),
+  pull_request: readRule(direct),
+  stack: readRule(direct),
+  change: readRule(direct),
+  branch_protection_rule: readRule(direct),
+  external_dependency: readRule(direct),
+  merge_batch: readRule(direct),
+  merge_queue_entry: readRule(direct),
+  repository_collaborator: readRule(direct),
   // rows reaching a repository through their pull request or change
-  pull_request_comment: readRule(viaPullRequest, visiblePullRequestIds),
-  pull_request_review: readRule(viaPullRequest, visiblePullRequestIds),
-  verification_check: readRule(viaChange, visibleChangeIds),
+  pull_request_comment: readRule(viaPullRequest),
+  pull_request_review: readRule(viaPullRequest),
+  verification_check: readRule(viaChange),
   // the polyrepo graph. An edge is only visible when BOTH ends are
-  repository_relationship: readRule(own, visibleRelationshipIds),
-  repository_relationship_metadata: readRule(
-    viaRelationship,
-    visibleRelationshipIds,
-  ),
-  repository_relationship_type: readRule(own, visibleRelationshipTypeIds),
+  repository_relationship: readRule(relationshipReadable),
+  repository_relationship_metadata: readRule(viaRelationship),
+  repository_relationship_type: readRule(relationshipTypeReadable),
   // projects and topics have no public arm; a membership needs both its
   // project (or topic) and its repository (or pull request) visible
-  project: readRule(own, visibleProjectIds),
-  project_repository: readRule(own, visibleMembershipIds),
-  topic: readRule(own, visibleTopicIds),
-  topic_pull_request: readRule(own, visibleTopicMembershipIds),
+  project: readRule(projectReadable),
+  project_repository: readRule(projectMembershipReadable),
+  topic: readRule(topicReadable),
+  topic_pull_request: readRule(topicMembershipReadable),
   // not repository-derived, but the same class of cross-account read leak
-  agent: readRule(own, visibleAgentIds),
-  organization: readRule(own, readableOrganizationIds),
-  organization_member: readRule(viaOrganization, observerOrganizationIds),
+  agent: readRule(agentReadable),
+  organization: readRule(organizationReadable),
+  organization_member: readRule(organizationMemberReadable),
   // a token, and the repository whitelist confining it, are only its owner's
-  personal_access_token: readRule(own, visibleTokenIds),
-  personal_access_token_repository: readRule(viaToken, visibleTokenIds),
-  tester_application: readRule(own, ownTesterApplicationIds),
+  personal_access_token: readRule(ownToken),
+  personal_access_token_repository: readRule(viaToken),
+  tester_application: readRule(ownTesterApplication),
 };
 
 /**

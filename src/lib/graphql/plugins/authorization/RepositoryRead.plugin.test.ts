@@ -91,10 +91,16 @@ describe.skipIf(!TEST_DATABASE_URL)("repository read scope", () => {
   const nodeId = (type: string, rowId: string) =>
     Buffer.from(JSON.stringify([type, rowId])).toString("base64");
 
+  /**
+   * Run as `as`. `tokenRepositories` names the fixture repositories a confined
+   * token may reach (the `tokenRepositoryIds` array literal); omitted for an
+   * unconfined credential
+   */
   const run = (
     as: string | null,
     source: string,
     variableValues: Record<string, unknown> = {},
+    tokenRepositories?: string[],
   ) =>
     grafast({
       schema,
@@ -104,7 +110,9 @@ describe.skipIf(!TEST_DATABASE_URL)("repository read scope", () => {
         withPgClient,
         pgSettings: null,
         observer: as ? { id: ids[as] } : null,
-        tokenRepositoryIds: null,
+        tokenRepositoryIds: tokenRepositories
+          ? `{${tokenRepositories.map((name) => ids[name]).join(",")}}`
+          : null,
       },
     }) as Promise<Result>;
 
@@ -113,8 +121,9 @@ describe.skipIf(!TEST_DATABASE_URL)("repository read scope", () => {
     as: string | null,
     source: string,
     variableValues: Record<string, unknown> = {},
+    tokenRepositories?: string[],
   ) => {
-    const result = await run(as, source, variableValues);
+    const result = await run(as, source, variableValues, tokenRepositories);
     expect(result.errors).toBeUndefined();
     return { data: result.data ?? {}, text: JSON.stringify(result.data) };
   };
@@ -372,6 +381,58 @@ describe.skipIf(!TEST_DATABASE_URL)("repository read scope", () => {
       .returning();
     ids.application = application!.id;
 
+    // a workspace whose only repository is private, which a product reads
+    // through a grant
+    const [privateWorkspace] = await db
+      .insert(dbSchema.organizationTable)
+      .values({
+        idpOrganizationId: `pws-${suffix}`,
+        slug: `pws-${suffix}`,
+        name: `pws-${suffix}`,
+      })
+      .returning();
+    ids.privateWorkspace = privateWorkspace!.id;
+    await db
+      .insert(dbSchema.organizationMemberTable)
+      .values({ organizationId: privateWorkspace!.id, userId: alice!.id });
+    const [privateWorkspaceRepository] = await db
+      .insert(dbSchema.repositoryTable)
+      .values({
+        name: "private-ws",
+        slug: `private-ws-${suffix}`,
+        visibility: "private",
+        ownerId: alice!.id,
+        organizationId: privateWorkspace!.id,
+      })
+      .returning();
+    ids.privateWorkspaceRepository = privateWorkspaceRepository!.id;
+    const [product, revokedProduct] = await db
+      .insert(dbSchema.userTable)
+      .values(
+        ["product", "revoked-product"].map((name) => ({
+          identityProviderId: crypto.randomUUID(),
+          name,
+          username: `${name}-${suffix}`,
+          email: `${name}-${suffix}@example.test`,
+        })),
+      )
+      .returning();
+    ids.product = product!.id;
+    ids.revokedProduct = revokedProduct!.id;
+    await db.insert(dbSchema.productRepositoryGrantTable).values([
+      {
+        repositoryId: privateWorkspaceRepository!.id,
+        serviceUserId: product!.id,
+        refPatterns: ["refs/heads/product/*"],
+      },
+      {
+        repositoryId: privateWorkspaceRepository!.id,
+        serviceUserId: revokedProduct!.id,
+        refPatterns: ["refs/heads/product/*"],
+        revokedAt: new Date().toISOString(),
+      },
+    ]);
+
     withPgClient = createWithPgClient({ pool });
     schema = (
       await makeSchema({
@@ -626,5 +687,74 @@ describe.skipIf(!TEST_DATABASE_URL)("repository read scope", () => {
       expect(text).toContain(`${SECRET}${marker}`);
     }
     expect(text).toContain(ids.hidden!);
+  });
+
+  describe("organization rule", () => {
+    const ORGANIZATION = `query ($id: UUID!) { organization(rowId: $id) { slug } }`;
+
+    /** The organization's slug as `as` reads it, or null when hidden */
+    const slugAs = async (
+      as: string | null,
+      organization: string,
+      tokenRepositories?: string[],
+    ) => {
+      const { data } = await read(
+        as,
+        ORGANIZATION,
+        { id: ids[organization] },
+        tokenRepositories,
+      );
+      return (data.organization as { slug: string } | null)?.slug ?? null;
+    };
+
+    test("a workspace with only private repositories is hidden from a non-member", async () => {
+      for (const as of [null, "mallory", "revokedProduct"]) {
+        expect([as, await slugAs(as, "privateWorkspace")]).toEqual([as, null]);
+      }
+      // nor reachable by its idp id or a connection
+      const { text } = await read(
+        "mallory",
+        `query ($idp: String!) {
+          organizationByIdpOrganizationId(idpOrganizationId: $idp) { slug }
+          repositories { nodes { organization { slug } } }
+        }`,
+        { idp: `pws-${suffix}` },
+      );
+      expect(text).not.toContain(`pws-${suffix}`);
+    });
+
+    test("a workspace with one public repository is visible to anyone", async () => {
+      for (const as of [null, "mallory", "product"]) {
+        expect([as, await slugAs(as, "workspace")]).toEqual([
+          as,
+          `ws-${suffix}`,
+        ]);
+      }
+    });
+
+    test("a member sees their workspace, even with no repository in it", async () => {
+      expect(await slugAs("alice", "privateWorkspace")).toBe(`pws-${suffix}`);
+      expect(await slugAs("alice", "hiddenWorkspace")).toBe(`${SECRET}-ws`);
+    });
+
+    test("a product sees the workspace of a repository it holds a grant on", async () => {
+      expect(await slugAs("product", "privateWorkspace")).toBe(`pws-${suffix}`);
+      expect(await slugAs("product", "hiddenWorkspace")).toBeNull();
+    });
+
+    test("a confined token sees a workspace through its repositories only, membership aside", async () => {
+      // the public repository is outside the token, so it no longer shows the
+      // workspace
+      expect(await slugAs("mallory", "workspace", ["open"])).toBeNull();
+      expect(await slugAs("mallory", "workspace", ["workspaceOpen"])).toBe(
+        `ws-${suffix}`,
+      );
+      expect(await slugAs("mallory", "workspace", [])).toBeNull();
+      expect(await slugAs("product", "privateWorkspace", ["open"])).toBeNull();
+      // membership is not repository-derived, so confinement leaves it
+      expect(await slugAs("alice", "privateWorkspace", ["open"])).toBe(
+        `pws-${suffix}`,
+      );
+    });
   });
 });
