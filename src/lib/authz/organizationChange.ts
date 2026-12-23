@@ -68,17 +68,6 @@ const CLAIM_ROLES: Record<OrganizationChange, readonly string[]> = {
 };
 
 /**
- * Whether a patch soft-deletes the organization. Setting the deletion marker
- * hides the workspace's repositories and voids its tokens, so it takes an
- * owner, as a delete does
- */
-export const patchDeletesOrganization = (patch: unknown): boolean =>
-  typeof patch === "object" &&
-  patch !== null &&
-  ((patch as { deletedAt?: unknown }).deletedAt !== undefined ||
-    (patch as { deletionReason?: unknown }).deletionReason !== undefined);
-
-/**
  * Whether the caller may update or delete an organization.
  *
  * Asks Warden about the caller's identity-provider id (the Gatekeeper `sub`).

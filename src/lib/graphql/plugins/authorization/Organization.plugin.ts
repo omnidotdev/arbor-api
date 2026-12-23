@@ -12,7 +12,7 @@ import type { MutationScope } from "./types";
  *
  * - Create: User must belong to the specified organization in IDP
  * - Update: Admin+ of the workspace in Warden (see lib/authz/organizationChange)
- * - Delete, or an update that sets the deletion marker: Owner in Warden
+ * - Delete: Owner in Warden
  *
  * NOTE: Functions that use native globals (fetch, AbortSignal) are imported
  * dynamically inside sideEffect to avoid graphile-export serialization issues.
@@ -27,8 +27,9 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       scope,
     ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
-        // Update and delete read the whole input: the row id names the
-        // organization and an update's patch may soft-delete it
+        // Update and delete read the whole input for the row id naming the
+        // organization. The deletion marker is not in the API (see
+        // SmartTag.plugin), so a patch cannot soft-delete it
         const $input = fieldArgs.getRaw(
           scope === "create" ? ["input", propName] : ["input"],
         );
@@ -76,10 +77,13 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
             } else {
               // Dynamic import: the Warden check uses native globals that
               // graphile-export cannot serialize
-              const { mayChangeOrganization, patchDeletesOrganization } =
-                await import("lib/authz/organizationChange");
-              const { [propName]: organizationId, patch } = (input ??
-                {}) as Record<string, unknown>;
+              const { mayChangeOrganization } = await import(
+                "lib/authz/organizationChange"
+              );
+              const { [propName]: organizationId } = (input ?? {}) as Record<
+                string,
+                unknown
+              >;
 
               const allowed = await mayChangeOrganization({
                 db,
@@ -87,10 +91,7 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
                 organizations,
                 organizationId:
                   typeof organizationId === "string" ? organizationId : "",
-                change:
-                  scope === "delete" || patchDeletesOrganization(patch)
-                    ? "delete"
-                    : "update",
+                change: scope === "delete" ? "delete" : "update",
                 authzCache,
               });
               if (!allowed) throw new Error("Unauthorized");
@@ -108,7 +109,7 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
  *
  * - Create: Any authenticated user (with org membership validation)
  * - Update: Admin+ role required
- * - Delete, or soft-delete through an update: Owner only
+ * - Delete: Owner only
  */
 const OrganizationPlugin = wrapPlans({
   Mutation: {

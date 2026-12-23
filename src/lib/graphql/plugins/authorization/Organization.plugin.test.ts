@@ -14,6 +14,7 @@ import { PostGraphileAmberPreset } from "postgraphile/presets/amber";
 import * as dbSchema from "lib/db/schema";
 import NoNodeIdMutationsPlugin from "./NoNodeIdMutations.plugin";
 import OrganizationPlugin from "./Organization.plugin";
+import SmartTagPlugin from "./SmartTag.plugin";
 
 import type { GraphQLSchema } from "graphql";
 
@@ -67,7 +68,9 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       ({ schema } = await makeSchema({
         extends: [PostGraphileAmberPreset, PgSimplifyInflectionPreset],
-        plugins: [NoNodeIdMutationsPlugin, OrganizationPlugin],
+        // SmartTagPlugin as in production: it keeps the deletion marker out of
+        // the patch
+        plugins: [NoNodeIdMutationsPlugin, OrganizationPlugin, SmartTagPlugin],
         pgServices: [makePgService({ pool })],
       }));
       withPgClient = createWithPgClient({ pool });
@@ -155,6 +158,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
     });
 
     test("an admin cannot delete it, outright or by setting the deletion marker", async () => {
+      // the marker is not in the patch at all, so an update cannot set it
       const organization = await freshOrganization();
 
       const softDelete = await as(
@@ -175,7 +179,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
         },
       );
 
-      expect(softDelete.errors?.[0]?.message).toBe("Unauthorized");
+      expect(softDelete.errors?.[0]?.message).toContain("deletedAt");
       expect(hardDelete.errors?.[0]?.message).toBe("Unauthorized");
       expect(await reload(organization.id)).toMatchObject({ deletedAt: null });
     });
@@ -200,10 +204,11 @@ describe.skipIf(!TEST_DATABASE_URL)(
 
       const result = await as(organization.idpOrganizationId, "owner", UPDATE, {
         rowId: organization.id,
-        patch: { deletedAt: null },
+        patch: { name: "After" },
       });
 
       expect(result.errors?.[0]?.message).toBe("Unauthorized");
+      expect(await reload(organization.id)).toMatchObject({ name: "Before" });
       expect((await reload(organization.id))?.deletedAt).not.toBeNull();
     });
   },

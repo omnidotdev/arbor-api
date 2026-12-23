@@ -31,7 +31,7 @@ export const RELATION_FILTER_WHITELIST: RelationFilterWhitelist = {
   "Repository.owner":
     "a repository's owner is readable by anyone who can read the repository (Repository.owner); UserFilter exposes only the public profile columns the User type already returns",
   "Repository.organization":
-    "a repository's workspace is readable by anyone who can read the repository (Repository.organization, unscoped on purpose so a public repository shows its workspace); OrganizationFilter exposes only columns the Organization type already returns",
+    "a repository's workspace is readable by anyone who can read the repository (the organization read rule admits the workspace of every repository the caller can see, so a public repository shows its workspace); OrganizationFilter exposes only columns the Organization type already returns",
   "PullRequest.repository":
     "a pull request is visible only when its repository is (RepositoryReadPlugin scopes pull requests by repository), and PullRequest.repository returns that repository",
   "Stack.repository":
