@@ -26,7 +26,9 @@ import type { InferInsertModel, InferSelectModel } from "drizzle-orm";
  *   and its search document
  * - `move`: the repository's owner path changed (a deleted account's
  *   placeholder took a fixed name); move `{storageOwner}/{slug}.git` to
- *   `{targetOwner}/{slug}.git`
+ *   `{targetOwner}/{slug}.git`. A later move of the same repository
+ *   retargets the pending one, keeping the old target in
+ *   `previousTargetOwner`, since storage may already be there
  *
  * Deliberately no foreign key to `repository`: a purged repository's row is
  * gone by the time its record is read. Written and read by the server only
@@ -44,6 +46,9 @@ export const repositoryStorageTaskTable = pgTable(
     slug: text().notNull(),
     // Where a move puts it; null for a purge
     targetOwner: text(),
+    // Where a move pointed before it was retargeted, which may hold the
+    // storage if that earlier move got there; null otherwise
+    previousTargetOwner: text(),
     // How many attempts were made, and when the last one started
     attempts: integer().notNull().default(0),
     lastAttemptAt: timestamp({

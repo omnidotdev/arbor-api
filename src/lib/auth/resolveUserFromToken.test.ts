@@ -199,9 +199,8 @@ describe("resolveUserFromToken", () => {
     expect(attempts[1]?.set).not.toHaveProperty("username");
   });
 
-  test("a changed handle goes through the storage-moving rename, never a refresh", async () => {
+  test("a changed handle never rewrites the username a sign-in finds", async () => {
     let refreshed: Record<string, unknown> | undefined;
-    const renames: unknown[][] = [];
     const existing = {
       insert: () => ({
         values: () => ({
@@ -217,6 +216,7 @@ describe("resolveUserFromToken", () => {
       Response.json({
         sub: "idp-renamed",
         email: "renamed@example.com",
+        name: "New Name",
         preferred_username: "new-handle",
         azp: TEST_CLIENT,
       })) as unknown as typeof fetch;
@@ -225,15 +225,13 @@ describe("resolveUserFromToken", () => {
       "opaque-handle-change",
       existing,
       verify(),
-      async (...args) => {
-        renames.push(args);
-        return "new-handle";
-      },
     );
 
+    // The username is the storage path's owner segment, so it stays; the
+    // display name still refreshes
     expect(refreshed).not.toHaveProperty("username");
-    expect(renames).toEqual([[user.id, "new-handle", "idp-renamed"]]);
-    expect(resolved?.user.username).toBe("new-handle");
+    expect(refreshed).toMatchObject({ name: "New Name" });
+    expect(resolved?.user.username).toBe("old");
   });
 
   test("does not retry a conflict that is not about the username", async () => {

@@ -16,7 +16,8 @@ const orgClaim = (
 
 /**
  * Stub db. `organization` is the row returned for an organization lookup, and
- * `inserted` captures what the repository insert was given.
+ * `captured` records what was written. A transaction that throws (or whose
+ * commit fails) rolls back what it wrote, as Postgres would
  */
 const makeDb = (opts: {
   organization?: {
@@ -29,10 +30,12 @@ const makeDb = (opts: {
   pathPending?: boolean;
   /** Whether the creator's row is a deleted account's placeholder by now */
   placeholder?: boolean;
-  /** Username of the repository's owner, its storage path owner */
+  /** The creator's username on the row locked for the creation, its storage path owner */
   ownerUsername?: string;
-  /** The creator's username as read before the insert (defaults to the owner's) */
+  /** The creator's username as read before the transaction (defaults to the owner's) */
   creatorUsername?: string;
+  /** Whether the transaction fails to commit after its work succeeded */
+  commitFails?: boolean;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
@@ -41,6 +44,10 @@ const makeDb = (opts: {
     redirectsCleared?: number;
     /** Whether the workspace's private-repository lock was taken */
     locked?: boolean;
+    /** Whether the creation's transaction rolled back */
+    rolledBack?: boolean;
+    /** Storage handed to the sweep after a creation that did not commit */
+    orphanedStorage?: Record<string, unknown>;
   };
 }) => {
   const deleted: string[] = [];
@@ -59,7 +66,7 @@ const makeDb = (opts: {
               : [
                   {
                     username:
-                      opts.creatorUsername ?? opts.ownerUsername ?? "alice",
+                      opts.ownerUsername ?? opts.creatorUsername ?? "alice",
                     email: opts.placeholder
                       ? "deleted-0a1b@users.invalid"
                       : "alice@example.com",
@@ -105,6 +112,11 @@ const makeDb = (opts: {
           if (opts.captured) opts.captured.membership = values;
           return { onConflictDoNothing: async () => {} };
         }
+        // a purge task for storage of a creation that did not commit
+        if (values.kind === "purge") {
+          if (opts.captured) opts.captured.orphanedStorage = values;
+          return { onConflictDoNothing: async () => {} };
+        }
         if (opts.captured) opts.captured.values = values;
         return {
           returning: async () =>
@@ -128,7 +140,28 @@ const makeDb = (opts: {
 
   return {
     ...db,
-    transaction: async (fn: (tx: typeof db) => Promise<unknown>) => fn(db),
+    transaction: async (fn: (tx: typeof db) => Promise<unknown>) => {
+      const before = opts.captured
+        ? {
+            values: opts.captured.values,
+            redirectsCleared: opts.captured.redirectsCleared,
+          }
+        : null;
+      const rollBack = () => {
+        if (!opts.captured || !before) return;
+        opts.captured.values = before.values;
+        opts.captured.redirectsCleared = before.redirectsCleared;
+        opts.captured.rolledBack = true;
+      };
+      try {
+        const result = await fn(db);
+        if (opts.commitFails) throw new Error("connection lost at commit");
+        return result;
+      } catch (err) {
+        rollBack();
+        throw err;
+      }
+    },
   } as unknown as Parameters<typeof createRepository>[0]["db"];
 };
 
@@ -428,9 +461,12 @@ describe("createRepository", () => {
     expect(result.error).toBeNull();
   });
 
-  test("removes the row when storage initialization fails", async () => {
-    const captured: { values?: Record<string, unknown>; deleted?: string[] } =
-      {};
+  test("rolls the row back when storage initialization fails", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      deleted?: string[];
+      rolledBack?: boolean;
+    } = {};
 
     const result = await createRepository({
       claimsSource: "identity",
@@ -441,10 +477,73 @@ describe("createRepository", () => {
       initStorage: async () => false,
     });
 
-    expect(result.error).toMatch(/initialize/i);
+    expect(result.error).toBe("Failed to initialize git repository");
     // without this the row survives with no storage behind it, and the slug
-    // stays taken by a repository that can never be cloned
-    expect(captured.deleted?.length).toBe(1);
+    // stays taken by a repository that can never be cloned. The transaction
+    // undoes it, so no separate delete runs
+    expect(captured.rolledBack).toBe(true);
+    expect(captured.values).toBeUndefined();
+    expect(captured.deleted).toHaveLength(0);
+  });
+
+  test("storage created for a creation that does not commit goes to the sweep", async () => {
+    const captured: {
+      values?: Record<string, unknown>;
+      orphanedStorage?: Record<string, unknown>;
+    } = {};
+
+    await expect(
+      createRepository({
+        claimsSource: "identity",
+        observer: { id: "user-1" },
+        organizations: [],
+        input: baseInput,
+        db: makeDb({ captured, commitFails: true }),
+        initStorage: async () => true,
+      }),
+    ).rejects.toThrow();
+
+    expect(captured.values).toBeUndefined();
+    expect(captured.orphanedStorage).toMatchObject({
+      repositoryId: "repo-1",
+      kind: "purge",
+      storageOwner: "alice",
+      slug: "my-repo",
+    });
+  });
+
+  test("storage is created inside the transaction, while the creator's row is held", async () => {
+    let inTransaction = false;
+    let initializedInTransaction = false;
+    const db = makeDb({});
+    const transaction = db.transaction.bind(db);
+    Object.assign(db, {
+      transaction: async (fn: Parameters<typeof transaction>[0]) => {
+        inTransaction = true;
+        try {
+          return await transaction(fn);
+        } finally {
+          inTransaction = false;
+        }
+      },
+    });
+
+    const result = await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [],
+      input: baseInput,
+      db,
+      initStorage: async () => {
+        initializedInTransaction = inTransaction;
+        return true;
+      },
+    });
+
+    expect(result.error).toBeNull();
+    // an account deletion waiting on the creator's row then sees the
+    // repository with its storage in place, and moves or purges it
+    expect(initializedInTransaction).toBe(true);
   });
 
   test("refuses a path a deletion has not finished clearing", async () => {
@@ -575,8 +674,9 @@ describe("createRepository", () => {
       });
     }
 
-    test("rolls back a created row whose owner turns out unsafe", async () => {
-      const captured: { deleted?: string[] } = {};
+    test("refuses an owner whose username is unsafe by the time its row is locked", async () => {
+      const captured: { values?: Record<string, unknown>; deleted?: string[] } =
+        {};
       const initialized: string[] = [];
 
       const result = await createRepository({
@@ -593,7 +693,8 @@ describe("createRepository", () => {
 
       expect(result.error).toBe("Invalid owner");
       expect(initialized).toHaveLength(0);
-      expect(captured.deleted).toHaveLength(1);
+      expect(captured.values).toBeUndefined();
+      expect(captured.deleted).toHaveLength(0);
     });
 
     test("accepts an email address as the owner path", async () => {

@@ -26,10 +26,11 @@ import {
   recordStorageMoves,
   recordStoragePurges,
   runStorageTasks,
+  storageTargetClear,
 } from "./storageTasks";
 
-import type { Database } from "./deletionTransaction";
-import type { StorageTaskDeps } from "./storageTasks";
+import type { Database, Transaction } from "./deletionTransaction";
+import type { RepositoryStorage, StorageTaskDeps } from "./storageTasks";
 
 export { describeError } from "./deletionTransaction";
 export { DELETED_USER_NAME } from "./placeholder";
@@ -83,6 +84,43 @@ export interface UserDeletionResult {
  * @param db - Database to delete from
  * @param identityProviderId - Identity provider user id
  */
+/** Fresh placeholder usernames tried before a deletion gives up and retries */
+const PLACEHOLDER_ATTEMPTS = 3;
+
+/**
+ * A placeholder username no account has and whose paths are clear for every
+ * repository about to move there, so a move never lands on storage that is
+ * already in use or still has work pending. With 96 random bits a clash
+ * means something is wrong, so after a few tries the deletion throws and
+ * the delivery is retried
+ */
+const choosePlaceholder = async (
+  tx: Transaction,
+  moving: RepositoryStorage[],
+  deps: StorageTaskDeps,
+): Promise<string> => {
+  for (let attempt = 0; attempt < PLACEHOLDER_ATTEMPTS; attempt++) {
+    const placeholder = newPlaceholderUsername();
+    const [taken] = await tx
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(eq(userTable.username, placeholder))
+      .limit(1);
+    if (taken) continue;
+
+    let clear = true;
+    for (const { slug } of moving) {
+      if (!(await storageTargetClear(tx, placeholder, slug, deps))) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return placeholder;
+  }
+
+  throw new Error("No clear placeholder path for workspace repositories");
+};
+
 export const deleteUserByIdentity = async (
   db: Database,
   identityProviderId: string,
@@ -105,13 +143,13 @@ export const deleteUserByIdentity = async (
         workspaceRepositoriesKept: 0,
       };
 
-    const placeholder = newPlaceholderUsername();
     const owned = await lockRepositories(
       tx,
       eq(repositoryTable.ownerId, user.id),
     );
     const personal = owned.filter(({ organizationId }) => !organizationId);
     const kept = owned.filter(({ organizationId }) => organizationId);
+    const placeholder = await choosePlaceholder(tx, kept, deps);
 
     // Personal repositories go, their storage after commit
     await recordStoragePurges(tx, personal);
