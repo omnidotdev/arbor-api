@@ -1,5 +1,5 @@
 {
-  "id": "8422f668-29ef-4102-be07-405127bbb0de",
+  "id": "904e207d-2596-4bfb-a237-45ff2455114d",
   "prevId": "b1c78c5c-16cd-4981-961f-6df32424979d",
   "version": "7",
   "dialect": "postgresql",
@@ -3643,6 +3643,12 @@
         },
         "target_owner": {
           "name": "target_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "previous_target_owner": {
+          "name": "previous_target_owner",
           "type": "text",
           "primaryKey": false,
           "notNull": false

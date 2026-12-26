@@ -7,16 +7,18 @@ import {
 import {
   organizationMemberTable,
   repositoryRedirectTable,
+  repositoryStorageTaskTable,
   repositoryTable,
   userTable,
 } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
-import { repositoryService, resolveStorageOwner } from "lib/git";
+import { repositoryService } from "lib/git";
 import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
 import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import { describeError } from "lib/idp/deletionTransaction";
 import { isPlaceholderEmail } from "lib/idp/placeholder";
 import { storagePathPending } from "lib/idp/storageTasks";
 import events from "lib/providers";
@@ -82,6 +84,44 @@ export interface CreateRepositoryResult {
   organizationSlug: string | null;
   error: string | null;
 }
+
+type Transaction = Parameters<Parameters<typeof dbPool.transaction>[0]>[0];
+
+/** Storage created for a repository row that may not commit */
+interface InitializedStorage {
+  repositoryId: string;
+  storageOwner: string;
+  slug: string;
+}
+
+/** Rolls the creation back when storage could not be initialized */
+class StorageInitFailed extends Error {
+  constructor() {
+    super("Git storage could not be initialized");
+    this.name = "StorageInitFailed";
+  }
+}
+
+/**
+ * Hand storage left by a creation that did not commit to the storage sweep.
+ * Best effort: the creation has failed either way
+ */
+const recordOrphanedStorage = async (
+  db: typeof dbPool,
+  { repositoryId, storageOwner, slug }: InitializedStorage,
+) => {
+  try {
+    await db
+      .insert(repositoryStorageTaskTable)
+      .values({ repositoryId, kind: "purge", storageOwner, slug })
+      .onConflictDoNothing();
+  } catch (err) {
+    console.error(
+      "[arbor] Could not record storage of a repository that was not created",
+      describeError(err),
+    );
+  }
+};
 
 const failure = (error: string): CreateRepositoryResult => ({
   rowId: null,
@@ -189,7 +229,8 @@ export const createRepository = async ({
   // unlimited and are not counted. A private one is counted and inserted under
   // the workspace's lock, so racing creations (or a make-private, or a move
   // in) cannot together pass the plan
-  const repository = await db.transaction(async (tx) => {
+  const storage: { created: InitializedStorage | null } = { created: null };
+  const insertRepository = async (tx: Transaction) => {
     // The creator's row, held until commit: an account deletion locks it to
     // update, so it either waits for this repository (and deletes or keeps
     // it like any other) or has finished, and the row is its placeholder
@@ -199,6 +240,10 @@ export const createRepository = async ({
       .where(eq(userTable.id, observer.id))
       .for("share");
     if (!owner || isPlaceholderEmail(owner.email)) return "owner_gone" as const;
+
+    // Storage is keyed by the owning user's username: a workspace repository
+    // is still addressed as {ownerUsername}/{slug}
+    if (!isSafePathSegment(owner.username)) return "invalid_owner" as const;
 
     // Storage at this path that a deletion has not finished removing (or
     // moving away) would otherwise become the new repository's history
@@ -225,62 +270,67 @@ export const createRepository = async ({
         organizationId: organizationId || null,
       })
       .returning();
+    if (!row) return null;
 
-    return row ?? null;
-  });
+    // Storage is created while the creator's row is still held, so an
+    // account deletion cannot move or purge this path's repositories before
+    // the new one exists. A failure rolls the row back rather than leaving a
+    // repository that cannot be cloned and a slug that stays taken
+    if (!(await initStorage(owner.username, row.slug))) {
+      throw new StorageInitFailed();
+    }
+    storage.created = {
+      repositoryId: row.id,
+      storageOwner: owner.username,
+      slug: row.slug,
+    };
 
-  if (repository === "owner_gone") return failure("Unauthorized");
-  if (repository === "path_pending") {
+    // The path now holds this repository's storage, so it takes over from any
+    // redirect left there, in the same transaction: a rollback keeps the
+    // redirect working
+    await tx
+      .delete(repositoryRedirectTable)
+      .where(
+        and(
+          eq(repositoryRedirectTable.ownerUsername, owner.username),
+          eq(repositoryRedirectTable.slug, row.slug),
+        ),
+      );
+
+    return row;
+  };
+
+  let created: Awaited<ReturnType<typeof insertRepository>>;
+  try {
+    created = await db.transaction(insertRepository);
+  } catch (err) {
+    if (err instanceof StorageInitFailed) {
+      return failure("Failed to initialize git repository");
+    }
+    // Storage was created but the row never committed: the storage sweep
+    // removes it, unless a repository that did commit holds the path by then
+    if (storage.created) await recordOrphanedStorage(db, storage.created);
+    throw err;
+  }
+
+  if (created === "owner_gone") return failure("Unauthorized");
+  if (created === "invalid_owner") return failure("Invalid owner");
+  if (created === "path_pending") {
     return failure(
       "This repository name is not available yet. Try again in a few minutes.",
     );
   }
-  if (repository === "limit_reached") {
+  if (created === "limit_reached") {
     return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
   }
-  if (!repository) return failure("Failed to create repository");
+  if (!created) return failure("Failed to create repository");
 
   const fullRepository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.id, repository.id),
+    where: (table, { eq: eqOp }) => eqOp(table.id, created.id),
     with: { owner: true, organization: true },
   });
 
   if (!fullRepository) return failure("Failed to fetch repository");
-
-  // Storage is keyed by the owning user's username: an organization repository
-  // is still addressed as {ownerUsername}/{slug}
-  const ownerSlug = await resolveStorageOwner(fullRepository, db);
-  if (!ownerSlug || !isSafePathSegment(ownerSlug)) {
-    // Roll the row back: an owner with no safe storage path can never hold
-    // this repository's storage
-    await db
-      .delete(repositoryTable)
-      .where(eq(repositoryTable.id, repository.id));
-
-    return failure("Invalid owner");
-  }
-
-  if (!(await initStorage(ownerSlug, fullRepository.slug))) {
-    // Roll the row back rather than leaving a repository that cannot be cloned
-    // and a slug that stays taken
-    await db
-      .delete(repositoryTable)
-      .where(eq(repositoryTable.id, repository.id));
-
-    return failure("Failed to initialize git repository");
-  }
-
-  // The path now holds this repository's storage, so it takes over from any
-  // redirect left there. Not before: a failed initialization rolls the row
-  // back, and the redirect must keep working then
-  await db
-    .delete(repositoryRedirectTable)
-    .where(
-      and(
-        eq(repositoryRedirectTable.ownerUsername, ownerSlug),
-        eq(repositoryRedirectTable.slug, fullRepository.slug),
-      ),
-    );
 
   events
     .emit({

@@ -41,6 +41,11 @@ export interface StorageTaskDeps {
    * failure
    */
   unindex: (repositoryId: string) => Promise<void>;
+  /**
+   * Whether there is storage at `{owner}/{slug}.git`; throws when that cannot
+   * be told, never guessing
+   */
+  storageExists: (owner: string, slug: string) => Promise<boolean>;
 }
 
 /** How long a search deletion may take before it counts as failed */
@@ -77,6 +82,7 @@ export const defaultStorageTaskDeps: StorageTaskDeps = {
   moveStorage: (owner, slug, newOwner) =>
     repositoryService.moveStorage(owner, slug, newOwner),
   unindex: unindexRepository,
+  storageExists: (owner, slug) => repositoryService.existsStrict(owner, slug),
 };
 
 /** A repository's storage path, as a deletion reads it before changing rows */
@@ -129,7 +135,13 @@ export const recordStoragePurges = async (
     .onConflictDoNothing();
 };
 
-/** Record that repositories' storage must move to a new owner path */
+/**
+ * Record that repositories' storage must move to a new owner path. A move
+ * still pending for a repository is retargeted rather than kept or dropped:
+ * its original path stays the source, the new owner becomes the target, and
+ * the old target is kept (`previousTargetOwner`), since the earlier move may
+ * have put the storage there already
+ */
 export const recordStorageMoves = async (
   tx: Transaction,
   repositories: RepositoryStorage[],
@@ -137,8 +149,9 @@ export const recordStorageMoves = async (
 ) => {
   if (repositories.length === 0) return;
 
+  const task = repositoryStorageTaskTable;
   await tx
-    .insert(repositoryStorageTaskTable)
+    .insert(task)
     .values(
       repositories.map(({ repositoryId, slug, storageOwner }) => ({
         repositoryId,
@@ -148,8 +161,31 @@ export const recordStorageMoves = async (
         targetOwner,
       })),
     )
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: [task.repositoryId, task.kind],
+      set: {
+        previousTargetOwner: sql`case when ${task.targetOwner} is distinct from excluded.target_owner then ${task.targetOwner} else ${task.previousTargetOwner} end`,
+        targetOwner: sql`excluded.target_owner`,
+        // The lease stays: a run of the earlier move may still be going, and
+        // the retargeted move waits for the next sweep rather than racing it
+        attempts: 0,
+      },
+    });
 };
+
+/**
+ * Whether `{owner}/{slug}` is clear to receive storage: no storage there, and
+ * no storage work pending for that path. A deletion checks this for each
+ * path it is about to move a repository to, before committing
+ */
+export const storageTargetClear = async (
+  tx: Pick<Database, "select">,
+  owner: string,
+  slug: string,
+  deps: StorageTaskDeps,
+): Promise<boolean> =>
+  !(await storagePathPending(tx, owner, slug)) &&
+  !(await deps.storageExists(owner, slug));
 
 /** First retry delay; each failed attempt doubles it, up to the cap */
 const RETRY_BASE_SECONDS = 10 * 60;
@@ -263,15 +299,31 @@ const runPurge = async (
       ),
     );
   for (const move of moves) {
-    await purgePath(db, move.storageOwner, move.slug, deps);
-    if (move.targetOwner)
-      await purgePath(db, move.targetOwner, move.slug, deps);
+    for (const owner of movePaths(move))
+      await purgePath(db, owner, move.slug, deps);
     await deleteTask(db, move.id);
   }
 
   await deps.unindex(task.repositoryId);
   await deleteTask(db, task.id);
 };
+
+const repositoryExists = async (db: Database, repositoryId: string) => {
+  const [repository] = await db
+    .select({ id: repositoryTable.id })
+    .from(repositoryTable)
+    .where(eq(repositoryTable.id, repositoryId));
+  return !!repository;
+};
+
+/** Every path a move's storage may be at: source, earlier target, target */
+const movePaths = (task: SelectRepositoryStorageTask) => [
+  ...new Set(
+    [task.storageOwner, task.previousTargetOwner, task.targetOwner].filter(
+      (owner): owner is string => !!owner,
+    ),
+  ),
+];
 
 /** Move a repository's storage to its new owner path */
 const runMove = async (
@@ -285,32 +337,53 @@ const runMove = async (
     return;
   }
 
-  const [repository] = await db
-    .select({ id: repositoryTable.id })
-    .from(repositoryTable)
-    .where(eq(repositoryTable.id, task.repositoryId));
-
   // Deleted before its storage moved, so nothing will ever read it: remove
   // it from wherever it is
-  if (!repository) {
-    await purgePath(db, task.storageOwner, task.slug, deps);
-    await purgePath(db, targetOwner, task.slug, deps);
+  if (!(await repositoryExists(db, task.repositoryId))) {
+    for (const owner of movePaths(task))
+      await purgePath(db, owner, task.slug, deps);
     await deleteTask(db, task.id);
     return;
   }
 
-  const present = await deps.moveStorage(
+  // The storage is at the original path, or at an earlier target if an
+  // earlier move got that far. Each call is a no-op when its source is empty,
+  // and refuses when both its source and the target hold storage
+  let present = await deps.moveStorage(
     task.storageOwner,
     task.slug,
     targetOwner,
   );
+  const previous = task.previousTargetOwner;
+  if (previous && previous !== targetOwner && previous !== task.storageOwner)
+    present =
+      (await deps.moveStorage(previous, task.slug, targetOwner)) || present;
   if (!present) {
     console.warn(
       `[IDP Deletion] Repository ${task.repositoryId} had no storage to move`,
     );
   }
   invalidateRepositorySizeCache(task.storageOwner, task.slug);
-  await deleteTask(db, task.id);
+
+  // Deleted while the move ran: its purge may have looked before the storage
+  // landed at the target, so remove it here
+  if (!(await repositoryExists(db, task.repositoryId))) {
+    for (const owner of movePaths(task))
+      await purgePath(db, owner, task.slug, deps);
+    await deleteTask(db, task.id);
+    return;
+  }
+
+  // Only the move this run carried out is done: a deletion that retargeted
+  // the row meanwhile left a new move to run, from where this one put it
+  await db
+    .delete(repositoryStorageTaskTable)
+    .where(
+      and(
+        eq(repositoryStorageTaskTable.id, task.id),
+        eq(repositoryStorageTaskTable.targetOwner, targetOwner),
+      ),
+    );
 };
 
 /** Work through claimed tasks; returns how many finished and how many are left */

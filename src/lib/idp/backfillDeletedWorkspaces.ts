@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { organizationTable, repositoryTable } from "lib/db/schema";
 import { deleteWorkspaceForOrganization } from "./deletion";
@@ -86,23 +86,30 @@ export const identityProviderRefusal = (
   return null;
 };
 
+/** Live workspaces the probe asks the identity provider about */
+const PROBE_SAMPLE_SIZE = 5;
+
 /**
  * Check the identity provider answers as expected before trusting any "gone":
- * a live workspace must come back as existing. Fails closed when there is no
- * live workspace to ask about
+ * of a few live workspaces (the newest), at least one must come back as
+ * existing. A sample rather than one, since any single live workspace may be
+ * one the identity provider no longer has. Fails closed when there is no live
+ * workspace to ask about
  */
 export const probeIdentityProvider = async (
   db: Database,
   check: (idpOrganizationId: string) => Promise<OrganizationPresence>,
 ): Promise<boolean> => {
-  const [live] = await db
+  const live = await db
     .select({ idpOrganizationId: organizationTable.idpOrganizationId })
     .from(organizationTable)
     .where(isNull(organizationTable.deletedAt))
-    .orderBy(organizationTable.createdAt)
-    .limit(1);
-  if (!live) return false;
-  return (await check(live.idpOrganizationId)) === "exists";
+    .orderBy(desc(organizationTable.createdAt))
+    .limit(PROBE_SAMPLE_SIZE);
+  for (const { idpOrganizationId } of live) {
+    if ((await check(idpOrganizationId)) === "exists") return true;
+  }
+  return false;
 };
 
 /** A soft-deleted workspace and what is to be done with it */

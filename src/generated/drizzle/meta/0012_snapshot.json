@@ -1,6 +1,6 @@
 {
-  "id": "b2ef6a59-cd59-4781-a317-03677dd97dff",
-  "prevId": "8422f668-29ef-4102-be07-405127bbb0de",
+  "id": "e8eb71d6-ea7f-4569-a946-5abf7ae3a702",
+  "prevId": "904e207d-2596-4bfb-a237-45ff2455114d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1833,32 +1833,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.purged_organization": {
-      "name": "purged_organization",
-      "schema": "",
-      "columns": {
-        "idp_organization_id": {
-          "name": "idp_organization_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "purged_at": {
-          "name": "purged_at",
-          "type": "timestamp(6) with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.pull_request_comment": {
       "name": "pull_request_comment",
       "schema": "",
@@ -2547,6 +2521,32 @@
           "using": "true"
         }
       },
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.purged_organization": {
+      "name": "purged_organization",
+      "schema": "",
+      "columns": {
+        "idp_organization_id": {
+          "name": "idp_organization_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "purged_at": {
+          "name": "purged_at",
+          "type": "timestamp(6) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
     },
@@ -3669,6 +3669,12 @@
         },
         "target_owner": {
           "name": "target_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "previous_target_owner": {
+          "name": "previous_target_owner",
           "type": "text",
           "primaryKey": false,
           "notNull": false

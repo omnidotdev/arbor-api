@@ -5,6 +5,7 @@ CREATE TABLE "repository_storage_task" (
 	"storage_owner" text NOT NULL,
 	"slug" text NOT NULL,
 	"target_owner" text,
+	"previous_target_owner" text,
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"last_attempt_at" timestamp(6) with time zone,
 	"created_at" timestamp(6) with time zone DEFAULT now() NOT NULL

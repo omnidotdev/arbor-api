@@ -29,12 +29,12 @@ import {
   DELETED_USER_NAME,
   deleteUserByIdentity,
   deleteWorkspaceForOrganization,
+  sweepPurgedWorkspaces,
 } from "./deletion";
 import {
   STUCK_TASK_ATTEMPTS,
   sweepRepositoryStorageTasks,
 } from "./storageTasks";
-import { changeUsername } from "./usernameChange";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { OrganizationPresence } from "./backfillDeletedWorkspaces";
@@ -67,7 +67,10 @@ const db = (
 const suffix = () => randomUUID().slice(0, 8);
 
 /** In-memory storage: a set of `{owner}/{slug}` paths that hold a repository */
-const fakeStorage = (failures: { move?: number; purge?: number } = {}) => {
+const fakeStorage = (
+  failures: { move?: number; purge?: number } = {},
+  hooks: { beforeMove?: () => Promise<void> } = {},
+) => {
   const paths = new Set<string>();
   const unindexed: string[] = [];
   let moveFailures = failures.move ?? 0;
@@ -86,6 +89,7 @@ const fakeStorage = (failures: { move?: number; purge?: number } = {}) => {
         moveFailures--;
         throw new Error("storage unavailable");
       }
+      await hooks.beforeMove?.();
       const from = `${owner}/${slug}`;
       const to = `${newOwner}/${slug}`;
       if (!paths.has(from)) return paths.has(to);
@@ -97,6 +101,7 @@ const fakeStorage = (failures: { move?: number; purge?: number } = {}) => {
     unindex: async (repositoryId) => {
       unindexed.push(repositoryId);
     },
+    storageExists: async (owner, slug) => paths.has(`${owner}/${slug}`),
   };
 
   return { paths, unindexed, deps };
@@ -892,6 +897,47 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
     });
   });
 
+  describe("the sweep's purge pass", () => {
+    test("purges a workspace whose rows outlived its tombstone, storage included", async () => {
+      const member = await insertUser();
+      const organization = await insertOrganization();
+      const repository = await insertRepository(member.id, organization.id);
+      const storage = fakeStorage();
+      storage.paths.add(`${member.username}/${repository.slug}`);
+      // As a deletion leaves it when its transaction fails after the
+      // tombstone committed and its retries run out, or a creation that
+      // missed the tombstone
+      await db
+        .insert(schema.purgedOrganizationTable)
+        .values({ idpOrganizationId: organization.idpOrganizationId });
+      const live = await insertOrganization();
+
+      expect(
+        await sweepPurgedWorkspaces(db, storage.deps),
+      ).toBeGreaterThanOrEqual(1);
+      expect(await countRows("organization", "id", organization.id)).toBe(0);
+      expect(await repositoryExists(repository.id)).toBe(false);
+      expect(await tasksFor([repository.id])).toMatchObject([
+        { kind: "purge" },
+      ]);
+      // Only tombstoned workspaces go
+      expect(await countRows("organization", "id", live.id)).toBe(1);
+
+      await sweepRepositoryStorageTasks(db, storage.deps);
+      expect(storage.paths.size).toBe(0);
+      expect(await tasksFor([repository.id])).toHaveLength(0);
+
+      // Nothing is left for the next pass
+      expect(
+        await countRows(
+          "organization",
+          "idp_organization_id",
+          organization.idpOrganizationId,
+        ),
+      ).toBe(0);
+    });
+  });
+
   describe("a workspace only marked deleted", () => {
     const PROBE_ROLE = `arbor_deleted_probe_${suffix()}`;
 
@@ -1084,6 +1130,16 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
       );
     });
 
+    test("the probe accepts any one of a few live workspaces that checks out", async () => {
+      const known = await insertOrganization();
+      // A newer workspace the identity provider does not have
+      await insertOrganization();
+      const check = async (idpOrganizationId: string) =>
+        idpOrganizationId === known.idpOrganizationId ? "exists" : "gone";
+
+      expect(await probeIdentityProvider(db, check)).toBe(true);
+    });
+
     test("the backfill purges nothing a stale plan names", async () => {
       const member = await insertUser();
       const organization = await insertOrganization();
@@ -1224,79 +1280,218 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
     expect(await countRows("repository", "owner_id", member.id)).toBe(0);
   });
 
-  describe("username changes", () => {
-    test("a new handle moves the account's storage and keeps the old paths", async () => {
-      const oldHandle = `old-${suffix()}`;
-      const newHandle = `new-${suffix()}`;
-      const member = await insertUser(oldHandle);
-      const team = await insertOrganization();
-      const repository = await insertRepository(member.id, team.id);
-      const storage = fakeStorage();
-      storage.paths.add(`${oldHandle}/${repository.slug}`);
+  test("a deletion while a move is pending retargets it, and the storage follows", async () => {
+    const first = await insertUser();
+    const second = await insertUser();
+    const team = await insertOrganization();
+    const repository = await insertRepository(first.id, team.id);
+    const storage = fakeStorage({ move: 1 });
+    storage.paths.add(`${first.username}/${repository.slug}`);
 
-      const username = await changeUsername(
-        db,
-        member.id,
-        newHandle,
-        member.identityProviderId,
-        storage.deps,
-      );
+    await deleteUserByIdentity(db, first.identityProviderId, storage.deps);
+    const firstPlaceholder = await placeholderOf(first.id);
 
-      expect(username).toBe(newHandle);
-      expect((await findUser(member.id))?.username).toBe(newHandle);
-      expect([...storage.paths]).toEqual([`${newHandle}/${repository.slug}`]);
-      expect(
-        await resolveRepositoryRedirect(oldHandle, repository.slug, db),
-      ).toMatchObject({ owner: newHandle, repo: repository.slug });
-      expect(await tasksFor([repository.id])).toHaveLength(0);
-    });
+    // As a hand-over to another member would leave it, the move still pending
+    await db
+      .update(schema.repositoryTable)
+      .set({ ownerId: second.id })
+      .where(eq(schema.repositoryTable.id, repository.id));
+    await deleteUserByIdentity(db, second.identityProviderId, storage.deps);
+    const secondPlaceholder = await placeholderOf(second.id);
 
-    test("a taken handle gets a suffix, which later sign-ins keep", async () => {
-      const handle = `taken-${suffix()}`;
-      await insertUser(handle);
-      const member = await insertUser(`was-${suffix()}`);
-      const storage = fakeStorage();
+    expect(await tasksFor([repository.id])).toMatchObject([
+      {
+        kind: "move",
+        storageOwner: first.username,
+        targetOwner: secondPlaceholder,
+        previousTargetOwner: firstPlaceholder,
+        attempts: 0,
+      },
+    ]);
 
-      const first = await changeUsername(
-        db,
-        member.id,
-        handle,
-        member.identityProviderId,
-        storage.deps,
-      );
-      expect(first).toBe(`${handle}-${member.identityProviderId.slice(0, 8)}`);
+    await makeDue(repository.id);
+    await sweepRepositoryStorageTasks(db, storage.deps);
+    expect(await tasksFor([repository.id])).toHaveLength(0);
+    expect([...storage.paths]).toEqual([
+      `${secondPlaceholder}/${repository.slug}`,
+    ]);
+  });
 
-      // The handle's holder leaves it; the suffixed username stays put
+  test("a move retargeted while it runs is finished from where it landed", async () => {
+    const first = await insertUser();
+    const second = await insertUser();
+    const team = await insertOrganization();
+    const repository = await insertRepository(first.id, team.id);
+    let duringMove: (() => Promise<void>) | undefined;
+    const storage = fakeStorage(
+      { move: 1 },
+      {
+        beforeMove: async () => {
+          const run = duringMove;
+          duringMove = undefined;
+          await run?.();
+        },
+      },
+    );
+    storage.paths.add(`${first.username}/${repository.slug}`);
+
+    await deleteUserByIdentity(db, first.identityProviderId, storage.deps);
+    const firstPlaceholder = await placeholderOf(first.id);
+
+    duringMove = async () => {
       await db
-        .update(schema.userTable)
-        .set({ username: `gone-${suffix()}` })
-        .where(eq(schema.userTable.username, handle));
-      const again = await changeUsername(
-        db,
-        member.id,
-        handle,
-        member.identityProviderId,
-        storage.deps,
-      );
-      expect(again).toBe(first);
-      expect((await findUser(member.id))?.username).toBe(first as string);
+        .update(schema.repositoryTable)
+        .set({ ownerId: second.id })
+        .where(eq(schema.repositoryTable.id, repository.id));
+      await deleteUserByIdentity(db, second.identityProviderId, storage.deps);
+    };
+    await makeDue(repository.id);
+    await sweepRepositoryStorageTasks(db, storage.deps);
+    const secondPlaceholder = await placeholderOf(second.id);
+
+    // The first move landed, and the retargeted one is left to run
+    expect([...storage.paths]).toEqual([
+      `${firstPlaceholder}/${repository.slug}`,
+    ]);
+    expect(await tasksFor([repository.id])).toMatchObject([
+      {
+        targetOwner: secondPlaceholder,
+        previousTargetOwner: firstPlaceholder,
+      },
+    ]);
+
+    await makeDue(repository.id);
+    await sweepRepositoryStorageTasks(db, storage.deps);
+    expect(await tasksFor([repository.id])).toHaveLength(0);
+    expect([...storage.paths]).toEqual([
+      `${secondPlaceholder}/${repository.slug}`,
+    ]);
+  });
+
+  test("a repository deleted while its storage moves leaves no storage behind", async () => {
+    const member = await insertUser();
+    const team = await insertOrganization();
+    const repository = await insertRepository(member.id, team.id);
+    const source = `${member.username}/${repository.slug}`;
+    let duringMove: (() => Promise<void>) | undefined;
+    const storage = fakeStorage(
+      { move: 1 },
+      {
+        beforeMove: async () => {
+          const run = duringMove;
+          duringMove = undefined;
+          await run?.();
+        },
+      },
+    );
+    storage.paths.add(source);
+
+    await deleteUserByIdentity(db, member.identityProviderId, storage.deps);
+    const placeholder = await placeholderOf(member.id);
+
+    // The copy is under way, so the storage is at neither path when the
+    // repository's purge looks
+    duringMove = async () => {
+      storage.paths.delete(source);
+      await db.insert(schema.repositoryStorageTaskTable).values({
+        repositoryId: repository.id,
+        kind: "purge",
+        storageOwner: placeholder,
+        slug: repository.slug,
+      });
+      await db
+        .delete(schema.repositoryTable)
+        .where(eq(schema.repositoryTable.id, repository.id));
+      await sweepRepositoryStorageTasks(db, storage.deps);
+      storage.paths.add(source);
+    };
+    await makeDue(repository.id);
+    await sweepRepositoryStorageTasks(db, storage.deps);
+
+    expect(
+      [...storage.paths].filter((path) => path.endsWith(`/${repository.slug}`)),
+    ).toEqual([]);
+    expect(await tasksFor([repository.id])).toHaveLength(0);
+  });
+
+  test("a deletion waits for a repository being created, then treats it like any other", async () => {
+    const member = await insertUser();
+    const storage = fakeStorage();
+    const slug = `racing-${suffix()}`;
+
+    let releaseInit = () => {};
+    const initGate = new Promise<void>((resolve) => {
+      releaseInit = resolve;
+    });
+    let initStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      initStarted = resolve;
     });
 
-    test("a handle that is not one safe path segment is not taken", async () => {
-      const original = `safe-${suffix()}`;
-      const member = await insertUser(original);
-
-      for (const handle of ["..", "a/b", ".arbor-hooks"]) {
-        await changeUsername(
-          db,
-          member.id,
-          handle,
-          member.identityProviderId,
-          fakeStorage().deps,
-        );
-        expect((await findUser(member.id))?.username).toBe(original);
-      }
+    const creating = createRepository({
+      observer: { id: member.id },
+      organizations: [],
+      claimsSource: "identity",
+      input: { name: slug, slug },
+      db,
+      initStorage: async (owner, repositorySlug) => {
+        initStarted();
+        await initGate;
+        storage.paths.add(`${owner}/${repositorySlug}`);
+        return true;
+      },
     });
+    await started;
+
+    let deletionFinished = false;
+    const deleting = deleteUserByIdentity(
+      db,
+      member.identityProviderId,
+      storage.deps,
+    ).then((result) => {
+      deletionFinished = true;
+      return result;
+    });
+
+    // The creation holds the account's row, so the deletion waits for it
+    await Bun.sleep(300);
+    expect(deletionFinished).toBe(false);
+
+    releaseInit();
+    const created = await creating;
+    expect(created.error).toBeNull();
+
+    expect(await deleting).toMatchObject({
+      deleted: 1,
+      repositoriesDeleted: 1,
+    });
+    expect(await repositoryExists(created.rowId as string)).toBe(false);
+    expect(
+      [...storage.paths].filter((path) => path.endsWith(`/${slug}`)),
+    ).toEqual([]);
+  });
+
+  test("a placeholder whose path is not clear is never used", async () => {
+    const member = await insertUser();
+    const team = await insertOrganization();
+    const repository = await insertRepository(member.id, team.id);
+    const storage = fakeStorage();
+    storage.paths.add(`${member.username}/${repository.slug}`);
+    // Every placeholder path already holds storage
+    const deps: StorageTaskDeps = {
+      ...storage.deps,
+      storageExists: async () => true,
+    };
+
+    await expect(
+      deleteUserByIdentity(db, member.identityProviderId, deps),
+    ).rejects.toThrow();
+
+    // Nothing changed, so the delivery's retry starts over
+    expect(await findUser(member.id)).toMatchObject({
+      username: member.username,
+    });
+    expect(await tasksFor([repository.id])).toHaveLength(0);
   });
 
   describe("under forced row-level security", () => {

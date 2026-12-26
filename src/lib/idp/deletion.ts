@@ -16,7 +16,7 @@ import {
   topicTable,
   userTable,
 } from "lib/db/schema";
-import { inDeletionTransaction } from "./deletionTransaction";
+import { describeError, inDeletionTransaction } from "./deletionTransaction";
 import {
   DELETED_USER_NAME,
   newPlaceholderUsername,
@@ -29,10 +29,11 @@ import {
   recordStorageMoves,
   recordStoragePurges,
   runStorageTasks,
+  storageTargetClear,
 } from "./storageTasks";
 
-import type { Database } from "./deletionTransaction";
-import type { StorageTaskDeps } from "./storageTasks";
+import type { Database, Transaction } from "./deletionTransaction";
+import type { RepositoryStorage, StorageTaskDeps } from "./storageTasks";
 
 export { describeError } from "./deletionTransaction";
 export { DELETED_USER_NAME } from "./placeholder";
@@ -86,6 +87,43 @@ export interface UserDeletionResult {
  * @param db - Database to delete from
  * @param identityProviderId - Identity provider user id
  */
+/** Fresh placeholder usernames tried before a deletion gives up and retries */
+const PLACEHOLDER_ATTEMPTS = 3;
+
+/**
+ * A placeholder username no account has and whose paths are clear for every
+ * repository about to move there, so a move never lands on storage that is
+ * already in use or still has work pending. With 96 random bits a clash
+ * means something is wrong, so after a few tries the deletion throws and
+ * the delivery is retried
+ */
+const choosePlaceholder = async (
+  tx: Transaction,
+  moving: RepositoryStorage[],
+  deps: StorageTaskDeps,
+): Promise<string> => {
+  for (let attempt = 0; attempt < PLACEHOLDER_ATTEMPTS; attempt++) {
+    const placeholder = newPlaceholderUsername();
+    const [taken] = await tx
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(eq(userTable.username, placeholder))
+      .limit(1);
+    if (taken) continue;
+
+    let clear = true;
+    for (const { slug } of moving) {
+      if (!(await storageTargetClear(tx, placeholder, slug, deps))) {
+        clear = false;
+        break;
+      }
+    }
+    if (clear) return placeholder;
+  }
+
+  throw new Error("No clear placeholder path for workspace repositories");
+};
+
 export const deleteUserByIdentity = async (
   db: Database,
   identityProviderId: string,
@@ -108,13 +146,13 @@ export const deleteUserByIdentity = async (
         workspaceRepositoriesKept: 0,
       };
 
-    const placeholder = newPlaceholderUsername();
     const owned = await lockRepositories(
       tx,
       eq(repositoryTable.ownerId, user.id),
     );
     const personal = owned.filter(({ organizationId }) => !organizationId);
     const kept = owned.filter(({ organizationId }) => organizationId);
+    const placeholder = await choosePlaceholder(tx, kept, deps);
 
     // Personal repositories go, their storage after commit
     await recordStoragePurges(tx, personal);
@@ -324,4 +362,52 @@ export const deleteWorkspaceForOrganization = async (
     storageDone: storage.done,
     storagePending: storage.pending,
   };
+};
+
+/** Workspaces the purge pass of the sweep handles at most, per pass */
+const PURGED_WORKSPACE_SWEEP_LIMIT = 20;
+
+/**
+ * Purge workspace rows whose identity provider organization was deleted: one
+ * a creation wrote just after the tombstone without seeing it, or one whose
+ * deletion failed after the tombstone committed and ran out of retries. Each
+ * goes through the full workspace deletion, its storage left to the storage
+ * sweep that runs next
+ * @returns How many workspaces were purged
+ */
+export const sweepPurgedWorkspaces = async (
+  db: Database,
+  deps: StorageTaskDeps = defaultStorageTaskDeps,
+): Promise<number> => {
+  const leftover = await db
+    .selectDistinct({ idpOrganizationId: organizationTable.idpOrganizationId })
+    .from(organizationTable)
+    .innerJoin(
+      purgedOrganizationTable,
+      eq(
+        purgedOrganizationTable.idpOrganizationId,
+        organizationTable.idpOrganizationId,
+      ),
+    )
+    .limit(PURGED_WORKSPACE_SWEEP_LIMIT);
+
+  let purged = 0;
+  for (const { idpOrganizationId } of leftover) {
+    try {
+      const result = await deleteWorkspaceForOrganization(
+        db,
+        idpOrganizationId,
+        deps,
+        { runStorageTasks: false },
+      );
+      purged += result.deleted;
+    } catch (err) {
+      console.warn(
+        "[IDP Deletion] Could not purge a deleted workspace's rows, will retry",
+        { idpOrganizationId, ...describeError(err) },
+      );
+    }
+  }
+
+  return purged;
 };

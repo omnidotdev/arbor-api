@@ -53,6 +53,7 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
+import { sweepPurgedWorkspaces } from "lib/idp/deletion";
 import {
   startRepositoryStorageTaskSweep,
   sweepRepositoryStorageTasks,
@@ -337,9 +338,15 @@ startRepositoryReadTokenSweep(
 );
 startStaleMembershipSweep();
 
-// Finish git storage work left over from deletions (removing a deleted
-// repository's storage, moving a deleted account's workspace repositories)
-startRepositoryStorageTaskSweep(() => sweepRepositoryStorageTasks(dbPool));
+// Purge workspace rows left after their workspace was deleted, then finish git
+// storage work left over from deletions (removing a deleted repository's
+// storage, moving a deleted account's workspace repositories)
+startRepositoryStorageTaskSweep(async () => {
+  const workspaces = await sweepPurgedWorkspaces(dbPool);
+  if (workspaces)
+    console.info(`[IDP Deletion] Purged ${workspaces} deleted workspaces`);
+  return sweepRepositoryStorageTasks(dbPool);
+});
 
 // Initialize search indexes if search is enabled
 if (search) {
