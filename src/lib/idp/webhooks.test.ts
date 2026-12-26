@@ -32,6 +32,8 @@ import type {
  */
 
 const SECRET = "test-idp-secret";
+/** Gatekeeper user ids are UUIDs */
+const USER_ID = "5d2a4f9e-1c3b-4a7d-9e8f-0a1b2c3d4e5f";
 const sign = (body: string) =>
   createHmac("sha256", SECRET).update(body).digest("hex");
 
@@ -159,7 +161,7 @@ describe("idp webhook", () => {
       const body = JSON.stringify({
         eventType: "member.removed",
         organizationId: "idp_org_1",
-        userId: "idp_user_1",
+        userId: USER_ID,
         timestamp: removedAt,
       });
       const res = await idpWebhook.handle(
@@ -188,7 +190,7 @@ describe("idp webhook", () => {
       expect(receipt).toMatchObject({
         event: "member.removed",
         organizationId: "idp_org_1",
-        userId: "idp_user_1",
+        userId: USER_ID,
         membershipsRemoved: 1,
         // ordered by when the removal happened, not when it arrived
         removedAt,
@@ -214,7 +216,7 @@ describe("idp webhook", () => {
       const body = JSON.stringify({
         eventType: "member.removed",
         organizationId: "idp_org_1",
-        userId: "idp_user_1",
+        userId: USER_ID,
         timestamp: "not a time",
       });
       const res = await idpWebhook.handle(
@@ -260,8 +262,8 @@ describe("idp webhook", () => {
     try {
       for (const payload of [
         { organizationId: "idp_org_1" },
-        { userId: "idp_user_1" },
-        { organizationId: "", userId: "idp_user_1" },
+        { userId: USER_ID },
+        { organizationId: "", userId: USER_ID },
       ]) {
         const body = JSON.stringify({
           eventType: "member.removed",
@@ -290,14 +292,14 @@ describe("idp webhook", () => {
     const userResult = {
       deleted: 1,
       repositoriesDeleted: 2,
-      storagePurged: 2,
-      storagePending: 0,
       workspaceRepositoriesKept: 1,
+      storageDone: 3,
+      storagePending: 0,
     };
     const workspaceResult = {
       deleted: 1,
       repositoriesDeleted: 3,
-      storagePurged: 2,
+      storageDone: 2,
       storagePending: 1,
     };
 
@@ -363,7 +365,7 @@ describe("idp webhook", () => {
           organizationId: "idp_org_1",
           organizationsDeleted: 1,
           repositoriesDeleted: 3,
-          storagePurged: 2,
+          storageDone: 2,
           storagePending: 1,
         });
       } finally {
@@ -385,13 +387,13 @@ describe("idp webhook", () => {
         const res = await idpWebhook.handle(
           signed({
             eventType: "user.deleted",
-            userId: "idp_user_1",
+            userId: USER_ID,
             timestamp: new Date().toISOString(),
           }),
         );
 
         expect(res.status).toBe(200);
-        expect(deleted).toEqual(["idp_user_1"]);
+        expect(deleted).toEqual([USER_ID]);
         const receipt = info.mock.calls
           .map(([line]) => {
             try {
@@ -403,20 +405,20 @@ describe("idp webhook", () => {
           .find((entry) => entry?.type === "idp_webhook_processed");
         expect(receipt).toMatchObject({
           event: "user.deleted",
-          userId: "idp_user_1",
+          userId: USER_ID,
           usersDeleted: 1,
           repositoriesDeleted: 2,
-          storagePurged: 2,
-          storagePending: 0,
           workspaceRepositoriesKept: 1,
+          storageDone: 3,
+          storagePending: 0,
         });
         // Only opaque ids and counts, never PII
         expect(Object.keys(receipt).sort()).toEqual(
           [
             "event",
             "repositoriesDeleted",
+            "storageDone",
             "storagePending",
-            "storagePurged",
             "timestamp",
             "type",
             "userId",
@@ -438,7 +440,13 @@ describe("idp webhook", () => {
         },
       });
 
-      for (const raw of ["{not json", "null", "42"]) {
+      for (const raw of [
+        "{not json",
+        "null",
+        "42",
+        "[]",
+        JSON.stringify([{ eventType: "user.deleted", userId: USER_ID }]),
+      ]) {
         const res = await idpWebhook.handle(signed(null, raw));
         expect(res.status).toBe(400);
       }
@@ -463,10 +471,33 @@ describe("idp webhook", () => {
         { eventType: "organization.deleted", organizationId: "" },
         { eventType: "user.deleted" },
         { eventType: "user.deleted", userId: 7 },
+        // Not a UUID: would fail the uuid column (22P02) and retry forever
+        { eventType: "user.deleted", userId: "idp_user_1" },
+        { eventType: "user.deleted", userId: `${USER_ID}x` },
       ]) {
         const res = await idpWebhook.handle(signed(payload));
         expect(res.status).toBe(400);
       }
+      expect(calls).toHaveLength(0);
+    });
+
+    test("answers 400 to a member.removed naming a user id that is not one", async () => {
+      const calls: unknown[] = [];
+      const idpWebhook = await build({
+        onMemberRemoved: async (payload) => {
+          calls.push(payload);
+        },
+      });
+
+      const res = await idpWebhook.handle(
+        signed({
+          eventType: "member.removed",
+          organizationId: "idp_org_1",
+          userId: "not-a-uuid",
+        }),
+      );
+
+      expect(res.status).toBe(400);
       expect(calls).toHaveLength(0);
     });
 
@@ -481,7 +512,7 @@ describe("idp webhook", () => {
 
       try {
         const res = await idpWebhook.handle(
-          signed({ eventType: "user.deleted", userId: "idp_user_1" }),
+          signed({ eventType: "user.deleted", userId: USER_ID }),
         );
 
         expect(res.status).toBe(500);

@@ -8,6 +8,11 @@ import {
 } from "lib/graphql/plugins/authorization/constants";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
 import { moveRepositoryInto, targetStorageFits } from "./moveRepository";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  dropIfPurged,
+  isOrganizationPurged,
+} from "./purgedOrganization";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -100,11 +105,17 @@ const failure = (error: string): TransferWorkspaceRepositoryResult => ({
   error,
 });
 
-/** Find or create the Arbor organization row for a workspace claim */
+/**
+ * Find or create the Arbor organization row for a workspace claim. Null for a
+ * workspace deleted for good, which a stale claim must not bring back (see
+ * `isOrganizationPurged`)
+ */
 export const ensureOrganization = async (
   db: typeof dbPool,
   claim: OrganizationClaim,
-): Promise<{ id: string; slug: string | null }> => {
+): Promise<{ id: string; slug: string | null } | null> => {
+  if (await isOrganizationPurged(db, claim.id)) return null;
+
   const [created] = await db
     .insert(organizationTable)
     .values({
@@ -115,7 +126,7 @@ export const ensureOrganization = async (
     })
     .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
     .returning({ id: organizationTable.id, slug: organizationTable.slug });
-  if (created) return created;
+  if (created) return dropIfPurged(db, claim.id, created);
 
   const existing = await db.query.organizationTable.findFirst({
     where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
@@ -184,6 +195,9 @@ export const transferWorkspaceRepository = async ({
     columns: { id: true },
   });
   if (!source) return failure("Repository not found");
+  // A workspace deleted for good is no target, previewed or not
+  if (await isOrganizationPurged(db, toClaim.id))
+    return failure(WORKSPACE_GONE_MESSAGE);
   const target = input.dryRun
     ? ((await db.query.organizationTable.findFirst({
         where: (table, { eq: eqOp }) =>
@@ -191,6 +205,7 @@ export const transferWorkspaceRepository = async ({
         columns: { id: true, slug: true },
       })) ?? null)
     : await ensureOrganization(db, toClaim);
+  if (!input.dryRun && !target) return failure(WORKSPACE_GONE_MESSAGE);
   const targetSlug = target?.slug ?? toClaim.slug ?? null;
 
   // Resume: already moved

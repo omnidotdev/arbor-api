@@ -24,7 +24,10 @@ import {
   describeError,
 } from "lib/idp/deletion";
 
-import type { DeletionResult, UserDeletionResult } from "lib/idp/deletion";
+import type {
+  UserDeletionResult,
+  WorkspaceDeletionResult,
+} from "lib/idp/deletion";
 
 interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
@@ -57,7 +60,9 @@ export interface IdpWebhookOptions {
   /** Shared signing secret; unset refuses every delivery */
   secret: string | undefined;
   /** Delete a deleted workspace; must be safe to repeat */
-  onOrganizationDeleted: (organizationId: string) => Promise<DeletionResult>;
+  onOrganizationDeleted: (
+    organizationId: string,
+  ) => Promise<WorkspaceDeletionResult>;
   /** Remove a deleted account; must be safe to repeat */
   onUserDeleted: (userId: string) => Promise<UserDeletionResult>;
   /** Drop a departed member's mirrored membership; must be safe to repeat */
@@ -67,6 +72,15 @@ export interface IdpWebhookOptions {
 /** A non-empty identity provider id */
 const isId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
+
+/**
+ * An identity provider user id. Gatekeeper user ids are UUIDs, and Arbor
+ * stores them in a uuid column, so anything else would fail the query (and
+ * be retried forever) rather than match nothing
+ */
+const isUserId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
 /**
  * IDP webhook receiver.
@@ -113,7 +127,7 @@ export const createIdpWebhook = ({
         body = null;
       }
 
-      if (!body || typeof body !== "object") {
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
         set.status = 400;
         return { error: "Invalid body" };
       }
@@ -136,7 +150,7 @@ export const createIdpWebhook = ({
                   organizationId: body.organizationId,
                   organizationsDeleted: result.deleted,
                   repositoriesDeleted: result.repositoriesDeleted,
-                  storagePurged: result.storagePurged,
+                  storageDone: result.storageDone,
                   storagePending: result.storagePending,
                   timestamp: new Date().toISOString(),
                 }),
@@ -144,7 +158,7 @@ export const createIdpWebhook = ({
             }
             break;
           case "user.deleted": {
-            if (!isId(body.userId)) {
+            if (!isUserId(body.userId)) {
               set.status = 400;
               return { error: "Invalid userId" };
             }
@@ -159,15 +173,21 @@ export const createIdpWebhook = ({
                 userId: body.userId,
                 usersDeleted: result.deleted,
                 repositoriesDeleted: result.repositoriesDeleted,
-                storagePurged: result.storagePurged,
-                storagePending: result.storagePending,
                 workspaceRepositoriesKept: result.workspaceRepositoriesKept,
+                storageDone: result.storageDone,
+                storagePending: result.storagePending,
                 timestamp: new Date().toISOString(),
               }),
             );
             break;
           }
           case "member.removed":
+            // Missing ids are acknowledged and ignored (see
+            // handleMemberRemoved); a user id that is not one is refused
+            if (isId(body.userId) && !isUserId(body.userId)) {
+              set.status = 400;
+              return { error: "Invalid userId" };
+            }
             await onMemberRemoved(body);
             break;
           default:

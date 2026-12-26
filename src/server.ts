@@ -54,9 +54,9 @@ import {
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
 import {
-  startRepositoryStoragePurgeSweep,
-  sweepRepositoryStoragePurges,
-} from "lib/idp/deletion";
+  startRepositoryStorageTaskSweep,
+  sweepRepositoryStorageTasks,
+} from "lib/idp/storageTasks";
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
@@ -337,9 +337,9 @@ startRepositoryReadTokenSweep(
 );
 startStaleMembershipSweep();
 
-// Retry removing the git storage of repositories deleted with a workspace or
-// account, when the removal right after the deletion did not finish
-startRepositoryStoragePurgeSweep(() => sweepRepositoryStoragePurges(dbPool));
+// Finish git storage work left over from deletions (removing a deleted
+// repository's storage, moving a deleted account's workspace repositories)
+startRepositoryStorageTaskSweep(() => sweepRepositoryStorageTasks(dbPool));
 
 // Initialize search indexes if search is enabled
 if (search) {

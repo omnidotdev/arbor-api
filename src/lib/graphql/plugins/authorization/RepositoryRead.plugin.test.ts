@@ -56,8 +56,9 @@ const UNSCOPED_TABLES: Record<string, string> = {
   user: "reachable only through relations, profile fields only",
   // `-*` in SmartTag.plugin.ts: not in the API at all
   product_repository_grant: "hidden",
+  purged_organization: "hidden",
   repository_redirect: "hidden",
-  repository_storage_purge: "hidden",
+  repository_storage_task: "hidden",
 };
 
 describe("read rule coverage", () => {

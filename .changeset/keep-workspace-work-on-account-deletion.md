@@ -2,4 +2,4 @@
 "@omnidotdev/arbor-api": patch
 ---
 
-Deleting your Omni account no longer deletes the repositories and projects you created in team workspaces: they stay with the workspace, and your name, email and profile are removed from them.
+Deleting your Omni account now deletes your personal repositories and their git data, while repositories and projects you created in a team workspace stay with that workspace under an anonymous owner name.

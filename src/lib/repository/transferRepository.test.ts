@@ -28,6 +28,7 @@ const makeDb = (
   repository: Row | null,
   writes: Array<{ op: string; table: string; values?: Row }>,
   grants: Row[] = [],
+  purged = false,
 ) => {
   let repoReads = 0;
   const writer = (op: string) => (table: unknown) => ({
@@ -50,6 +51,14 @@ const makeDb = (
     },
   });
   return {
+    // the purged-workspace check
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (purged ? [{ id: "purged" }] : []),
+        }),
+      }),
+    }),
     query: {
       repositoryTable: {
         findFirst: async () => (repoReads++ === 0 ? repository : null),
@@ -103,6 +112,7 @@ const run = (
     checkStorage?: Parameters<typeof transferRepository>[0]["checkStorage"];
     claimsSource?: Parameters<typeof transferRepository>[0]["claimsSource"];
     grants?: Row[];
+    purged?: boolean;
   } = {},
 ) => {
   const writes: Array<{ op: string; table: string; values?: Row }> = [];
@@ -117,7 +127,7 @@ const run = (
       toIdpOrganizationId: "idp-b",
       dryRun: opts.dryRun,
     },
-    db: makeDb(repository, writes, opts.grants),
+    db: makeDb(repository, writes, opts.grants, opts.purged),
     relocate: async (owner, slug, newOwner) => {
       moves.push(`${owner}/${slug} -> ${newOwner}/${slug}`);
       return true;
@@ -129,6 +139,22 @@ const run = (
 };
 
 describe("transferRepository", () => {
+  test("refuses a target workspace deleted for good, previewed or not", async () => {
+    for (const dryRun of [false, true]) {
+      const { result, writes, moves } = run(
+        orgRepo(),
+        [claim("idp-a", ["admin"]), claim("idp-b")],
+        { dryRun, purged: true },
+      );
+      const r = await result;
+
+      // a stale claim must not re-create the workspace
+      expect(r.error).toMatch(/no longer exists/);
+      expect(writes).toHaveLength(0);
+      expect(moves).toHaveLength(0);
+    }
+  });
+
   test("an owner or admin of both workspaces moves it and becomes its owner", async () => {
     const { result, writes, moves } = run(orgRepo(), [
       claim("idp-a", ["admin"]),

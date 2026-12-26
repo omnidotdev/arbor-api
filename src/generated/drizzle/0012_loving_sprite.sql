@@ -1,15 +1,8 @@
-CREATE TABLE "repository_storage_purge" (
-	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"repository_id" uuid NOT NULL,
-	"storage_owner" text NOT NULL,
-	"slug" text NOT NULL,
-	"attempts" integer DEFAULT 0 NOT NULL,
-	"last_attempt_at" timestamp(6) with time zone,
-	"created_at" timestamp(6) with time zone DEFAULT now() NOT NULL
+CREATE TABLE "purged_organization" (
+	"idp_organization_id" text PRIMARY KEY NOT NULL,
+	"purged_at" timestamp(6) with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX "repository_storage_purge_repository_id_index" ON "repository_storage_purge" USING btree ("repository_id");--> statement-breakpoint
-CREATE INDEX "repository_storage_purge_last_attempt_at_index" ON "repository_storage_purge" USING btree ("last_attempt_at");--> statement-breakpoint
 CREATE VIEW "public"."deleted_organization" AS (select "id" from "organization" where "organization"."deleted_at" is not null);--> statement-breakpoint
 ALTER POLICY "repository_select" ON "repository" TO public USING (
   (organization_id is null or organization_id not in (select id from deleted_organization))

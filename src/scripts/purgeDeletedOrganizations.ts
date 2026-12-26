@@ -1,90 +1,103 @@
 /**
- * @file One-shot: delete the workspaces that were only soft-deleted.
+ * @file One-shot: purge the workspaces `organization.deleted` only soft-deleted.
  *
  * ============================ OPERATOR SCRIPT ============================
  * `organization.deleted` used to set `organization.deleted_at` and keep
  * everything else: repositories, their pull requests, git storage and the
- * rest. The identity provider sends that event only once a workspace is gone
- * for good, so it now deletes the workspace outright (see
- * `lib/idp/deletion`). This deletes the workspaces soft-deleted before that,
- * the same way: rows through cascading foreign keys, then git storage and
- * search documents, with any storage left over retried by the server's sweep.
+ * rest. The identity provider delivers that event once the organization is
+ * gone from it, so it now deletes the workspace outright (see
+ * `lib/idp/deletion`). This purges the workspaces soft-deleted before that,
+ * the same way.
  *
- * Dry run by default: it prints how many workspaces and repositories it would
- * delete and writes nothing. Pass `--apply` to delete. It prints counts and
- * opaque ids only. Re-running is safe: a workspace already gone is skipped.
- * Take a database backup first: this cannot be undone.
+ * Fails closed (see `lib/idp/backfillDeletedWorkspaces`): a workspace is
+ * purged only when it was marked by that event (`deletion_reason`) and the
+ * identity provider answers 404 for it. Anything else is listed and left.
+ *
+ * Dry run by default: it lists each soft-deleted workspace (identity provider
+ * id, repository count, purge or skip and why) and writes nothing. `--apply`
+ * purges, and requires `--backup <path>` naming a non-empty database dump
+ * taken first: this cannot be undone. Re-running is safe.
  *
  *   DATABASE_URL=<arbor db url> bun run src/scripts/purgeDeletedOrganizations.ts
- *   DATABASE_URL=<arbor db url> bun run src/scripts/purgeDeletedOrganizations.ts --apply
+ *   DATABASE_URL=<arbor db url> bun run src/scripts/purgeDeletedOrganizations.ts \
+ *     --apply --backup ~/backups/arbor/arbor-<timestamp>.sql
  *
- * Run it where the API runs (same `GIT_REPOS_PATH`, or `USE_ARBOR_GIT` and
- * `GIT_SERVICE_URL`), so the git storage it removes is the real one.
+ * Run it where the API runs (same `AUTH_BASE_URL`, and the same
+ * `GIT_REPOS_PATH`, or `USE_ARBOR_GIT` and `GIT_SERVICE_URL`), so the
+ * identity provider and git storage it uses are the real ones.
  * ========================================================================
  */
 
-import { count, inArray, isNotNull } from "drizzle-orm";
+import { stat } from "node:fs/promises";
 
+import { AUTH_BASE_URL } from "lib/config/env.config";
 import { dbPool, pgPool } from "lib/db/db";
-import { organizationTable, repositoryTable } from "lib/db/schema";
 import {
-  deleteWorkspaceForOrganization,
-  describeError,
-} from "lib/idp/deletion";
+  applyBackfill,
+  checkOrganizationInIdp,
+  planBackfill,
+} from "lib/idp/backfillDeletedWorkspaces";
+import { describeError } from "lib/idp/deletion";
+
+const TAG = "[PurgeDeletedOrganizations]";
+
+/** The `--backup` path, when it names a non-empty file */
+const backupPath = async (args: string[]): Promise<string | null> => {
+  const index = args.indexOf("--backup");
+  const path = index >= 0 ? args[index + 1] : undefined;
+  if (!path || path.startsWith("--")) return null;
+  try {
+    const file = await stat(path);
+    return file.isFile() && file.size > 0 ? path : null;
+  } catch {
+    return null;
+  }
+};
 
 const run = async () => {
-  const apply = process.argv.slice(2).includes("--apply");
+  const args = process.argv.slice(2);
+  const apply = args.includes("--apply");
 
-  const organizations = await dbPool
-    .select({
-      id: organizationTable.id,
-      idpOrganizationId: organizationTable.idpOrganizationId,
-    })
-    .from(organizationTable)
-    .where(isNotNull(organizationTable.deletedAt));
-
-  const [repositories] = organizations.length
-    ? await dbPool
-        .select({ value: count() })
-        .from(repositoryTable)
-        .where(
-          inArray(
-            repositoryTable.organizationId,
-            organizations.map(({ id }) => id),
-          ),
-        )
-    : [{ value: 0 }];
-
-  console.info(
-    `[PurgeDeletedOrganizations] ${organizations.length} soft-deleted workspaces, ${repositories?.value ?? 0} repositories${apply ? "" : " (dry run, pass --apply to delete)"}`,
-  );
-
-  if (!apply) {
-    await pgPool.end();
+  if (apply && !(await backupPath(args))) {
+    console.error(
+      `${TAG} --apply needs --backup <path> naming a non-empty database dump taken first`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (!AUTH_BASE_URL) {
+    console.error(
+      `${TAG} AUTH_BASE_URL is not set, so no workspace can be confirmed gone`,
+    );
+    process.exitCode = 1;
     return;
   }
 
-  let storagePending = 0;
-  for (const { idpOrganizationId } of organizations) {
-    const result = await deleteWorkspaceForOrganization(
-      dbPool,
-      idpOrganizationId,
-    );
-    storagePending += result.storagePending;
-    console.info(
-      `[PurgeDeletedOrganizations] ${idpOrganizationId}: ${result.repositoriesDeleted} repositories deleted, ${result.storagePending} storage removals left to the sweep`,
-    );
-  }
-
-  console.info(
-    `[PurgeDeletedOrganizations] deleted ${organizations.length} workspaces, ${storagePending} storage removals left to the sweep`,
+  const plan = await planBackfill(dbPool, (id) =>
+    checkOrganizationInIdp(id, { baseUrl: AUTH_BASE_URL }),
   );
 
-  await pgPool.end();
+  for (const { idpOrganizationId, repositories, action, reason } of plan) {
+    console.info(
+      `${TAG} ${idpOrganizationId}: ${repositories} repositories, ${action}${reason ? ` (${reason})` : ""}`,
+    );
+  }
+  const toPurge = plan.filter(({ action }) => action === "purge");
+  console.info(
+    `${TAG} ${plan.length} soft-deleted workspaces, ${toPurge.length} to purge, ${plan.length - toPurge.length} skipped${apply ? "" : " (dry run, pass --apply --backup <path> to purge)"}`,
+  );
+
+  if (!apply) return;
+
+  const result = await applyBackfill(dbPool, plan);
+  console.info(
+    `${TAG} purged ${result.purged} workspaces, ${result.repositoriesDeleted} repositories, ${result.storagePending} storage tasks left to the sweep`,
+  );
 };
 
-run().catch(async (err) => {
-  console.error("[PurgeDeletedOrganizations] failed:", describeError(err));
-  await pgPool.end().catch(() => undefined);
-  process.exit(1);
-});
+run()
+  .catch((err) => {
+    console.error(`${TAG} failed:`, describeError(err));
+    process.exitCode = 1;
+  })
+  .finally(() => pgPool.end().catch(() => undefined));

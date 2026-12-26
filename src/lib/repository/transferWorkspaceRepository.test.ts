@@ -50,6 +50,8 @@ interface World {
   repositories: Row[];
   writes: Array<{ op: string; table: string; values?: Row }>;
   failTransaction?: boolean;
+  /** Whether the target workspace was deleted for good */
+  purged?: boolean;
 }
 
 const tableName = (table: unknown) =>
@@ -114,6 +116,14 @@ const makeDb = (world: World) => {
   };
   return {
     query,
+    // the purged-workspace check
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (world.purged ? [{ id: "purged" }] : []),
+        }),
+      }),
+    }),
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) => {
       if (world.failTransaction) throw new Error("db down");
@@ -198,6 +208,19 @@ const run = (
 };
 
 describe("transferWorkspaceRepository", () => {
+  test("refuses a target workspace deleted for good, previewed or not", async () => {
+    for (const dryRun of [false, true]) {
+      const w = world({ purged: true });
+      const { result, moves } = run(w, { dryRun });
+      const r = await result;
+
+      // a stale claim must not re-create the workspace
+      expect(r.error).toMatch(/no longer exists/);
+      expect(w.writes).toHaveLength(0);
+      expect(moves).toHaveLength(0);
+    }
+  });
+
   test("moves the repository, its storage, and keeps the old path", async () => {
     const w = world();
     const { result, moves } = run(w);

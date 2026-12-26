@@ -9,6 +9,11 @@ import {
   repositoryCollaboratorTable,
 } from "lib/db/schema";
 import { createRepository } from "./createRepository";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  dropIfPurged,
+  isOrganizationPurged,
+} from "./purgedOrganization";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -80,12 +85,15 @@ export const isFirstPartyServiceUser = (
 /**
  * Find or create the Arbor organization row for a workspace. Organization
  * identity is owned by the identity provider, so the row only caches the
- * claimed name and slug
+ * claimed name and slug. Null for a workspace deleted for good, which a
+ * stale claim must not bring back (see `isOrganizationPurged`)
  */
 const ensureOrganization = async (
   db: typeof dbPool,
   claim: OrganizationClaim,
-): Promise<{ id: string; slug: string | null }> => {
+): Promise<{ id: string; slug: string | null } | null> => {
+  if (await isOrganizationPurged(db, claim.id)) return null;
+
   const existing = await db.query.organizationTable.findFirst({
     where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
     columns: { id: true, slug: true },
@@ -102,7 +110,7 @@ const ensureOrganization = async (
     })
     .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
     .returning({ id: organizationTable.id, slug: organizationTable.slug });
-  if (created) return created;
+  if (created) return dropIfPurged(db, claim.id, created);
 
   // Lost a race with a concurrent create: read the winner
   const raced = await db.query.organizationTable.findFirst({
@@ -150,6 +158,7 @@ export const createWorkspaceRepository = async ({
   }
 
   const organization = await ensureOrganization(db, claim);
+  if (!organization) return failure(WORKSPACE_GONE_MESSAGE);
 
   // Mirror this membership now, so the member's later token or git access
   // resolves the new organization without waiting for the next sign-in. The

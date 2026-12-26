@@ -709,11 +709,25 @@ export const uploadPackViaBackend = (
 export const isBackendNotFound = (error: unknown): boolean =>
   (error as { code?: number } | null)?.code === status.NOT_FOUND;
 
-/** Invoke a unary GitService method, rejecting on any backend error */
+/** How long a unary backend call may take before it fails (30 seconds) */
+export const UNARY_DEADLINE_MS = 30_000;
+
+/** Deadline for a clone, which fetches a whole remote (10 minutes) */
+const CLONE_DEADLINE_MS = 10 * 60_000;
+
+/** Deadline for a commit, which carries up to 24 MiB of content (2 minutes) */
+const COMMIT_FILES_DEADLINE_MS = 2 * 60_000;
+
+/**
+ * Invoke a unary GitService method, rejecting on any backend error. Every call
+ * carries a deadline, so a backend that stops answering fails the call
+ * (DEADLINE_EXCEEDED) instead of holding it, and whatever waits on it, open
+ */
 const unary = <T>(
   client: Client,
   method: string,
   request: unknown,
+  deadlineMs: number = UNARY_DEADLINE_MS,
 ): Promise<T> =>
   new Promise((resolve, reject) => {
     const call = (
@@ -721,6 +735,7 @@ const unary = <T>(
         string,
         (
           request: unknown,
+          options: { deadline: Date },
           callback: (error: Error | null, response?: T) => void,
         ) => void
       >
@@ -729,7 +744,8 @@ const unary = <T>(
       reject(new Error(`arbor-git client has no ${method} method`));
       return;
     }
-    call.call(client, request, (error, response) => {
+    const options = { deadline: new Date(Date.now() + deadlineMs) };
+    call.call(client, request, options, (error, response) => {
       if (error || response === undefined) reject(error ?? new Error(method));
       else resolve(response);
     });
@@ -847,6 +863,43 @@ export const purgeRepositoryViaBackend = async (
   });
 };
 
+/**
+ * Whether a repository exists in the backend (RepositoryExists). Rejects on a
+ * backend error, unlike `repositoryExistsViaBackend`, so an unreachable
+ * backend is never read as "not there"
+ */
+export const repositoryExistsStrictViaBackend = async (
+  client: Client,
+  owner: string,
+  repo: string,
+): Promise<boolean> => {
+  const response = await unary<{ exists?: boolean }>(
+    client,
+    "repositoryExists",
+    { repository: { owner, name: repo } },
+  );
+  return Boolean(response.exists);
+};
+
+/**
+ * Move a repository to another owner path in the backend (RenameRepository
+ * with a new owner). Rejects on a backend error; resolves whether the backend
+ * reports it moved, which the caller confirms
+ */
+export const relocateRepositoryStrictViaBackend = async (
+  client: Client,
+  owner: string,
+  name: string,
+  newOwner: string,
+): Promise<boolean> => {
+  const response = await unary<{ renamed?: boolean }>(
+    client,
+    "renameRepository",
+    { repository: { owner, name }, newName: name, newOwner },
+  );
+  return Boolean(response.renamed);
+};
+
 /** Clone a remote into a new repository on the backend (CloneRepository); rejects on error */
 export const cloneRepositoryViaBackend = async (
   client: Client,
@@ -855,13 +908,18 @@ export const cloneRepositoryViaBackend = async (
   url: string,
   options: { depth?: number; singleBranch?: boolean; ref?: string },
 ): Promise<void> => {
-  await unary(client, "cloneRepository", {
-    repository: { owner, name: repo },
-    url,
-    depth: options.depth ?? 0,
-    singleBranch: options.singleBranch ?? false,
-    ref: options.ref ?? "",
-  });
+  await unary(
+    client,
+    "cloneRepository",
+    {
+      repository: { owner, name: repo },
+      url,
+      depth: options.depth ?? 0,
+      singleBranch: options.singleBranch ?? false,
+      ref: options.ref ?? "",
+    },
+    CLONE_DEADLINE_MS,
+  );
 };
 
 /** Create a lightweight tag at a target through the backend (CreateTag); rejects on error */
@@ -945,6 +1003,7 @@ export const commitFilesViaBackend = async (
           : { path: file.path, content: file.content },
       ),
     },
+    COMMIT_FILES_DEADLINE_MS,
   );
 
   const status = response.status as CommitFilesStatus | undefined;

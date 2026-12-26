@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
+import {
+  repositoryRedirectTable,
+  repositoryStorageTaskTable,
+} from "lib/db/schema";
 import { createRepository } from "./createRepository";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
@@ -21,10 +25,14 @@ const makeDb = (opts: {
     repositories: { visibility: string }[];
   } | null;
   insertFails?: boolean;
+  /** Whether a deletion still has storage work pending at the path */
+  pathPending?: boolean;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
     deleted?: string[];
+    /** How many redirect deletes ran for the new repository's path */
+    redirectsCleared?: number;
     /** Whether the workspace's private-repository lock was taken */
     locked?: boolean;
   };
@@ -33,6 +41,22 @@ const makeDb = (opts: {
   if (opts.captured) opts.captured.deleted = deleted;
 
   const db = {
+    // the creator's username, then the pending storage tasks at the path
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => {
+          const rows =
+            table === repositoryStorageTaskTable
+              ? opts.pathPending
+                ? [{ id: "task-1" }]
+                : []
+              : [{ username: "alice" }];
+          return Object.assign(Promise.resolve(rows), {
+            limit: async () => rows,
+          });
+        },
+      }),
+    }),
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
@@ -68,8 +92,14 @@ const makeDb = (opts: {
         };
       },
     }),
-    delete: () => ({
+    delete: (table: unknown) => ({
       where: (arg: unknown) => {
+        if (table === repositoryRedirectTable) {
+          if (opts.captured)
+            opts.captured.redirectsCleared =
+              (opts.captured.redirectsCleared ?? 0) + 1;
+          return Promise.resolve();
+        }
         deleted.push(String(arg));
         return Promise.resolve();
       },
@@ -395,5 +425,43 @@ describe("createRepository", () => {
     // without this the row survives with no storage behind it, and the slug
     // stays taken by a repository that can never be cloned
     expect(captured.deleted?.length).toBe(1);
+  });
+
+  test("refuses a path a deletion has not finished clearing", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+    let initialized = false;
+
+    const result = await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [],
+      input: baseInput,
+      db: makeDb({ captured, pathPending: true }),
+      initStorage: async () => {
+        initialized = true;
+        return true;
+      },
+    });
+
+    // the old storage would otherwise become the new repository's history
+    expect(result.error).toMatch(/not available yet/i);
+    expect(captured.values).toBeUndefined();
+    expect(initialized).toBe(false);
+  });
+
+  test("a new repository replaces any redirect from its path", async () => {
+    const captured: { redirectsCleared?: number } = {};
+
+    const result = await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [],
+      input: baseInput,
+      db: makeDb({ captured }),
+      initStorage: async () => true,
+    });
+
+    expect(result.error).toBeNull();
+    expect(captured.redirectsCleared).toBe(1);
   });
 });

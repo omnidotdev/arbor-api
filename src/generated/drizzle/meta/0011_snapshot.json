@@ -1,5 +1,5 @@
 {
-  "id": "b870d321-8e21-4bc1-b34b-c20efbd0057d",
+  "id": "8422f668-29ef-4102-be07-405127bbb0de",
   "prevId": "b1c78c5c-16cd-4981-961f-6df32424979d",
   "version": "7",
   "dialect": "postgresql",
@@ -2722,7 +2722,7 @@
           "to": [
             "public"
           ],
-          "using": "\n  (organization_id is null or organization_id not in (select id from deleted_organization))\n  and (\n  visibility = 'public'\n  or (owner_id = nullif(current_setting('app.user_id', true), '')::uuid and organization_id is null)\n  or exists (\n    select 1 from repository_collaborator rc\n    where rc.repository_id = repository.id and rc.user_id = nullif(current_setting('app.user_id', true), '')::uuid\n  )\n  or exists (\n    select 1 from product_repository_grant prg\n    where prg.repository_id = repository.id\n      and prg.service_user_id = nullif(current_setting('app.user_id', true), '')::uuid\n      and prg.revoked_at is null\n  )\n  or exists (\n    select 1 from organization_member om\n    where om.organization_id = repository.organization_id\n      and om.user_id = nullif(current_setting('app.user_id', true), '')::uuid\n  )\n  )"
+          "using": "\n  visibility = 'public'\n  or (owner_id = nullif(current_setting('app.user_id', true), '')::uuid and organization_id is null)\n  or exists (\n    select 1 from repository_collaborator rc\n    where rc.repository_id = repository.id and rc.user_id = nullif(current_setting('app.user_id', true), '')::uuid\n  )\n  or exists (\n    select 1 from product_repository_grant prg\n    where prg.repository_id = repository.id\n      and prg.service_user_id = nullif(current_setting('app.user_id', true), '')::uuid\n      and prg.revoked_at is null\n  )\n  or exists (\n    select 1 from organization_member om\n    where om.organization_id = repository.organization_id\n      and om.user_id = nullif(current_setting('app.user_id', true), '')::uuid\n  )"
         },
         "repository_insert": {
           "name": "repository_insert",
@@ -3606,8 +3606,8 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.repository_storage_purge": {
-      "name": "repository_storage_purge",
+    "public.repository_storage_task": {
+      "name": "repository_storage_task",
       "schema": "",
       "columns": {
         "id": {
@@ -3623,6 +3623,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "storage_owner": {
           "name": "storage_owner",
           "type": "text",
@@ -3634,6 +3640,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "target_owner": {
+          "name": "target_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "attempts": {
           "name": "attempts",
@@ -3657,11 +3669,17 @@
         }
       },
       "indexes": {
-        "repository_storage_purge_repository_id_index": {
-          "name": "repository_storage_purge_repository_id_index",
+        "repository_storage_task_repository_id_kind_index": {
+          "name": "repository_storage_task_repository_id_kind_index",
           "columns": [
             {
               "expression": "repository_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kind",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3672,8 +3690,8 @@
           "method": "btree",
           "with": {}
         },
-        "repository_storage_purge_last_attempt_at_index": {
-          "name": "repository_storage_purge_last_attempt_at_index",
+        "repository_storage_task_last_attempt_at_index": {
+          "name": "repository_storage_task_last_attempt_at_index",
           "columns": [
             {
               "expression": "last_attempt_at",
@@ -4938,24 +4956,7 @@
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {
-    "public.deleted_organization": {
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        }
-      },
-      "definition": "select \"id\" from \"organization\" where \"organization\".\"deleted_at\" is not null",
-      "name": "deleted_organization",
-      "schema": "public",
-      "isExisting": false,
-      "materialized": false
-    }
-  },
+  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

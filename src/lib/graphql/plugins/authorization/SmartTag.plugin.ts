@@ -97,15 +97,22 @@ const SmartTagPlugin = jsonPgSmartTags({
       deleted_organization: {
         tags: {
           // Which workspaces were deleted, read only by the read rules
-          // (lib/db/schema/organization.table.ts)
+          // (lib/db/schema/deletedOrganization.view.ts)
           behavior: "-*",
         },
       },
-      repository_storage_purge: {
+      purged_organization: {
         tags: {
-          // Git storage of deleted repositories still to be removed, written
-          // and drained only by the server (lib/idp/deletion). Which paths
-          // existed and were deleted is not for any caller to list or change
+          // Ids of workspaces deleted for good, read only by workspace
+          // creation (lib/repository/purgedOrganization)
+          behavior: "-*",
+        },
+      },
+      repository_storage_task: {
+        tags: {
+          // Git storage work left over from deletions, written and run only
+          // by the server (lib/idp/storageTasks). Which paths existed and what
+          // happened to them is not for any caller to list or change
           behavior: "-*",
         },
       },

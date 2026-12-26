@@ -46,6 +46,8 @@ const makeDb = (opts: {
     collaborators: { permission: string }[];
   } | null;
   recorded: Recorded;
+  /** Whether the workspace was deleted for good */
+  purged?: boolean;
 }) => {
   const tableName = (table: unknown) =>
     String(
@@ -53,6 +55,14 @@ const makeDb = (opts: {
     );
 
   return {
+    // the purged-workspace check
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => (opts.purged ? [{ id: "purged" }] : []),
+        }),
+      }),
+    }),
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
@@ -200,6 +210,26 @@ describe("createWorkspaceRepository", () => {
 
     expect(result.error).toMatch(/owners and admins/);
     expect(result.rowId).toBeNull();
+  });
+
+  test("refuses a workspace deleted for good, and does not re-create it", async () => {
+    const recorded: Recorded = { inserts: [] };
+    let created = false;
+    const result = await createWorkspaceRepository({
+      observer: product,
+      memberToken: "t",
+      input,
+      db: makeDb({ organization: null, recorded, purged: true }),
+      resolveMember: async () => member([claim("idp-acme", ["owner"])]),
+      create: (async (args: Parameters<typeof createRepository>[0]) => {
+        created = true;
+        return okCreate(args);
+      }) as typeof createRepository,
+    });
+
+    expect(result.error).toMatch(/no longer exists/);
+    expect(recorded.inserts).toHaveLength(0);
+    expect(created).toBe(false);
   });
 
   test("creates the repository as the member, owned by the workspace, and grants the product write", async () => {
