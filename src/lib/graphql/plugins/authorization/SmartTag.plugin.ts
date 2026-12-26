@@ -56,6 +56,14 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-update",
             },
           },
+          // The slug is part of the storage path, so it changes only through
+          // renameRepository, which validates it and moves the storage with
+          // it. The updateRepository wrapper refuses it as a backstop
+          slug: {
+            tags: {
+              behavior: "-update",
+            },
+          },
         },
       },
       product_repository_grant: {
@@ -301,6 +309,14 @@ const SmartTagPlugin = jsonPgSmartTags({
           identity_provider_id: {
             tags: {
               behavior: "-*",
+            },
+          },
+          // The username is the owner segment of every storage path, set
+          // only from identity provider claims at sign-in. The updateUser
+          // wrapper refuses it as a backstop
+          username: {
+            tags: {
+              behavior: "-update",
             },
           },
         },

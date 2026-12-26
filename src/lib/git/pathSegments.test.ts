@@ -44,6 +44,10 @@ describe("isSafePathSegment", () => {
       expect(isSafePathSegment(owner)).toBe(false);
   });
 
+  test("refuses the git backend's hooks directory as an owner", () => {
+    expect(isSafePathSegment(".arbor-hooks")).toBe(false);
+  });
+
   test("assertRepositoryPathSegments throws on either bad segment", () => {
     expect(() => assertRepositoryPathSegments("..", "site")).toThrow(
       InvalidRepositoryPathError,

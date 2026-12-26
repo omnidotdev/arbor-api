@@ -23,6 +23,8 @@ const makeDb = (opts: {
   insertFails?: boolean;
   /** Username of the repository's owner, its storage path owner */
   ownerUsername?: string;
+  /** The creator's username as read before the insert (defaults to the owner's) */
+  creatorUsername?: string;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
@@ -38,6 +40,11 @@ const makeDb = (opts: {
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
+      },
+      userTable: {
+        findFirst: async () => ({
+          username: opts.creatorUsername ?? opts.ownerUsername ?? "alice",
+        }),
       },
       repositoryTable: {
         findFirst: async () => ({
@@ -431,9 +438,12 @@ describe("createRepository", () => {
       });
     }
 
-    for (const ownerUsername of ["..", "victim/..", "a\\b"]) {
-      test(`rolls back a repository whose owner ${JSON.stringify(ownerUsername)} is no safe storage path`, async () => {
-        const captured: { deleted?: string[] } = {};
+    for (const ownerUsername of ["..", "a/..", "a\\b", ".arbor-hooks"]) {
+      test(`refuses an owner ${JSON.stringify(ownerUsername)} that is no safe storage path, before any write`, async () => {
+        const captured: {
+          values?: Record<string, unknown>;
+          deleted?: string[];
+        } = {};
         const initialized: string[] = [];
 
         const result = await createRepository({
@@ -449,10 +459,31 @@ describe("createRepository", () => {
         });
 
         expect(result.error).toBe("Invalid owner");
+        expect(captured.values).toBeUndefined();
         expect(initialized).toHaveLength(0);
-        expect(captured.deleted).toHaveLength(1);
       });
     }
+
+    test("rolls back a created row whose owner turns out unsafe", async () => {
+      const captured: { deleted?: string[] } = {};
+      const initialized: string[] = [];
+
+      const result = await createRepository({
+        claimsSource: "identity",
+        observer: { id: "user-1" },
+        organizations: [],
+        input: baseInput,
+        db: makeDb({ captured, creatorUsername: "alice", ownerUsername: ".." }),
+        initStorage: async (owner, repoSlug) => {
+          initialized.push(owner, repoSlug);
+          return true;
+        },
+      });
+
+      expect(result.error).toBe("Invalid owner");
+      expect(initialized).toHaveLength(0);
+      expect(captured.deleted).toHaveLength(1);
+    });
 
     test("accepts an email address as the owner path", async () => {
       const initialized: string[] = [];

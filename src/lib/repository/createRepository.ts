@@ -115,6 +115,17 @@ export const createRepository = async ({
   // before anything is written
   if (!isValidRepositorySlug(slug)) return failure("Invalid slug");
 
+  // The creator's username is the owner segment of the storage path, so an
+  // owner that is not a single safe path segment is refused before anything
+  // is written too (checked again on the created row below)
+  const creator = await db.query.userTable.findFirst({
+    where: (table, { eq: eqOp }) => eqOp(table.id, observer.id),
+    columns: { username: true },
+  });
+  if (!creator || !isSafePathSegment(creator.username)) {
+    return failure("Invalid owner");
+  }
+
   if (organizationId) {
     const organization = await db.query.organizationTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, organizationId),

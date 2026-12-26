@@ -11,8 +11,15 @@ export const isValidRepositorySlug = (slug: unknown): slug is string =>
   typeof slug === "string" && SLUG_PATTERN.test(slug);
 
 /**
+ * The git backend keeps its hooks beside the owner directories, under this
+ * name, so no owner may be called it (arbor-git `HOOKS_DIR`)
+ */
+const GIT_BACKEND_HOOKS_DIR = ".arbor-hooks";
+
+/**
  * Whether a value is safe as one storage path segment: non-empty, not `.` or
- * `..`, and free of path separators and NUL. Owner segments are usernames,
+ * `..`, not the git backend's hooks directory, and free of path separators
+ * and NUL. Owner segments are usernames,
  * which can be email addresses, so this is deliberately looser than
  * `SLUG_PATTERN` and only rules out what could leave the segment
  */
@@ -21,6 +28,7 @@ export const isSafePathSegment = (segment: unknown): segment is string =>
   segment.length > 0 &&
   segment !== "." &&
   segment !== ".." &&
+  segment !== GIT_BACKEND_HOOKS_DIR &&
   !/[/\\\0]/.test(segment);
 
 /** A repository path that would leave its owner's directory */
