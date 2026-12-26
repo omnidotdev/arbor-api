@@ -18,6 +18,7 @@ import {
   repositoryExistsStrictViaBackend,
   repositoryExistsViaBackend,
 } from "./grpcClient";
+import { assertRepositoryPathSegments } from "./pathSegments";
 import {
   ensureOwnerDirectory,
   getRepositoryPath,
@@ -28,6 +29,24 @@ import { resolveStorageOwner } from "./storageOwner";
 import type { dbPool } from "lib/db/db";
 
 /**
+ * Whether every owner and slug is a safe storage path segment. Checked before
+ * any storage operation, on the arbor-git backend as well as the local
+ * volume, so a bad value is refused rather than acted on
+ */
+const safePaths = (...pairs: [owner: string, repo: string][]): boolean => {
+  try {
+    for (const [owner, repo] of pairs)
+      assertRepositoryPathSegments(owner, repo);
+    return true;
+  } catch {
+    console.error(
+      "[Git] Refused a storage operation on an invalid repository path",
+    );
+    return false;
+  }
+};
+
+/**
  * Repository lifecycle management.
  */
 export const repositoryService = {
@@ -35,6 +54,8 @@ export const repositoryService = {
    * Initialize a new bare repository.
    */
   async init(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return initRepositoryViaBackend(
@@ -84,6 +105,8 @@ export const repositoryService = {
    * Check if a repository exists on disk.
    */
   async exists(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return repositoryExistsViaBackend(client, owner, repo);
@@ -104,6 +127,8 @@ export const repositoryService = {
    * Delete a repository from disk.
    */
   async delete(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return deleteRepositoryViaBackend(client, owner, repo);
@@ -130,6 +155,8 @@ export const repositoryService = {
    * `lib/idp/storageTasks`)
    */
   async purge(owner: string, repo: string): Promise<void> {
+    // Throws on a path outside its owner, so nothing there is ever removed
+    assertRepositoryPathSegments(owner, repo);
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       await purgeRepositoryViaBackend(client, owner, repo);
@@ -144,6 +171,7 @@ export const repositoryService = {
    * (backend unreachable, filesystem error), never guessing "not there"
    */
   async existsStrict(owner: string, repo: string): Promise<boolean> {
+    assertRepositoryPathSegments(owner, repo);
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return repositoryExistsStrictViaBackend(client, owner, repo);
@@ -172,6 +200,9 @@ export const repositoryService = {
     slug: string,
     newOwner: string,
   ): Promise<boolean> {
+    // Throws on a path outside its owner, so nothing is moved from or to it
+    assertRepositoryPathSegments(owner, slug);
+    assertRepositoryPathSegments(newOwner, slug);
     if (owner === newOwner) return this.existsStrict(owner, slug);
 
     const atSource = await this.existsStrict(owner, slug);
@@ -221,6 +252,8 @@ export const repositoryService = {
     oldSlug: string,
     newSlug: string,
   ): Promise<boolean> {
+    if (!safePaths([owner, oldSlug], [owner, newSlug])) return false;
+
     // Nothing to move when the slug is unchanged
     if (oldSlug === newSlug) return true;
 
@@ -270,6 +303,8 @@ export const repositoryService = {
     slug: string,
     newOwner: string,
   ): Promise<boolean> {
+    if (!safePaths([owner, slug], [newOwner, slug])) return false;
+
     if (owner === newOwner) return true;
 
     const client = getArborGitClient();
@@ -334,6 +369,8 @@ export const repositoryService = {
       }) => void;
     } = {},
   ): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       // onProgress is not streamed back from the backend. The URL may carry
@@ -389,6 +426,16 @@ export const repositoryService = {
     branchCount: number;
     tagCount: number;
   }> {
+    if (!safePaths([owner, repo])) {
+      return {
+        exists: false,
+        isEmpty: true,
+        defaultBranch: null,
+        branchCount: 0,
+        tagCount: 0,
+      };
+    }
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       const info = await getRepositoryInfoViaBackend(client, owner, repo);

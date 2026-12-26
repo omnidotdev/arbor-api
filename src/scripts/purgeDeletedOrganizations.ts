@@ -18,13 +18,17 @@
  * purges, and requires `--backup <path>` naming a non-empty database dump
  * taken first: this cannot be undone. Re-running is safe.
  *
- *   DATABASE_URL=<arbor db url> bun run src/scripts/purgeDeletedOrganizations.ts
- *   DATABASE_URL=<arbor db url> bun run src/scripts/purgeDeletedOrganizations.ts \
- *     --apply --backup ~/backups/arbor/arbor-<timestamp>.sql
+ * Run it only inside the arbor-api pod, which has the real configuration (it
+ * refuses to run anywhere else, and refuses any identity provider but the
+ * production Gatekeeper). Before planning it asks about one live workspace
+ * and stops unless that comes back as existing. `--apply` deletes the rows
+ * and queues each repository's git storage and search removal for the API's
+ * own sweep, which runs every 10 minutes. Copy the dump into the pod first:
  *
- * Run it where the API runs (same `AUTH_BASE_URL`, and the same
- * `GIT_REPOS_PATH`, or `USE_ARBOR_GIT` and `GIT_SERVICE_URL`), so the
- * identity provider and git storage it uses are the real ones.
+ *   kubectl -n fractal-arbor exec -i deploy/arbor-api -- \
+ *     bun run src/scripts/purgeDeletedOrganizations.ts
+ *   kubectl -n fractal-arbor exec -i deploy/arbor-api -- \
+ *     bun run src/scripts/purgeDeletedOrganizations.ts --apply --backup <path in pod>
  * ========================================================================
  */
 
@@ -35,7 +39,9 @@ import { dbPool, pgPool } from "lib/db/db";
 import {
   applyBackfill,
   checkOrganizationInIdp,
+  identityProviderRefusal,
   planBackfill,
+  probeIdentityProvider,
 } from "lib/idp/backfillDeletedWorkspaces";
 import { describeError } from "lib/idp/deletion";
 
@@ -65,17 +71,36 @@ const run = async () => {
     process.exitCode = 1;
     return;
   }
-  if (!AUTH_BASE_URL) {
+  // Only where the API runs, with its real configuration: a local run reads
+  // a development env file, whose identity provider says nothing about
+  // production workspaces
+  if (!process.env.KUBERNETES_SERVICE_HOST) {
     console.error(
-      `${TAG} AUTH_BASE_URL is not set, so no workspace can be confirmed gone`,
+      `${TAG} run this inside the arbor-api pod, not locally (see the header of this file)`,
     );
     process.exitCode = 1;
     return;
   }
 
-  const plan = await planBackfill(dbPool, (id) =>
-    checkOrganizationInIdp(id, { baseUrl: AUTH_BASE_URL }),
-  );
+  console.info(`${TAG} identity provider: ${AUTH_BASE_URL ?? "(unset)"}`);
+  const refusal = identityProviderRefusal(AUTH_BASE_URL);
+  if (refusal) {
+    console.error(`${TAG} ${refusal}, so no workspace can be confirmed gone`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const check = (id: string) =>
+    checkOrganizationInIdp(id, { baseUrl: AUTH_BASE_URL });
+  if (!(await probeIdentityProvider(dbPool, check))) {
+    console.error(
+      `${TAG} the identity provider did not confirm a live workspace exists, so none of its answers are trusted`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const plan = await planBackfill(dbPool, check);
 
   for (const { idpOrganizationId, repositories, action, reason } of plan) {
     console.info(
@@ -91,7 +116,7 @@ const run = async () => {
 
   const result = await applyBackfill(dbPool, plan);
   console.info(
-    `${TAG} purged ${result.purged} workspaces, ${result.repositoriesDeleted} repositories, ${result.storagePending} storage tasks left to the sweep`,
+    `${TAG} purged ${result.purged} workspaces, ${result.repositoriesDeleted} repositories; ${result.storagePending} storage and search tasks queued for the API's sweep (every 10 minutes)`,
   );
 };
 

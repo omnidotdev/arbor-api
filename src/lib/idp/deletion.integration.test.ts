@@ -20,17 +20,21 @@ import {
   isOrganizationPurged,
 } from "lib/repository/purgedOrganization";
 import { ensureOrganization } from "lib/repository/transferWorkspaceRepository";
-import { applyBackfill, planBackfill } from "./backfillDeletedWorkspaces";
+import {
+  applyBackfill,
+  planBackfill,
+  probeIdentityProvider,
+} from "./backfillDeletedWorkspaces";
 import {
   DELETED_USER_NAME,
   deleteUserByIdentity,
   deleteWorkspaceForOrganization,
-  placeholderUsername,
 } from "./deletion";
 import {
   STUCK_TASK_ATTEMPTS,
   sweepRepositoryStorageTasks,
 } from "./storageTasks";
+import { changeUsername } from "./usernameChange";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { OrganizationPresence } from "./backfillDeletedWorkspaces";
@@ -152,6 +156,17 @@ const findUser = async (id: string) =>
   (
     await db.select().from(schema.userTable).where(eq(schema.userTable.id, id))
   )[0];
+
+/** A placeholder username: random, never derived from the row id */
+const PLACEHOLDER = /^deleted-[0-9a-f]{24}$/;
+
+/** The username a deleted account's placeholder was given */
+const placeholderOf = async (id: string) => {
+  const username = (await findUser(id))?.username ?? "";
+  expect(username).toMatch(PLACEHOLDER);
+  expect(username).not.toContain(id);
+  return username;
+};
 
 const repositoryExists = async (id: string) =>
   (
@@ -283,7 +298,7 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
       storagePending: 0,
     });
 
-    const placeholder = placeholderUsername(member.id);
+    const placeholder = await placeholderOf(member.id);
 
     // The team keeps its repository, project, agent, topic and discussion
     expect(await repositoryExists(teamRepository.id)).toBe(true);
@@ -368,7 +383,7 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
       repositoriesDeleted: 0,
       workspaceRepositoriesKept: 3,
     });
-    const placeholder = placeholderUsername(member.id);
+    const placeholder = await placeholderOf(member.id);
     for (const repository of repositories) {
       expect(await repositoryExists(repository.id)).toBe(true);
       expect(storage.paths.has(`${placeholder}/${repository.slug}`)).toBe(true);
@@ -385,8 +400,8 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
 
     await deleteUserByIdentity(db, member.identityProviderId, storage.deps);
 
-    const placeholder = placeholderUsername(member.id);
-    expect((await findUser(member.id))?.username).toBe(placeholder);
+    const placeholder = await placeholderOf(member.id);
+    expect(placeholder).toMatch(PLACEHOLDER);
     expect([...storage.paths]).toEqual([`${placeholder}/${repository.slug}`]);
     expect(
       await countRows("repository_redirect", "owner_username", email),
@@ -481,7 +496,7 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
     await sweepRepositoryStorageTasks(db, storage.deps);
     expect(await tasksFor([repository.id])).toHaveLength(0);
     expect([...storage.paths]).toEqual([
-      `${placeholderUsername(member.id)}/${repository.slug}`,
+      `${await placeholderOf(member.id)}/${repository.slug}`,
     ]);
   });
 
@@ -522,7 +537,7 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
     expect(third).toMatchObject({ deleted: 1, repositoriesDeleted: 1 });
     expect(await findUser(recreated?.id as string)).toMatchObject({
       name: DELETED_USER_NAME,
-      username: placeholderUsername(recreated?.id as string),
+      username: expect.stringMatching(PLACEHOLDER),
     });
     // The first placeholder is untouched
     expect(await findUser(member.id)).toEqual(after);
@@ -713,7 +728,7 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
         storage.paths.add(`${member.username}/${slug}`);
 
       await deleteUserByIdentity(db, member.identityProviderId, storage.deps);
-      const placeholder = placeholderUsername(member.id);
+      const placeholder = await placeholderOf(member.id);
 
       await deleteWorkspaceForOrganization(
         db,
@@ -1035,11 +1050,18 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
         storage.deps,
       );
 
+      // Rows go at once; storage and search are queued for the sweep
       expect(result).toEqual({
         purged: 1,
         repositoriesDeleted: 1,
-        storagePending: 0,
+        storagePending: 1,
       });
+      expect(storage.unindexed).toHaveLength(0);
+      await sweepRepositoryStorageTasks(db, storage.deps);
+      expect(storage.unindexed).toContain(repositories.get(gone.id) as string);
+      expect(
+        await tasksFor([repositories.get(gone.id) as string]),
+      ).toHaveLength(0);
       expect(await countRows("organization", "id", gone.id)).toBe(0);
       expect(await repositoryExists(repositories.get(gone.id) as string)).toBe(
         false,
@@ -1050,6 +1072,16 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
           await repositoryExists(repositories.get(organization.id) as string),
         ).toBe(true);
       }
+    });
+
+    test("the backfill trusts the identity provider only once a live workspace checks out", async () => {
+      await insertOrganization();
+      expect(await probeIdentityProvider(db, async () => "exists")).toBe(true);
+      // A misconfigured host answers "gone" or nothing useful for everything
+      expect(await probeIdentityProvider(db, async () => "gone")).toBe(false);
+      expect(await probeIdentityProvider(db, async () => "unknown")).toBe(
+        false,
+      );
     });
 
     test("the backfill purges nothing a stale plan names", async () => {
@@ -1139,6 +1171,130 @@ describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
         await fresh.end();
         await (pool as Pool).query(`drop database ${name} with (force)`);
         await (pool as Pool).query(`drop role ${role}`);
+      }
+    });
+  });
+
+  test("redirects an email username left from earlier moves go with the account", async () => {
+    const email = `${suffix()}@example.com`;
+    const member = await insertUser(email);
+    const team = await insertOrganization();
+    const repository = await insertRepository(member.id, team.id);
+    // As a transfer out of the email path would have left it
+    await db.insert(schema.repositoryRedirectTable).values({
+      ownerUsername: email,
+      slug: `old-${suffix()}`,
+      organizationId: team.id,
+      repositoryId: repository.id,
+    });
+
+    await deleteUserByIdentity(
+      db,
+      member.identityProviderId,
+      fakeStorage().deps,
+    );
+
+    expect(
+      await countRows("repository_redirect", "owner_username", email),
+    ).toBe(0);
+  });
+
+  test("a repository created while the account is being deleted is refused", async () => {
+    const member = await insertUser();
+    // A request that resolved the person just before the deletion
+    const observer = { id: member.id };
+
+    await deleteUserByIdentity(
+      db,
+      member.identityProviderId,
+      fakeStorage().deps,
+    );
+
+    const slug = `late-${suffix()}`;
+    const created = await createRepository({
+      observer,
+      organizations: [],
+      claimsSource: "identity",
+      input: { name: slug, slug },
+      db,
+      initStorage: async () => true,
+    });
+
+    expect(created.error).toBe("Unauthorized");
+    expect(await countRows("repository", "owner_id", member.id)).toBe(0);
+  });
+
+  describe("username changes", () => {
+    test("a new handle moves the account's storage and keeps the old paths", async () => {
+      const oldHandle = `old-${suffix()}`;
+      const newHandle = `new-${suffix()}`;
+      const member = await insertUser(oldHandle);
+      const team = await insertOrganization();
+      const repository = await insertRepository(member.id, team.id);
+      const storage = fakeStorage();
+      storage.paths.add(`${oldHandle}/${repository.slug}`);
+
+      const username = await changeUsername(
+        db,
+        member.id,
+        newHandle,
+        member.identityProviderId,
+        storage.deps,
+      );
+
+      expect(username).toBe(newHandle);
+      expect((await findUser(member.id))?.username).toBe(newHandle);
+      expect([...storage.paths]).toEqual([`${newHandle}/${repository.slug}`]);
+      expect(
+        await resolveRepositoryRedirect(oldHandle, repository.slug, db),
+      ).toMatchObject({ owner: newHandle, repo: repository.slug });
+      expect(await tasksFor([repository.id])).toHaveLength(0);
+    });
+
+    test("a taken handle gets a suffix, which later sign-ins keep", async () => {
+      const handle = `taken-${suffix()}`;
+      await insertUser(handle);
+      const member = await insertUser(`was-${suffix()}`);
+      const storage = fakeStorage();
+
+      const first = await changeUsername(
+        db,
+        member.id,
+        handle,
+        member.identityProviderId,
+        storage.deps,
+      );
+      expect(first).toBe(`${handle}-${member.identityProviderId.slice(0, 8)}`);
+
+      // The handle's holder leaves it; the suffixed username stays put
+      await db
+        .update(schema.userTable)
+        .set({ username: `gone-${suffix()}` })
+        .where(eq(schema.userTable.username, handle));
+      const again = await changeUsername(
+        db,
+        member.id,
+        handle,
+        member.identityProviderId,
+        storage.deps,
+      );
+      expect(again).toBe(first);
+      expect((await findUser(member.id))?.username).toBe(first as string);
+    });
+
+    test("a handle that is not one safe path segment is not taken", async () => {
+      const original = `safe-${suffix()}`;
+      const member = await insertUser(original);
+
+      for (const handle of ["..", "a/b", ".arbor-hooks"]) {
+        await changeUsername(
+          db,
+          member.id,
+          handle,
+          member.identityProviderId,
+          fakeStorage().deps,
+        );
+        expect((await findUser(member.id))?.username).toBe(original);
       }
     });
   });

@@ -386,6 +386,19 @@ export const runStorageTasks = async (
   return { done, pending: left?.count ?? 0 };
 };
 
+/** Storage tasks left for these repositories, for the sweep to run */
+export const pendingStorageTasks = async (
+  db: Database,
+  repositoryIds: string[],
+): Promise<{ done: number; pending: number }> => {
+  if (repositoryIds.length === 0) return { done: 0, pending: 0 };
+  const [left] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(repositoryStorageTaskTable)
+    .where(inArray(repositoryStorageTaskTable.repositoryId, repositoryIds));
+  return { done: 0, pending: left?.count ?? 0 };
+};
+
 /** Most storage tasks one sweep pass works through */
 const SWEEP_BATCH_SIZE = 25;
 

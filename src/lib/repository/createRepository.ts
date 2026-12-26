@@ -12,10 +12,12 @@ import {
 } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService, resolveStorageOwner } from "lib/git";
+import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
 import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import { isPlaceholderEmail } from "lib/idp/placeholder";
 import { storagePathPending } from "lib/idp/storageTasks";
 import events from "lib/providers";
 import {
@@ -115,6 +117,22 @@ export const createRepository = async ({
     organizationId,
   } = input;
 
+  // The slug builds the storage path ({owner}/{slug}.git), so a slug that is
+  // not a plain identifier (a separator, a traversal segment) is refused
+  // before anything is written
+  if (!isValidRepositorySlug(slug)) return failure("Invalid slug");
+
+  // The creator's username is the owner segment of the storage path, so an
+  // owner that is not a single safe path segment is refused before anything
+  // is written too (checked again on the created row below)
+  const creator = await db.query.userTable.findFirst({
+    where: (table, { eq: eqOp }) => eqOp(table.id, observer.id),
+    columns: { username: true },
+  });
+  if (!creator || !isSafePathSegment(creator.username)) {
+    return failure("Invalid owner");
+  }
+
   if (organizationId) {
     const organization = await db.query.organizationTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, organizationId),
@@ -172,13 +190,19 @@ export const createRepository = async ({
   // the workspace's lock, so racing creations (or a make-private, or a move
   // in) cannot together pass the plan
   const repository = await db.transaction(async (tx) => {
+    // The creator's row, held until commit: an account deletion locks it to
+    // update, so it either waits for this repository (and deletes or keeps
+    // it like any other) or has finished, and the row is its placeholder
+    const [owner] = await tx
+      .select({ username: userTable.username, email: userTable.email })
+      .from(userTable)
+      .where(eq(userTable.id, observer.id))
+      .for("share");
+    if (!owner || isPlaceholderEmail(owner.email)) return "owner_gone" as const;
+
     // Storage at this path that a deletion has not finished removing (or
     // moving away) would otherwise become the new repository's history
-    const [owner] = await tx
-      .select({ username: userTable.username })
-      .from(userTable)
-      .where(eq(userTable.id, observer.id));
-    if (owner && (await storagePathPending(tx, owner.username, slug))) {
+    if (await storagePathPending(tx, owner.username, slug)) {
       return "path_pending" as const;
     }
 
@@ -202,21 +226,10 @@ export const createRepository = async ({
       })
       .returning();
 
-    // A real repository at the path wins over any redirect from it
-    if (row && owner) {
-      await tx
-        .delete(repositoryRedirectTable)
-        .where(
-          and(
-            eq(repositoryRedirectTable.ownerUsername, owner.username),
-            eq(repositoryRedirectTable.slug, slug),
-          ),
-        );
-    }
-
     return row ?? null;
   });
 
+  if (repository === "owner_gone") return failure("Unauthorized");
   if (repository === "path_pending") {
     return failure(
       "This repository name is not available yet. Try again in a few minutes.",
@@ -237,7 +250,15 @@ export const createRepository = async ({
   // Storage is keyed by the owning user's username: an organization repository
   // is still addressed as {ownerUsername}/{slug}
   const ownerSlug = await resolveStorageOwner(fullRepository, db);
-  if (!ownerSlug) return failure("Invalid owner");
+  if (!ownerSlug || !isSafePathSegment(ownerSlug)) {
+    // Roll the row back: an owner with no safe storage path can never hold
+    // this repository's storage
+    await db
+      .delete(repositoryTable)
+      .where(eq(repositoryTable.id, repository.id));
+
+    return failure("Invalid owner");
+  }
 
   if (!(await initStorage(ownerSlug, fullRepository.slug))) {
     // Roll the row back rather than leaving a repository that cannot be cloned
@@ -248,6 +269,18 @@ export const createRepository = async ({
 
     return failure("Failed to initialize git repository");
   }
+
+  // The path now holds this repository's storage, so it takes over from any
+  // redirect left there. Not before: a failed initialization rolls the row
+  // back, and the redirect must keep working then
+  await db
+    .delete(repositoryRedirectTable)
+    .where(
+      and(
+        eq(repositoryRedirectTable.ownerUsername, ownerSlug),
+        eq(repositoryRedirectTable.slug, fullRepository.slug),
+      ),
+    );
 
   events
     .emit({

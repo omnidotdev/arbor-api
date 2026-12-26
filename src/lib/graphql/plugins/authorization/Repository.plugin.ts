@@ -36,6 +36,10 @@ export const repositoryPatchSetsVisibility = (patch: unknown): boolean =>
   typeof patch === "object" &&
   (patch as { visibility?: unknown }).visibility !== undefined;
 
+/** Whether an update patch names the slug, which only a rename may change */
+export const repositoryPatchChangesSlug = (patch: unknown): boolean =>
+  !!patch && typeof patch === "object" && "slug" in patch;
+
 /**
  * Validate repository permissions for update/delete.
  *
@@ -60,6 +64,7 @@ const validatePermissions = (
       sideEffect,
       repositoryPatchChangesOwnership,
       repositoryPatchSetsVisibility,
+      repositoryPatchChangesSlug,
       toRepositoryOwnership,
       administersRepository,
       propName,
@@ -101,6 +106,13 @@ const validatePermissions = (
               );
             }
 
+            // The slug is part of the storage path: renameRepository checks it
+            // and moves the storage. The schema hides the field from
+            // RepositoryPatch (SmartTag.plugin.ts); this is the backstop
+            if (repositoryPatchChangesSlug(patch)) {
+              throw new Error("Rename a repository with renameRepository");
+            }
+
             // Update or delete
             const repository = await db.query.repositoryTable.findFirst({
               where: (table, { eq }) => eq(table.id, input),
@@ -139,6 +151,7 @@ const validatePermissions = (
       sideEffect,
       repositoryPatchChangesOwnership,
       repositoryPatchSetsVisibility,
+      repositoryPatchChangesSlug,
       toRepositoryOwnership,
       administersRepository,
       propName,

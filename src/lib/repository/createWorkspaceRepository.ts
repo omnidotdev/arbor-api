@@ -8,6 +8,7 @@ import {
   organizationTable,
   repositoryCollaboratorTable,
 } from "lib/db/schema";
+import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { createRepository } from "./createRepository";
 import {
   WORKSPACE_GONE_MESSAGE,
@@ -134,6 +135,9 @@ export const createWorkspaceRepository = async ({
     return failure("Unauthorized");
   }
   if (!memberToken) return failure("A member token is required");
+
+  // The slug builds the storage path, so it is checked before anything else
+  if (!isValidRepositorySlug(input.slug)) return failure("Invalid slug");
 
   const member = await resolveMember(memberToken);
   if (!member) return failure("Unauthorized");

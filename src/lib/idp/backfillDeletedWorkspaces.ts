@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { organizationTable, repositoryTable } from "lib/db/schema";
 import { deleteWorkspaceForOrganization } from "./deletion";
@@ -25,9 +25,26 @@ export type OrganizationPresence = "gone" | "exists" | "unknown";
 /** Request timeout for one identity provider check */
 const CHECK_TIMEOUT_MS = 5000;
 
+/** The production identity provider; the backfill refuses any other */
+export const PRODUCTION_IDENTITY_URL = "https://identity.omni.dev";
+
+/** The body Gatekeeper answers for an organization it does not have */
+const NOT_FOUND_ERROR = "Workspace not found";
+
+/** A response body as JSON, or null when it is not */
+const jsonBody = async (response: Response): Promise<unknown> => {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+};
+
 /**
- * Ask the identity provider whether an organization still exists. Only a 404
- * counts as gone: any other answer, an error or a timeout is unknown, never
+ * Ask the identity provider whether an organization still exists. Fails
+ * closed: gone only on a 404 carrying Gatekeeper's own "not found" body (a
+ * wrong host or path answers 404 too), exists only on a 200 naming the same
+ * organization, and anything else, an error or a timeout is unknown, never
  * taken as permission to delete
  */
 export const checkOrganizationInIdp = async (
@@ -42,12 +59,50 @@ export const checkOrganizationInIdp = async (
       `${options.baseUrl}/api/organization/${encodeURIComponent(idpOrganizationId)}`,
       { method: "GET", signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) },
     );
-    if (response.status === 404) return "gone";
-    if (response.ok) return "exists";
+    const body = (await jsonBody(response)) as {
+      error?: unknown;
+      id?: unknown;
+    } | null;
+    if (response.status === 404 && body?.error === NOT_FOUND_ERROR)
+      return "gone";
+    if (response.status === 200 && body?.id === idpOrganizationId)
+      return "exists";
     return "unknown";
   } catch {
     return "unknown";
   }
+};
+
+/**
+ * Why the backfill must not run against this identity provider, or null when
+ * it may: only the production Gatekeeper decides what is gone
+ */
+export const identityProviderRefusal = (
+  baseUrl: string | undefined,
+): string | null => {
+  if (!baseUrl) return "AUTH_BASE_URL is not set";
+  if (baseUrl.replace(/\/+$/, "") !== PRODUCTION_IDENTITY_URL)
+    return `AUTH_BASE_URL is not ${PRODUCTION_IDENTITY_URL}`;
+  return null;
+};
+
+/**
+ * Check the identity provider answers as expected before trusting any "gone":
+ * a live workspace must come back as existing. Fails closed when there is no
+ * live workspace to ask about
+ */
+export const probeIdentityProvider = async (
+  db: Database,
+  check: (idpOrganizationId: string) => Promise<OrganizationPresence>,
+): Promise<boolean> => {
+  const [live] = await db
+    .select({ idpOrganizationId: organizationTable.idpOrganizationId })
+    .from(organizationTable)
+    .where(isNull(organizationTable.deletedAt))
+    .orderBy(organizationTable.createdAt)
+    .limit(1);
+  if (!live) return false;
+  return (await check(live.idpOrganizationId)) === "exists";
 };
 
 /** A soft-deleted workspace and what is to be done with it */
@@ -127,7 +182,9 @@ export interface BackfillResult {
 /**
  * Purge the workspaces a plan marks `purge`. Each is checked again just
  * before, still soft-deleted for the event's reason, so a plan gone stale
- * between the dry run and the apply purges nothing it should not
+ * between the dry run and the apply purges nothing it should not. Rows go at
+ * once; their git storage and search documents are left as tasks for the
+ * API's sweep (`storagePending`)
  */
 export const applyBackfill = async (
   db: Database,
@@ -156,10 +213,13 @@ export const applyBackfill = async (
       .limit(1);
     if (!still) continue;
 
+    // Records the storage and search work only: the API's own sweep runs it,
+    // with the real storage and search configuration
     const deleted = await deleteWorkspaceForOrganization(
       db,
       idpOrganizationId,
       deps,
+      { runStorageTasks: false },
     );
     result.purged += deleted.deleted > 0 ? 1 : 0;
     result.repositoriesDeleted += deleted.repositoriesDeleted;

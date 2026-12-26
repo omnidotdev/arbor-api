@@ -18,8 +18,14 @@ import {
 } from "lib/db/schema";
 import { inDeletionTransaction } from "./deletionTransaction";
 import {
+  DELETED_USER_NAME,
+  newPlaceholderUsername,
+  placeholderEmail,
+} from "./placeholder";
+import {
   defaultStorageTaskDeps,
   lockRepositories,
+  pendingStorageTasks,
   recordStorageMoves,
   recordStoragePurges,
   runStorageTasks,
@@ -29,16 +35,7 @@ import type { Database } from "./deletionTransaction";
 import type { StorageTaskDeps } from "./storageTasks";
 
 export { describeError } from "./deletionTransaction";
-
-/** Display name a deleted account's remaining work is attributed to */
-export const DELETED_USER_NAME = "Deleted user";
-
-/**
- * The fixed username of a deleted account's placeholder. Derived from the
- * row id alone, so it carries nothing about the person (a username can be
- * their email, see `userFromClaims`) and never collides with a real handle
- */
-export const placeholderUsername = (userId: string) => `deleted-${userId}`;
+export { DELETED_USER_NAME } from "./placeholder";
 
 /** What an account deletion removed */
 export interface UserDeletionResult {
@@ -63,11 +60,11 @@ export interface UserDeletionResult {
  * created, in team workspaces too. So the row is kept as an anonymous
  * placeholder instead: its name, email, avatar and bio are cleared, its
  * identity provider id is replaced (so no sign-in or token resolves to it
- * again), and its username becomes `deleted-<id>`, which frees the handle for
- * whoever claims it next.
+ * again), and its username becomes a random `deleted-<hex>` (see
+ * `./placeholder`), which frees the handle for whoever claims it next.
  *
  * A workspace repository's storage and clone path is `{username}/{slug}`, so
- * each one the person created moves to `deleted-<id>/{slug}`, and its old
+ * each one the person created moves to `deleted-<hex>/{slug}`, and its old
  * path is kept as a redirect, so clones, remotes and build read tokens keep
  * working (unless the old username is an email address, which is not
  * kept). A repository someone creates at that path later wins over the
@@ -98,7 +95,7 @@ export const deleteUserByIdentity = async (
     // Lock order: the user, then their repositories, as every deletion takes
     // them
     const [user] = await tx
-      .select({ id: userTable.id })
+      .select({ id: userTable.id, username: userTable.username })
       .from(userTable)
       .where(eq(userTable.identityProviderId, identityProviderId))
       .for("update");
@@ -111,7 +108,7 @@ export const deleteUserByIdentity = async (
         workspaceRepositoriesKept: 0,
       };
 
-    const placeholder = placeholderUsername(user.id);
+    const placeholder = newPlaceholderUsername();
     const owned = await lockRepositories(
       tx,
       eq(repositoryTable.ownerId, user.id),
@@ -163,6 +160,12 @@ export const deleteUserByIdentity = async (
           set: { repositoryId, organizationId },
         });
     }
+    // Nor are redirects left from the person's earlier moves when their
+    // username was an email address, since each one keeps it
+    if (user.username.includes("@"))
+      await tx
+        .delete(repositoryRedirectTable)
+        .where(eq(repositoryRedirectTable.ownerUsername, user.username));
 
     await tx
       .delete(projectTable)
@@ -201,7 +204,7 @@ export const deleteUserByIdentity = async (
         identityProviderId: randomUUID(),
         name: DELETED_USER_NAME,
         username: placeholder,
-        email: `${placeholder}@users.invalid`,
+        email: placeholderEmail(placeholder),
         avatarUrl: null,
         bio: null,
         updatedAt: new Date().toISOString(),
@@ -261,13 +264,18 @@ export const deleteWorkspaceForOrganization = async (
   db: Database,
   idpOrganizationId: string,
   deps: StorageTaskDeps = defaultStorageTaskDeps,
+  options: { runStorageTasks?: boolean } = {},
 ): Promise<WorkspaceDeletionResult> => {
-  const result = await inDeletionTransaction(db, async (tx) => {
-    await tx
-      .insert(purgedOrganizationTable)
-      .values({ idpOrganizationId })
-      .onConflictDoNothing();
+  // The tombstone commits on its own, before the deletion. Workspace creation
+  // checks it after inserting a row (see `dropIfPurged`), so a creation racing
+  // this deletion either sees it, or wrote its row first and the deletion
+  // below removes it
+  await db
+    .insert(purgedOrganizationTable)
+    .values({ idpOrganizationId })
+    .onConflictDoNothing();
 
+  const result = await inDeletionTransaction(db, async (tx) => {
     const workspaceIds = tx
       .select({ id: organizationTable.id })
       .from(organizationTable)
@@ -305,7 +313,10 @@ export const deleteWorkspaceForOrganization = async (
     };
   });
 
-  const storage = await runStorageTasks(db, result.repositoryIds, deps);
+  const storage =
+    options.runStorageTasks === false
+      ? await pendingStorageTasks(db, result.repositoryIds)
+      : await runStorageTasks(db, result.repositoryIds, deps);
 
   return {
     deleted: result.deleted,

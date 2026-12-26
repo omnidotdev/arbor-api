@@ -125,6 +125,25 @@ describe("createWorkspaceRepository", () => {
     expect(recorded.inserts).toEqual([]);
   });
 
+  test("refuses a slug that is not a plain identifier before anything else", async () => {
+    const recorded: Recorded = { inserts: [] };
+    let created = false;
+    const result = await createWorkspaceRepository({
+      observer: product,
+      memberToken: "t",
+      input: { ...input, slug: "../victim/site" },
+      db: makeDb({ recorded }),
+      resolveMember: async () => member([claim("idp-acme")]),
+      create: async (...args) => {
+        created = true;
+        return okCreate(...args);
+      },
+    });
+    expect(result.error).toBe("Invalid slug");
+    expect(created).toBe(false);
+    expect(recorded.inserts).toEqual([]);
+  });
+
   test("refuses without a member token or a valid member", async () => {
     const recorded: Recorded = { inserts: [] };
     const base = {
