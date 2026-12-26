@@ -9,6 +9,11 @@ import { createHmac } from "node:crypto";
 // missing from a partial mock
 import * as realEnvConfig from "lib/config/env.config";
 
+import type {
+  createIdpWebhook as CreateIdpWebhook,
+  IdpWebhookOptions,
+} from "./webhooks";
+
 /**
  * IDP webhook tests: the fail-closed signature-verification gate.
  *
@@ -306,53 +311,157 @@ describe("idp webhook", () => {
     }
   });
 
-  test("logs a receipt line when a user.deleted event is processed", async () => {
-    mock.module("lib/config/env.config", () => ({
-      ...realEnvConfig,
-      IDP_WEBHOOK_SECRET: SECRET,
-    }));
-    const { default: idpWebhook } = await importWebhooks("user-deleted");
-    const info = spyOn(console, "info").mockImplementation(() => {});
+  describe("with injected handlers", () => {
+    const noop = async () => {};
+    const userResult = {
+      deleted: 1,
+      repositoriesDeleted: 2,
+      workspaceRepositoriesKept: 1,
+    };
 
-    try {
-      const body = JSON.stringify({
-        eventType: "user.deleted",
-        userId: "idp_user_1",
-        timestamp: new Date().toISOString(),
+    const signed = (payload: unknown, raw?: string) => {
+      const body = raw ?? JSON.stringify(payload);
+      return new Request("http://localhost/idp", {
+        method: "POST",
+        headers: {
+          "x-idp-signature": sign(body),
+          "content-type": "application/json",
+        },
+        body,
       });
-      const res = await idpWebhook.handle(
-        new Request("http://localhost/idp", {
-          method: "POST",
-          headers: {
-            "x-idp-signature": sign(body),
-            "content-type": "application/json",
-          },
-          body,
-        }),
-      );
+    };
 
-      expect(res.status).toBe(200);
-      expect(dbCalls.delete).toHaveLength(1);
-      const receipt = info.mock.calls
-        .map(([line]) => {
-          try {
-            return JSON.parse(String(line));
-          } catch {
-            return null;
-          }
-        })
-        .find((entry) => entry?.type === "idp_webhook_processed");
-      expect(receipt).toMatchObject({
-        event: "user.deleted",
-        userId: "idp_user_1",
-        usersDeleted: 1,
+    const build = async (overrides: Partial<IdpWebhookOptions> = {}) => {
+      mock.module("lib/config/env.config", () => ({
+        ...realEnvConfig,
+        IDP_WEBHOOK_SECRET: SECRET,
+      }));
+      const { createIdpWebhook } = await importWebhooks("injected");
+      return (createIdpWebhook as typeof CreateIdpWebhook)({
+        secret: SECRET,
+        onOrganizationDeleted: noop,
+        onUserDeleted: async () => userResult,
+        onMemberRemoved: noop,
+        ...overrides,
       });
-      // Only opaque ids and counts, never PII
-      expect(Object.keys(receipt).sort()).toEqual(
-        ["event", "timestamp", "type", "userId", "usersDeleted"].sort(),
-      );
-    } finally {
-      info.mockRestore();
-    }
+    };
+
+    test("logs a receipt line when a user.deleted event is processed", async () => {
+      const deleted: string[] = [];
+      const idpWebhook = await build({
+        onUserDeleted: async (userId) => {
+          deleted.push(userId);
+          return userResult;
+        },
+      });
+      const info = spyOn(console, "info").mockImplementation(() => {});
+
+      try {
+        const res = await idpWebhook.handle(
+          signed({
+            eventType: "user.deleted",
+            userId: "idp_user_1",
+            timestamp: new Date().toISOString(),
+          }),
+        );
+
+        expect(res.status).toBe(200);
+        expect(deleted).toEqual(["idp_user_1"]);
+        const receipt = info.mock.calls
+          .map(([line]) => {
+            try {
+              return JSON.parse(String(line));
+            } catch {
+              return null;
+            }
+          })
+          .find((entry) => entry?.type === "idp_webhook_processed");
+        expect(receipt).toMatchObject({
+          event: "user.deleted",
+          userId: "idp_user_1",
+          usersDeleted: 1,
+          repositoriesDeleted: 2,
+          workspaceRepositoriesKept: 1,
+        });
+        // Only opaque ids and counts, never PII
+        expect(Object.keys(receipt).sort()).toEqual(
+          [
+            "event",
+            "repositoriesDeleted",
+            "timestamp",
+            "type",
+            "userId",
+            "usersDeleted",
+            "workspaceRepositoriesKept",
+          ].sort(),
+        );
+      } finally {
+        info.mockRestore();
+      }
+    });
+
+    test("answers 400 to a body that is not JSON, and touches nothing", async () => {
+      const deleted: string[] = [];
+      const idpWebhook = await build({
+        onUserDeleted: async (userId) => {
+          deleted.push(userId);
+          return userResult;
+        },
+      });
+
+      for (const raw of ["{not json", "null", "42"]) {
+        const res = await idpWebhook.handle(signed(null, raw));
+        expect(res.status).toBe(400);
+      }
+      expect(deleted).toHaveLength(0);
+    });
+
+    test("answers 400 to a deletion naming no workspace or account", async () => {
+      const calls: string[] = [];
+      const idpWebhook = await build({
+        onOrganizationDeleted: async () => {
+          calls.push("organization");
+        },
+        onUserDeleted: async () => {
+          calls.push("user");
+          return userResult;
+        },
+      });
+
+      for (const payload of [
+        { eventType: "organization.deleted" },
+        { eventType: "organization.deleted", organizationId: "" },
+        { eventType: "user.deleted" },
+        { eventType: "user.deleted", userId: 7 },
+      ]) {
+        const res = await idpWebhook.handle(signed(payload));
+        expect(res.status).toBe(400);
+      }
+      expect(calls).toHaveLength(0);
+    });
+
+    test("a failed deletion answers 500 so it is retried, and logs no message", async () => {
+      const secret = "row value that must not be logged";
+      const idpWebhook = await build({
+        onUserDeleted: async () => {
+          throw new Error(secret, { cause: { code: "23503" } });
+        },
+      });
+      const error = spyOn(console, "error").mockImplementation(() => {});
+
+      try {
+        const res = await idpWebhook.handle(
+          signed({ eventType: "user.deleted", userId: "idp_user_1" }),
+        );
+
+        expect(res.status).toBe(500);
+        const logged = JSON.stringify(error.mock.calls);
+        expect(logged).not.toContain(secret);
+        expect(logged).toContain("23503");
+        expect(logged).toContain("Error");
+      } finally {
+        error.mockRestore();
+      }
+    });
   });
 });
