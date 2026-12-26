@@ -67,7 +67,8 @@ export interface UserDeletionResult {
  * A workspace repository's storage and clone path is `{username}/{slug}`, so
  * each one the person created moves to `deleted-<id>/{slug}`, and its old
  * path is kept as a redirect, so clones, remotes and build read tokens keep
- * working (unless the old username is an email address, which is not kept). A repository someone creates at that path later wins over the
+ * working (unless the old username is an email address, which is not
+ * kept). A repository someone creates at that path later wins over the
  * redirect. The storage moves after commit and is retried until done (see
  * `lib/idp/storageTasks`).
  *
