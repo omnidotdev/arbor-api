@@ -830,6 +830,23 @@ export const getRepositorySizeViaBackend = async (
   }
 };
 
+/**
+ * Make sure a repository is gone from the backend (DeleteRepository). The
+ * backend answers `deleted: false` for a repository it does not have, which is
+ * the outcome wanted here, so that resolves too. Any backend error rejects, so
+ * a failed removal is never taken for a finished one (unlike
+ * `deleteRepositoryViaBackend`, which reads every error as `false`)
+ */
+export const purgeRepositoryViaBackend = async (
+  client: Client,
+  owner: string,
+  repo: string,
+): Promise<void> => {
+  await unary(client, "deleteRepository", {
+    repository: { owner, name: repo },
+  });
+};
+
 /** Clone a remote into a new repository on the backend (CloneRepository); rejects on error */
 export const cloneRepositoryViaBackend = async (
   client: Client,

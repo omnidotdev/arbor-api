@@ -57,6 +57,7 @@ const UNSCOPED_TABLES: Record<string, string> = {
   // `-*` in SmartTag.plugin.ts: not in the API at all
   product_repository_grant: "hidden",
   repository_redirect: "hidden",
+  repository_storage_purge: "hidden",
 };
 
 describe("read rule coverage", () => {

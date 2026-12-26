@@ -1,18 +1,32 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
+import { sql as pgSql } from "postgraphile/pg-sql2";
 
 import * as schema from "lib/db/schema";
-import { DELETED_USER_NAME, deleteUserByIdentity } from "./deletion";
+import { resolveRepositorySummary } from "lib/git/gitAccess";
+import { repositoryVisibleTo } from "lib/graphql/plugins/authorization/RepositoryRead.plugin";
+import { findActiveProductGrant } from "lib/productGrant/grantAccess";
+import {
+  DELETED_USER_NAME,
+  deleteUserByIdentity,
+  deleteWorkspaceForOrganization,
+  sweepRepositoryStoragePurges,
+} from "./deletion";
+
+import type { StoragePurgeDeps } from "./deletion";
 
 /**
- * Account deletion against a real, migrated Postgres: a deleted member's
- * workspace repositories and projects stay with their workspace, and only
- * what was theirs alone goes.
+ * Identity provider deletions against a real, migrated Postgres. A deleted
+ * workspace goes with everything in it, rows by cascading foreign keys and git
+ * storage and search documents after commit, with a removal that fails left
+ * for the sweep. A deleted member's workspace repositories and projects stay
+ * with their workspace, and only what was theirs alone goes. A workspace only
+ * marked deleted (before the purge) is unreadable on every path.
  *
  * Runs against the Postgres at `IDP_DELETION_TEST_DATABASE_URL` (a throwaway
  * database, connected as a superuser). Rows are added with fresh ids, never
@@ -28,6 +42,47 @@ const db = (
 ) as Parameters<typeof deleteUserByIdentity>[0];
 
 const suffix = () => randomUUID().slice(0, 8);
+
+/** Storage seam that records what it was asked to remove */
+const recordingDeps = (
+  failures: { storage?: number } = {},
+): StoragePurgeDeps & { purged: string[]; unindexed: string[] } => {
+  let storageFailures = failures.storage ?? 0;
+  const purged: string[] = [];
+  const unindexed: string[] = [];
+
+  return {
+    purged,
+    unindexed,
+    purgeStorage: async (owner, slug) => {
+      if (storageFailures > 0) {
+        storageFailures--;
+        throw new Error(`storage unavailable for ${owner}/${slug}`);
+      }
+      purged.push(`${owner}/${slug}`);
+    },
+    unindex: async (repositoryId) => {
+      unindexed.push(repositoryId);
+    },
+  };
+};
+
+const purgeRecords = (repositoryIds: string[]) =>
+  db
+    .select()
+    .from(schema.repositoryStoragePurgeTable)
+    .where(
+      inArray(schema.repositoryStoragePurgeTable.repositoryId, repositoryIds),
+    );
+
+/** Let a recorded removal's lease run out, so the sweep picks it up */
+const expireLease = (repositoryId: string) =>
+  db
+    .update(schema.repositoryStoragePurgeTable)
+    .set({
+      lastAttemptAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    })
+    .where(eq(schema.repositoryStoragePurgeTable.repositoryId, repositoryId));
 
 const insertUser = async () => {
   const tag = suffix();
@@ -58,8 +113,8 @@ const insertOrganization = async () => {
 const insertRepository = async (
   ownerId: string,
   organizationId: string | null,
+  slug = `repo-${suffix()}`,
 ) => {
-  const slug = `repo-${suffix()}`;
   const [repository] = await db
     .insert(schema.repositoryTable)
     .values({ ownerId, organizationId, name: slug, slug })
@@ -93,7 +148,7 @@ const repositoryExists = async (id: string) =>
       .where(eq(schema.repositoryTable.id, id))
   ).length === 1;
 
-describe.skipIf(!DATABASE_URL)("account deletion", () => {
+describe.skipIf(!DATABASE_URL)("identity provider deletions", () => {
   beforeAll(async () => {
     await migrate(db, { migrationsFolder: "src/generated/drizzle" });
   });
@@ -144,13 +199,25 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       tokenPrefix: "arb_",
     });
 
-    const result = await deleteUserByIdentity(db, member.identityProviderId);
+    const deps = recordingDeps();
+    const result = await deleteUserByIdentity(
+      db,
+      member.identityProviderId,
+      deps,
+    );
 
     expect(result).toEqual({
       deleted: 1,
       repositoriesDeleted: 1,
+      storagePurged: 1,
+      storagePending: 0,
       workspaceRepositoriesKept: 1,
     });
+    // Only the personal repository's storage goes
+    expect(deps.purged).toEqual([
+      `${member.username}/${personalRepository.slug}`,
+    ]);
+    expect(deps.unindexed).toEqual([personalRepository.id]);
 
     // The team keeps its repository, project and the discussion in it
     expect(await repositoryExists(teamRepository.id)).toBe(true);
@@ -207,11 +274,17 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     const user = await insertUser();
     await insertRepository(user.id, null);
 
-    const result = await deleteUserByIdentity(db, user.identityProviderId);
+    const result = await deleteUserByIdentity(
+      db,
+      user.identityProviderId,
+      recordingDeps(),
+    );
 
     expect(result).toEqual({
       deleted: 1,
       repositoriesDeleted: 1,
+      storagePurged: 1,
+      storagePending: 0,
       workspaceRepositoriesKept: 0,
     });
     expect((await findUser(user.id))?.username).toBe(`deleted-${user.id}`);
@@ -222,16 +295,365 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     const team = await insertOrganization();
     await insertRepository(user.id, team.id);
 
-    await deleteUserByIdentity(db, user.identityProviderId);
+    await deleteUserByIdentity(db, user.identityProviderId, recordingDeps());
     const after = await findUser(user.id);
-    const again = await deleteUserByIdentity(db, user.identityProviderId);
+    const again = await deleteUserByIdentity(
+      db,
+      user.identityProviderId,
+      recordingDeps(),
+    );
 
     expect(again).toEqual({
       deleted: 0,
       repositoriesDeleted: 0,
+      storagePurged: 0,
+      storagePending: 0,
       workspaceRepositoriesKept: 0,
     });
     expect(await findUser(user.id)).toEqual(after);
+  });
+
+  test("organization.deleted deletes the workspace, everything in it, and its git storage", async () => {
+    const member = await insertUser();
+    const outsider = await insertUser();
+    const organization = await insertOrganization();
+    const kept = await insertOrganization();
+
+    const repository = await insertRepository(member.id, organization.id);
+    const second = await insertRepository(member.id, organization.id);
+    const keptRepository = await insertRepository(member.id, kept.id);
+    const personal = await insertRepository(member.id, null);
+
+    const [pullRequest] = await db
+      .insert(schema.pullRequestTable)
+      .values({
+        number: 1,
+        repositoryId: repository.id,
+        authorId: outsider.id,
+        title: "Change",
+        sourceBranch: "feature",
+        targetBranch: "master",
+      })
+      .returning();
+    await db.insert(schema.pullRequestCommentTable).values({
+      pullRequestId: pullRequest?.id as string,
+      authorId: outsider.id,
+      body: "Looks good",
+    });
+    await db.insert(schema.repositoryCollaboratorTable).values({
+      repositoryId: repository.id,
+      userId: outsider.id,
+    });
+    await db.insert(schema.productRepositoryGrantTable).values({
+      repositoryId: repository.id,
+      serviceUserId: outsider.id,
+      refPatterns: ["refs/heads/product/*"],
+    });
+    await db.insert(schema.organizationMemberTable).values([
+      { userId: member.id, organizationId: organization.id, roles: ["owner"] },
+      { userId: member.id, organizationId: kept.id, roles: ["owner"] },
+    ]);
+    const [agent] = await db
+      .insert(schema.agentTable)
+      .values({
+        ownerId: member.id,
+        organizationId: organization.id,
+        name: "Agent",
+        slug: `agent-${suffix()}`,
+      })
+      .returning();
+    const project = await insertProject(member.id, organization.id);
+    const [topic] = await db
+      .insert(schema.topicTable)
+      .values({
+        ownerId: member.id,
+        organizationId: organization.id,
+        title: "Topic",
+      })
+      .returning();
+    const [token] = await db
+      .insert(schema.personalAccessTokenTable)
+      .values({
+        userId: member.id,
+        name: "Build read",
+        tokenHash: randomUUID(),
+        tokenPrefix: "arb_",
+        permission: "read",
+        boundOrganizationId: organization.id,
+      })
+      .returning();
+    await db.insert(schema.repositoryRedirectTable).values({
+      ownerUsername: member.username,
+      slug: `old-${suffix()}`,
+      organizationId: organization.id,
+      repositoryId: repository.id,
+    });
+
+    const deps = recordingDeps();
+    const result = await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      deps,
+    );
+
+    expect(result).toEqual({
+      deleted: 1,
+      repositoriesDeleted: 2,
+      storagePurged: 2,
+      storagePending: 0,
+    });
+    expect(deps.purged.sort()).toEqual(
+      [
+        `${member.username}/${repository.slug}`,
+        `${member.username}/${second.slug}`,
+      ].sort(),
+    );
+    expect(deps.unindexed.sort()).toEqual([repository.id, second.id].sort());
+
+    const count = async (table: string, where: string, id: string) =>
+      Number(
+        (
+          await pool?.query(
+            `select count(*) from "${table}" where ${where} = $1`,
+            [id],
+          )
+        )?.rows[0].count,
+      );
+
+    for (const [table, column, id] of [
+      ["organization", "id", organization.id],
+      ["repository", "id", repository.id],
+      ["repository", "id", second.id],
+      ["pull_request", "id", pullRequest?.id],
+      ["pull_request_comment", "pull_request_id", pullRequest?.id],
+      ["repository_collaborator", "repository_id", repository.id],
+      ["product_repository_grant", "repository_id", repository.id],
+      ["repository_redirect", "repository_id", repository.id],
+      ["organization_member", "organization_id", organization.id],
+      ["agent", "id", agent?.id],
+      ["project", "id", project.id],
+      ["topic", "id", topic?.id],
+      ["personal_access_token", "id", token?.id],
+    ] as const)
+      expect({
+        table,
+        count: await count(table, column, id as string),
+      }).toEqual({ table, count: 0 });
+
+    // Nothing outside the workspace is touched
+    expect(await repositoryExists(keptRepository.id)).toBe(true);
+    expect(await repositoryExists(personal.id)).toBe(true);
+    expect(await count("organization", "id", kept.id)).toBe(1);
+    expect(await findUser(member.id)).toMatchObject({ email: member.email });
+
+    // Every removal finished, so none is left recorded
+    expect(await purgeRecords([repository.id, second.id])).toHaveLength(0);
+  });
+
+  test("organization.deleted is idempotent", async () => {
+    const member = await insertUser();
+    const organization = await insertOrganization();
+    await insertRepository(member.id, organization.id);
+
+    const first = await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      recordingDeps(),
+    );
+    const again = recordingDeps();
+    const second = await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      again,
+    );
+
+    expect(first.deleted).toBe(1);
+    expect(second).toEqual({
+      deleted: 0,
+      repositoriesDeleted: 0,
+      storagePurged: 0,
+      storagePending: 0,
+    });
+    expect(again.purged).toHaveLength(0);
+  });
+
+  test("a deleted member's placeholder gives up its username once its workspace is gone", async () => {
+    const member = await insertUser();
+    const organization = await insertOrganization();
+    await insertRepository(member.id, organization.id);
+
+    await deleteUserByIdentity(db, member.identityProviderId, recordingDeps());
+    expect((await findUser(member.id))?.username).toBe(member.username);
+
+    await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      recordingDeps(),
+    );
+    expect((await findUser(member.id))?.username).toBe(`deleted-${member.id}`);
+  });
+
+  test("a storage removal that fails is kept and finished by the sweep", async () => {
+    const member = await insertUser();
+    const organization = await insertOrganization();
+    const repository = await insertRepository(member.id, organization.id);
+
+    const result = await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      recordingDeps({ storage: 1 }),
+    );
+
+    // The rows are gone either way; the storage is recorded for later
+    expect(result).toMatchObject({
+      deleted: 1,
+      storagePurged: 0,
+      storagePending: 1,
+    });
+    const [pending] = await purgeRecords([repository.id]);
+    expect(pending).toMatchObject({
+      storageOwner: member.username,
+      slug: repository.slug,
+      attempts: 1,
+    });
+
+    // Within its lease the removal is left alone
+    const early = recordingDeps();
+    await sweepRepositoryStoragePurges(db, early);
+    expect(early.purged).not.toContain(`${member.username}/${repository.slug}`);
+
+    // Once the lease runs out the sweep finishes it
+    await expireLease(repository.id);
+    const sweep = recordingDeps();
+    await sweepRepositoryStoragePurges(db, sweep);
+
+    expect(sweep.purged).toContain(`${member.username}/${repository.slug}`);
+    expect(sweep.unindexed).toContain(repository.id);
+    expect(await purgeRecords([repository.id])).toHaveLength(0);
+  });
+
+  test("storage a new repository has taken over is left in place", async () => {
+    const member = await insertUser();
+    const organization = await insertOrganization();
+    const repository = await insertRepository(member.id, organization.id);
+
+    await deleteWorkspaceForOrganization(
+      db,
+      organization.idpOrganizationId,
+      recordingDeps({ storage: 1 }),
+    );
+
+    // A personal repository is created at the same path before the retry
+    await insertRepository(member.id, null, repository.slug);
+    await expireLease(repository.id);
+
+    const sweep = recordingDeps();
+    await sweepRepositoryStoragePurges(db, sweep);
+
+    expect(sweep.purged).not.toContain(`${member.username}/${repository.slug}`);
+    // The deleted repository's search document still goes
+    expect(sweep.unindexed).toContain(repository.id);
+    expect(await purgeRecords([repository.id])).toHaveLength(0);
+  });
+
+  describe("a workspace only marked deleted", () => {
+    const PROBE_ROLE = `arbor_deleted_probe_${suffix()}`;
+
+    beforeAll(async () => {
+      if (!pool) return;
+      await pool.query(`create role ${PROBE_ROLE} nologin`);
+      await pool.query(`grant usage on schema public to ${PROBE_ROLE}`);
+      await pool.query(
+        `grant select on all tables in schema public to ${PROBE_ROLE}`,
+      );
+    });
+
+    afterAll(async () => {
+      if (!pool) return;
+      await pool.query(`drop owned by ${PROBE_ROLE}`);
+      await pool.query(`drop role ${PROBE_ROLE}`);
+    });
+
+    /** Repository ids a query returns as the constrained role, as `userId` */
+    const asProbe = async (
+      userId: string,
+      text: string,
+      values: unknown[] = [],
+    ) => {
+      const client = await (pool as Pool).connect();
+      try {
+        await client.query("begin");
+        await client.query(`set local role ${PROBE_ROLE}`);
+        await client.query("select set_config('app.user_id', $1, true)", [
+          userId,
+        ]);
+        const { rows } = await client.query(text, values);
+        return rows.map((row) => row.id as string);
+      } finally {
+        await client.query("rollback");
+        client.release();
+      }
+    };
+
+    test("is unreadable over git, GraphQL and row-level security, public or not", async () => {
+      const member = await insertUser();
+      const product = await insertUser();
+      const deleted = await insertOrganization();
+      const live = await insertOrganization();
+
+      const gone = await insertRepository(member.id, deleted.id);
+      const shown = await insertRepository(member.id, live.id);
+      await db.insert(schema.repositoryCollaboratorTable).values({
+        repositoryId: gone.id,
+        userId: member.id,
+      });
+      await db.insert(schema.productRepositoryGrantTable).values([
+        {
+          repositoryId: gone.id,
+          serviceUserId: product.id,
+          refPatterns: ["refs/heads/product/*"],
+        },
+        {
+          repositoryId: shown.id,
+          serviceUserId: product.id,
+          refPatterns: ["refs/heads/product/*"],
+        },
+      ]);
+      // As the old organization.deleted left it
+      await db
+        .update(schema.organizationTable)
+        .set({ deletedAt: new Date() })
+        .where(eq(schema.organizationTable.id, deleted.id));
+
+      // Git transport: the path no longer resolves
+      expect(
+        await resolveRepositorySummary(member.username, gone.slug, db),
+      ).toBeNull();
+      expect(
+        await resolveRepositorySummary(member.username, shown.slug, db),
+      ).not.toBeNull();
+
+      // Product grants no longer apply
+      expect(await findActiveProductGrant(db, gone.id, product.id)).toBeNull();
+      expect(
+        await findActiveProductGrant(db, shown.id, product.id),
+      ).not.toBeNull();
+
+      // GraphQL's read predicate and row-level security, both under the
+      // constrained role, for an anonymous caller and for a collaborator
+      const { text, values } = pgSql.compile(
+        pgSql`select r.id from repository r where ${repositoryVisibleTo(pgSql`r`, pgSql.fragment`nullif(current_setting('app.user_id', true), '')::uuid`)}`,
+      );
+      for (const userId of ["", member.id]) {
+        const graphql = await asProbe(userId, text, values as unknown[]);
+        expect(graphql).not.toContain(gone.id);
+        expect(graphql).toContain(shown.id);
+
+        const rls = await asProbe(userId, "select id from repository");
+        expect(rls).not.toContain(gone.id);
+        expect(rls).toContain(shown.id);
+      }
+    });
   });
 
   describe("under forced row-level security", () => {
@@ -279,14 +701,35 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
         casing: "snake_case",
       }) as unknown as typeof db;
 
+      const organization = await insertOrganization();
+      await insertRepository(user.id, organization.id);
+
       // Without the guard the private repository would be invisible to this
       // session, so the delete would skip it and still report success
       await expect(
-        deleteUserByIdentity(constrainedDb, user.identityProviderId),
+        deleteUserByIdentity(
+          constrainedDb,
+          user.identityProviderId,
+          recordingDeps(),
+        ),
+      ).rejects.toThrow();
+
+      // The workspace is invisible to an anonymous session too
+      await expect(
+        deleteWorkspaceForOrganization(
+          constrainedDb,
+          organization.idpOrganizationId,
+          recordingDeps(),
+        ),
       ).rejects.toThrow();
 
       expect(await repositoryExists(personal.id)).toBe(true);
       expect((await findUser(user.id))?.email).toBe(user.email);
+      const organizations = await db
+        .select()
+        .from(schema.organizationTable)
+        .where(eq(schema.organizationTable.id, organization.id));
+      expect(organizations).toHaveLength(1);
     });
   });
 });

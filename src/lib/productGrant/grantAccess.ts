@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { dbPool } from "lib/db/db";
 
@@ -19,7 +21,10 @@ export interface ActiveProductGrant {
   landWhenChecksPass: boolean;
 }
 
-/** The active (unrevoked) grant a service user holds on a repository, if any */
+/**
+ * The active (unrevoked) grant a service user holds on a repository, if any.
+ * None in a workspace marked deleted (see `resolveRepositorySummary`)
+ */
 export const findActiveProductGrant = async (
   db: Pick<typeof dbPool, "query">,
   repositoryId: string,
@@ -31,6 +36,7 @@ export const findActiveProductGrant = async (
         eqOp(table.repositoryId, repositoryId),
         eqOp(table.serviceUserId, serviceUserId),
         isNullOp(table.revokedAt),
+        sql`not exists (select 1 from repository r join organization o on o.id = r.organization_id where r.id = ${table.repositoryId} and o.deleted_at is not null)`,
       ),
     columns: { id: true, refPatterns: true, landWhenChecksPass: true },
   });

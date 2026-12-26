@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import {
   isPersonalAccessToken,
@@ -217,6 +217,9 @@ export const authenticateGitRequest = async (
 
 /**
  * Look up the minimal repository summary for an owner-username + repo-slug.
+ * A repository in a workspace marked deleted is treated as gone, public or
+ * not: `organization.deleted` now deletes the workspace outright, and this
+ * covers workspaces only marked deleted before that, until they are purged
  * @returns The summary, or null when the repository row does not exist
  */
 export const resolveRepositorySummary = async (
@@ -233,7 +236,13 @@ export const resolveRepositorySummary = async (
     })
     .from(repositoryTable)
     .innerJoin(userTable, eq(repositoryTable.ownerId, userTable.id))
-    .where(and(eq(userTable.username, owner), eq(repositoryTable.slug, repo)))
+    .where(
+      and(
+        eq(userTable.username, owner),
+        eq(repositoryTable.slug, repo),
+        sql`not exists (select 1 from organization o where o.id = ${repositoryTable.organizationId} and o.deleted_at is not null)`,
+      ),
+    )
     .limit(1);
 
   return repository ?? null;

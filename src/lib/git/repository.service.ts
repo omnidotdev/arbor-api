@@ -11,6 +11,7 @@ import {
   getRepositoryInfoViaBackend,
   initRepositoryViaBackend,
   isArborGitEnabled,
+  purgeRepositoryViaBackend,
   relocateRepositoryViaBackend,
   renameRepositoryViaBackend,
   repositoryExistsViaBackend,
@@ -104,6 +105,22 @@ export const repositoryService = {
       );
       return false;
     }
+  },
+
+  /**
+   * Make sure a repository's storage is gone. Unlike {@link delete} this
+   * throws when the removal fails, and succeeds when there is nothing to
+   * remove, so a caller can retry it until it resolves (see
+   * `lib/idp/deletion`)
+   */
+  async purge(owner: string, repo: string): Promise<void> {
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      await purgeRepositoryViaBackend(client, owner, repo);
+      return;
+    }
+
+    await rm(getRepositoryPath(owner, repo), { recursive: true, force: true });
   },
 
   /**

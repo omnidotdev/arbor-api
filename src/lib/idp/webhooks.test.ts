@@ -17,9 +17,9 @@ import type {
 /**
  * IDP webhook tests: the fail-closed signature-verification gate.
  *
- * handleOrganizationDeleted/handleUserDeleted reach destructive/authz-affecting
- * writes (a soft-delete and a hard DELETE), so an unverifiable request must
- * never be treated as consumed.
+ * organization.deleted and user.deleted reach destructive writes (a workspace
+ * purge and an account removal), so an unverifiable request must never be
+ * treated as consumed.
  *
  * Each scenario re-mocks lib/config/env.config immediately before a
  * cache-busted re-import of ./webhooks. Bun's module registry is process-wide:
@@ -144,32 +144,6 @@ describe("idp webhook", () => {
 
     expect(res.status).toBe(401);
     expect(dbCalls.update).toHaveLength(0);
-  });
-
-  test("accepts a validly-signed organization.deleted event (200)", async () => {
-    mock.module("lib/config/env.config", () => ({
-      ...realEnvConfig,
-      IDP_WEBHOOK_SECRET: SECRET,
-    }));
-    const { default: idpWebhook } = await importWebhooks("valid");
-
-    const body = JSON.stringify(deletedOrgEvent);
-    const res = await idpWebhook.handle(
-      new Request("http://localhost/idp", {
-        method: "POST",
-        headers: {
-          "x-idp-signature": sign(body),
-          "x-idp-event": "organization.deleted",
-          "content-type": "application/json",
-        },
-        body,
-      }),
-    );
-
-    expect(res.status).toBe(200);
-    expect(dbCalls.update).toHaveLength(1);
-    // and the deleted workspace's mirrored memberships go with it
-    expect(dbCalls.delete).toHaveLength(1);
   });
 
   test("a member.removed event drops that membership and logs a receipt", async () => {
@@ -316,7 +290,15 @@ describe("idp webhook", () => {
     const userResult = {
       deleted: 1,
       repositoriesDeleted: 2,
+      storagePurged: 2,
+      storagePending: 0,
       workspaceRepositoriesKept: 1,
+    };
+    const workspaceResult = {
+      deleted: 1,
+      repositoriesDeleted: 3,
+      storagePurged: 2,
+      storagePending: 1,
     };
 
     const signed = (payload: unknown, raw?: string) => {
@@ -339,12 +321,55 @@ describe("idp webhook", () => {
       const { createIdpWebhook } = await importWebhooks("injected");
       return (createIdpWebhook as typeof CreateIdpWebhook)({
         secret: SECRET,
-        onOrganizationDeleted: noop,
+        onOrganizationDeleted: async () => workspaceResult,
         onUserDeleted: async () => userResult,
         onMemberRemoved: noop,
         ...overrides,
       });
     };
+
+    test("a validly signed organization.deleted deletes the workspace and logs a receipt", async () => {
+      const deleted: string[] = [];
+      const idpWebhook = await build({
+        onOrganizationDeleted: async (organizationId) => {
+          deleted.push(organizationId);
+          return workspaceResult;
+        },
+      });
+      const info = spyOn(console, "info").mockImplementation(() => {});
+
+      try {
+        const res = await idpWebhook.handle(
+          signed({
+            eventType: "organization.deleted",
+            organizationId: "idp_org_1",
+            timestamp: new Date().toISOString(),
+          }),
+        );
+
+        expect(res.status).toBe(200);
+        expect(deleted).toEqual(["idp_org_1"]);
+        const receipt = info.mock.calls
+          .map(([line]) => {
+            try {
+              return JSON.parse(String(line));
+            } catch {
+              return null;
+            }
+          })
+          .find((entry) => entry?.type === "idp_webhook_processed");
+        expect(receipt).toMatchObject({
+          event: "organization.deleted",
+          organizationId: "idp_org_1",
+          organizationsDeleted: 1,
+          repositoriesDeleted: 3,
+          storagePurged: 2,
+          storagePending: 1,
+        });
+      } finally {
+        info.mockRestore();
+      }
+    });
 
     test("logs a receipt line when a user.deleted event is processed", async () => {
       const deleted: string[] = [];
@@ -381,6 +406,8 @@ describe("idp webhook", () => {
           userId: "idp_user_1",
           usersDeleted: 1,
           repositoriesDeleted: 2,
+          storagePurged: 2,
+          storagePending: 0,
           workspaceRepositoriesKept: 1,
         });
         // Only opaque ids and counts, never PII
@@ -388,6 +415,8 @@ describe("idp webhook", () => {
           [
             "event",
             "repositoriesDeleted",
+            "storagePending",
+            "storagePurged",
             "timestamp",
             "type",
             "userId",
@@ -421,6 +450,7 @@ describe("idp webhook", () => {
       const idpWebhook = await build({
         onOrganizationDeleted: async () => {
           calls.push("organization");
+          return workspaceResult;
         },
         onUserDeleted: async () => {
           calls.push("user");

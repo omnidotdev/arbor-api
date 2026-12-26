@@ -56,13 +56,17 @@ const withinToken = (alias: unknown, tokenRepositories: unknown) => sql`(
  * SQL deciding whether the caller may see the repository at `alias`: public,
  * a personal repository they own, one they collaborate on, one in a workspace
  * they are a member of (the `organization_member` mirror), or, for a product's
- * service user, one it holds an active grant on.
+ * service user, one it holds an active grant on. Never one in a workspace
+ * marked deleted (`deleted_organization`).
  *
  * The one definition of "visible", shared by the repository connections and
  * every row that hangs off a repository, so the two cannot drift
  * @internal Exported for the database-backed membership tests
  */
 export const repositoryVisibleTo = (alias: unknown, userId: unknown) => sql`(
+  ${alias as never}.organization_id is null
+  or ${alias as never}.organization_id not in (select id from deleted_organization)
+) and (
   ${alias as never}.visibility = 'public'
   or (${alias as never}.owner_id = ${userId as never} and ${alias as never}.organization_id is null)
   or exists (

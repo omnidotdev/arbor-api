@@ -34,9 +34,12 @@ const observerId = sql`nullif(current_setting('app.user_id', true), '')::uuid`;
  * Mirrors `repositoryVisibleTo` in `RepositoryRead.plugin.ts` and
  * `canReadRepository` in `lib/git/gitAccess.ts`: public to everyone, otherwise
  * owner of a personal repository, collaborator at any permission, a member of
- * the owning organization, or a product holding an active grant on it.
+ * the owning organization, or a product holding an active grant on it. Never
+ * in a workspace marked deleted (`deleted_organization`).
  */
 export const repositoryVisible = sql`
+  (organization_id is null or organization_id not in (select id from deleted_organization))
+  and (
   visibility = 'public'
   or (owner_id = ${observerId} and organization_id is null)
   or exists (
@@ -53,6 +56,7 @@ export const repositoryVisible = sql`
     select 1 from organization_member om
     where om.organization_id = repository.organization_id
       and om.user_id = ${observerId}
+  )
   )`;
 
 /**
