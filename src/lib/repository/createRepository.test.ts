@@ -27,6 +27,12 @@ const makeDb = (opts: {
   insertFails?: boolean;
   /** Whether a deletion still has storage work pending at the path */
   pathPending?: boolean;
+  /** Whether the creator's row is a deleted account's placeholder by now */
+  placeholder?: boolean;
+  /** Username of the repository's owner, its storage path owner */
+  ownerUsername?: string;
+  /** The creator's username as read before the insert (defaults to the owner's) */
+  creatorUsername?: string;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
@@ -50,9 +56,18 @@ const makeDb = (opts: {
               ? opts.pathPending
                 ? [{ id: "task-1" }]
                 : []
-              : [{ username: "alice" }];
+              : [
+                  {
+                    username:
+                      opts.creatorUsername ?? opts.ownerUsername ?? "alice",
+                    email: opts.placeholder
+                      ? "deleted-0a1b@users.invalid"
+                      : "alice@example.com",
+                  },
+                ];
           return Object.assign(Promise.resolve(rows), {
             limit: async () => rows,
+            for: async () => rows,
           });
         },
       }),
@@ -61,11 +76,16 @@ const makeDb = (opts: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
       },
+      userTable: {
+        findFirst: async () => ({
+          username: opts.creatorUsername ?? opts.ownerUsername ?? "alice",
+        }),
+      },
       repositoryTable: {
         findFirst: async () => ({
           id: "repo-1",
           slug: "my-repo",
-          owner: { username: "alice" },
+          owner: { username: opts.ownerUsername ?? "alice" },
           organization: null,
         }),
         // the workspace's private repositories, counted under its lock
@@ -449,6 +469,38 @@ describe("createRepository", () => {
     expect(initialized).toBe(false);
   });
 
+  test("refuses a creator whose account was deleted meanwhile", async () => {
+    const captured: { values?: Record<string, unknown> } = {};
+
+    const result = await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [],
+      input: baseInput,
+      db: makeDb({ captured, placeholder: true }),
+      initStorage: async () => true,
+    });
+
+    expect(result.error).toBe("Unauthorized");
+    expect(captured.values).toBeUndefined();
+  });
+
+  test("keeps the redirect from its path when initialization fails", async () => {
+    const captured: { redirectsCleared?: number } = {};
+
+    const result = await createRepository({
+      claimsSource: "identity",
+      observer: { id: "user-1" },
+      organizations: [],
+      input: baseInput,
+      db: makeDb({ captured }),
+      initStorage: async () => false,
+    });
+
+    expect(result.error).toMatch(/initialize/i);
+    expect(captured.redirectsCleared ?? 0).toBe(0);
+  });
+
   test("a new repository replaces any redirect from its path", async () => {
     const captured: { redirectsCleared?: number } = {};
 
@@ -463,5 +515,104 @@ describe("createRepository", () => {
 
     expect(result.error).toBeNull();
     expect(captured.redirectsCleared).toBe(1);
+  });
+
+  describe("storage path safety", () => {
+    for (const slug of [
+      "../victim/site",
+      "..",
+      ".hidden",
+      "a/b",
+      "a\\b",
+      "",
+      "-leading-dash",
+    ]) {
+      test(`refuses the slug ${JSON.stringify(slug)} before writing anything`, async () => {
+        const captured: { values?: Record<string, unknown> } = {};
+        const initialized: string[] = [];
+
+        const result = await createRepository({
+          claimsSource: "identity",
+          observer: { id: "user-1" },
+          organizations: [],
+          input: { ...baseInput, slug },
+          db: makeDb({ captured }),
+          initStorage: async (owner, repoSlug) => {
+            initialized.push(owner, repoSlug);
+            return true;
+          },
+        });
+
+        expect(result.error).toBe("Invalid slug");
+        expect(captured.values).toBeUndefined();
+        expect(initialized).toHaveLength(0);
+      });
+    }
+
+    for (const ownerUsername of ["..", "a/..", "a\\b", ".arbor-hooks"]) {
+      test(`refuses an owner ${JSON.stringify(ownerUsername)} that is no safe storage path, before any write`, async () => {
+        const captured: {
+          values?: Record<string, unknown>;
+          deleted?: string[];
+        } = {};
+        const initialized: string[] = [];
+
+        const result = await createRepository({
+          claimsSource: "identity",
+          observer: { id: "user-1" },
+          organizations: [],
+          input: baseInput,
+          db: makeDb({ captured, ownerUsername }),
+          initStorage: async (owner, repoSlug) => {
+            initialized.push(owner, repoSlug);
+            return true;
+          },
+        });
+
+        expect(result.error).toBe("Invalid owner");
+        expect(captured.values).toBeUndefined();
+        expect(initialized).toHaveLength(0);
+      });
+    }
+
+    test("rolls back a created row whose owner turns out unsafe", async () => {
+      const captured: { deleted?: string[] } = {};
+      const initialized: string[] = [];
+
+      const result = await createRepository({
+        claimsSource: "identity",
+        observer: { id: "user-1" },
+        organizations: [],
+        input: baseInput,
+        db: makeDb({ captured, creatorUsername: "alice", ownerUsername: ".." }),
+        initStorage: async (owner, repoSlug) => {
+          initialized.push(owner, repoSlug);
+          return true;
+        },
+      });
+
+      expect(result.error).toBe("Invalid owner");
+      expect(initialized).toHaveLength(0);
+      expect(captured.deleted).toHaveLength(1);
+    });
+
+    test("accepts an email address as the owner path", async () => {
+      const initialized: string[] = [];
+
+      const result = await createRepository({
+        claimsSource: "identity",
+        observer: { id: "user-1" },
+        organizations: [],
+        input: baseInput,
+        db: makeDb({ ownerUsername: "someone+tag@example.com" }),
+        initStorage: async (owner, repoSlug) => {
+          initialized.push(owner, repoSlug);
+          return true;
+        },
+      });
+
+      expect(result.error).toBeNull();
+      expect(initialized).toEqual(["someone+tag@example.com", "my-repo"]);
+    });
   });
 });

@@ -16,6 +16,7 @@ import {
   repositoryService,
   resolveStorageOwner,
 } from "lib/git";
+import { storagePathPending } from "lib/idp/storageTasks";
 import events from "lib/providers";
 
 import type { FieldArgs } from "postgraphile/grafast";
@@ -283,6 +284,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               resolveStorageOwner,
               administersRepository,
               toRepositoryOwnership,
+              storagePathPending,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
@@ -365,6 +367,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
+                    // Storage a deletion has not finished removing or moving
+                    // away would otherwise become this repository's history
+                    if (
+                      await storagePathPending(db, ownerSlug, repository.slug)
+                    ) {
+                      return {
+                        success: false,
+                        repository: null,
+                        error:
+                          "This repository name is not available yet. Try again in a few minutes.",
+                      };
+                    }
+
                     const success = await repositoryService.init(
                       ownerSlug,
                       repository.slug,
@@ -390,6 +405,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               resolveStorageOwner,
               administersRepository,
               toRepositoryOwnership,
+              storagePathPending,
             ],
           ),
 

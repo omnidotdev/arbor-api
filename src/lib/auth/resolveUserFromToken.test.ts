@@ -199,6 +199,43 @@ describe("resolveUserFromToken", () => {
     expect(attempts[1]?.set).not.toHaveProperty("username");
   });
 
+  test("a changed handle goes through the storage-moving rename, never a refresh", async () => {
+    let refreshed: Record<string, unknown> | undefined;
+    const renames: unknown[][] = [];
+    const existing = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
+            refreshed = set;
+            return { returning: async () => [{ ...user, username: "old" }] };
+          },
+        }),
+      }),
+    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: "idp-renamed",
+        email: "renamed@example.com",
+        preferred_username: "new-handle",
+        azp: TEST_CLIENT,
+      })) as unknown as typeof fetch;
+
+    const resolved = await resolveUserFromToken(
+      "opaque-handle-change",
+      existing,
+      verify(),
+      async (...args) => {
+        renames.push(args);
+        return "new-handle";
+      },
+    );
+
+    expect(refreshed).not.toHaveProperty("username");
+    expect(renames).toEqual([[user.id, "new-handle", "idp-renamed"]]);
+    expect(resolved?.user.username).toBe("new-handle");
+  });
+
   test("does not retry a conflict that is not about the username", async () => {
     let tries = 0;
     const failing = {

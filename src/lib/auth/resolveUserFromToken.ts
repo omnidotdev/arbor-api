@@ -18,6 +18,11 @@ import {
 } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
+import {
+  changeUsername,
+  usernameFallbacks,
+  usernameStandsFor,
+} from "lib/idp/usernameChange";
 
 import type {
   AccessTokenVerifier,
@@ -289,59 +294,68 @@ const isUsernameConflict = (err: unknown): boolean => {
   return code === "23505" && constraint.includes("username");
 };
 
+/** Move an account to a new handle, storage and all; see `changeUsername` */
+type RenameUser = (
+  userId: string,
+  handle: string,
+  identityProviderId: string,
+) => Promise<string | null>;
+
 /**
  * Insert or refresh the user row for a person's claims.
  *
- * Usernames are unique, but Arbor's copy of a handle can lag the identity
- * provider: a row can still hold a handle its owner has since given up, and
- * someone else has claimed. Refusing the sign-in would lock the new holder
- * out for good, so on a username conflict an existing account keeps the
- * username it has, and a new one is created under its handle with a suffix
- * from its own id. Logged (ids only), since it means a handle needs a look
+ * The username is the owner segment of every storage path the account owns,
+ * so a refresh never writes it: a changed handle goes through
+ * `changeUsername`, which moves the storage and keeps the old paths as
+ * redirects. Usernames are unique, but Arbor's copy of a handle can lag the
+ * identity provider: a row can still hold a handle its owner has since given
+ * up, and someone else has claimed. Refusing the sign-in would lock the new
+ * holder out for good, so a new account whose handle is taken is created
+ * under a suffix from its own id, and keeps that suffixed username on later
+ * sign-ins. Logged (ids only), since it means a handle needs a look
  */
-const upsertUser = async (db: UserUpsertDb, insertedUser: InsertUser) => {
+const upsertUser = async (
+  db: UserUpsertDb,
+  insertedUser: InsertUser,
+  rename: RenameUser,
+) => {
   const { identityProviderId, username, ...rest } = insertedUser;
 
-  try {
-    const [user] = await db
-      .insert(userTable)
-      .values(insertedUser)
-      .onConflictDoUpdate({
-        target: userTable.identityProviderId,
-        set: { ...rest, username, updatedAt: new Date().toISOString() },
-      })
-      .returning();
-    return user;
-  } catch (err) {
-    if (!isUsernameConflict(err)) throw err;
-  }
-
-  console.warn(
-    JSON.stringify({
-      type: "username_conflict",
-      identityProviderId,
-      timestamp: new Date().toISOString(),
-    }),
-  );
-
-  for (const fallback of [
-    `${username}-${identityProviderId.slice(0, 8)}`,
-    `${username}-${identityProviderId}`,
+  for (const candidate of [
+    username,
+    ...usernameFallbacks(username, identityProviderId),
   ]) {
+    let user: SelectUser | undefined;
     try {
-      const [user] = await db
+      [user] = await db
         .insert(userTable)
-        .values({ ...insertedUser, username: fallback })
+        .values({ ...insertedUser, username: candidate })
         .onConflictDoUpdate({
           target: userTable.identityProviderId,
-          // The existing row keeps its username
+          // Never the username, see above
           set: { ...rest, updatedAt: new Date().toISOString() },
         })
         .returning();
-      return user;
     } catch (err) {
       if (!isUsernameConflict(err)) throw err;
+      console.warn(
+        JSON.stringify({
+          type: "username_conflict",
+          identityProviderId,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+      continue;
     }
+
+    if (
+      user &&
+      !usernameStandsFor(user.username, username, identityProviderId)
+    ) {
+      const renamed = await rename(user.id, username, identityProviderId);
+      if (renamed) return { ...user, username: renamed };
+    }
+    return user;
   }
 
   return undefined;
@@ -364,6 +378,8 @@ export const resolveUserFromToken = async (
   accessToken: string | null | undefined,
   db: UserUpsertDb = dbPool,
   verify: VerifyAccessToken = verifyArborAccessToken,
+  rename: RenameUser = (userId, handle, identityProviderId) =>
+    changeUsername(dbPool, userId, handle, identityProviderId),
 ): Promise<ResolvedUser | null> => {
   try {
     if (!accessToken) return null;
@@ -380,7 +396,7 @@ export const resolveUserFromToken = async (
 
     const insertedUser = userFromClaims({ ...claims, email: claims.email });
 
-    const user = await upsertUser(db, insertedUser);
+    const user = await upsertUser(db, insertedUser, rename);
 
     if (!user) return null;
 

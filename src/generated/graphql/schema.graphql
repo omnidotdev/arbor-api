@@ -10861,7 +10861,6 @@ input UpdateUserInput {
 """Represents an update to a `User`. Fields that are set will be updated."""
 input UserPatch {
   name: String
-  username: String
   avatarUrl: String
   bio: String
   createdAt: Datetime
@@ -11368,7 +11367,6 @@ Represents an update to a `Repository`. Fields that are set will be updated.
 """
 input RepositoryPatch {
   name: String
-  slug: String
   description: String
   defaultBranch: String
   createdAt: Datetime
