@@ -4,16 +4,9 @@ import { extendSchema } from "postgraphile/utils";
 
 import { repositoryTable } from "lib/db/schema";
 import { repositoryService, resolveStorageOwner } from "lib/git";
+import { isValidRepositorySlug } from "lib/git/pathSegments";
 
 import type { ExecutableStep, FieldArgs } from "postgraphile/grafast";
-
-/**
- * Slugs are used to build the on-disk storage path
- * ({repositoriesPath}/{owner}/{slug}.git), so a slug must be a plain
- * URL-friendly identifier and can never contain a path separator or traversal
- * segment. Validate at the boundary before it ever reaches the filesystem.
- */
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
 
 /** Plan that reads a property off a plain object step */
 const prop =
@@ -124,7 +117,7 @@ const RepositoryRenamePlugin = extendSchema(() => {
 
                 // Validate the slug at the boundary before it reaches the
                 // filesystem
-                if (!SLUG_PATTERN.test(newSlug)) {
+                if (!isValidRepositorySlug(newSlug)) {
                   return { repository: null, error: "Invalid slug" };
                 }
 

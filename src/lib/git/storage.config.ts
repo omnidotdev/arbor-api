@@ -1,11 +1,12 @@
 import { mkdir, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import {
   getArborGitClient,
   getRepositorySizeViaBackend,
   isArborGitEnabled,
 } from "./grpcClient";
+import { InvalidRepositoryPathError, isSafePathSegment } from "./pathSegments";
 import { resolveStorageOwner } from "./storageOwner";
 
 import type { dbPool } from "lib/db/db";
@@ -35,11 +36,38 @@ export const gitStorageConfig = {
 };
 
 /**
+ * The owner directory, checked to sit directly under the base, so no owner
+ * value can address a path outside it
+ */
+const ownerDirectory = (owner: string): string => {
+  if (!isSafePathSegment(owner)) throw new InvalidRepositoryPathError();
+
+  const base = resolve(gitStorageConfig.repositoriesPath);
+  const ownerPath = resolve(base, owner);
+  if (!ownerPath.startsWith(`${base}${sep}`)) {
+    throw new InvalidRepositoryPathError();
+  }
+
+  return ownerPath;
+};
+
+/**
  * Get the filesystem path for a repository.
- * Repositories are stored as bare repos at: {basePath}/{owner}/{repo}.git
+ * Repositories are stored as bare repos at: {basePath}/{owner}/{repo}.git.
+ * Throws `InvalidRepositoryPathError` unless the path stays inside the
+ * owner's directory, so no owner or slug (`..`, `../victim/site`) can make a
+ * delete, rename or init act on another repository's storage
  */
 export function getRepositoryPath(owner: string, repo: string): string {
-  return join(gitStorageConfig.repositoriesPath, owner, `${repo}.git`);
+  const ownerPath = ownerDirectory(owner);
+  if (!isSafePathSegment(repo)) throw new InvalidRepositoryPathError();
+
+  const repoPath = resolve(ownerPath, `${repo}.git`);
+  if (!repoPath.startsWith(`${ownerPath}${sep}`)) {
+    throw new InvalidRepositoryPathError();
+  }
+
+  return repoPath;
 }
 
 /**
@@ -53,8 +81,7 @@ export async function ensureReposDirectory(): Promise<void> {
  * Ensure the owner directory exists.
  */
 export async function ensureOwnerDirectory(owner: string): Promise<void> {
-  const ownerPath = join(gitStorageConfig.repositoriesPath, owner);
-  await mkdir(ownerPath, { recursive: true });
+  await mkdir(ownerDirectory(owner), { recursive: true });
 }
 
 // --- Storage size calculation ---

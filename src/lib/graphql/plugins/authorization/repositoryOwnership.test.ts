@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { repositoryPatchChangesSlug } from "./Repository.plugin";
 import { repositoryPatchChangesOwnership } from "./repositoryOwnership";
+import { userPatchChangesUsername } from "./User.plugin";
 
 describe("repositoryPatchChangesOwnership", () => {
   test("an ordinary edit does not change ownership", () => {
@@ -51,5 +53,29 @@ describe("generated schema", () => {
 
   test("the hidden raw createRepository stays hidden", () => {
     expect(schema).not.toMatch(/^\s+createRepository\(/m);
+  });
+});
+
+describe("repositoryPatchChangesSlug", () => {
+  test("flags a patch naming the slug, whatever its value", () => {
+    for (const slug of ["new-name", "", null, undefined])
+      expect(repositoryPatchChangesSlug({ slug })).toBe(true);
+  });
+
+  test("leaves other patches alone", () => {
+    expect(repositoryPatchChangesSlug({ description: "x" })).toBe(false);
+    expect(repositoryPatchChangesSlug(null)).toBe(false);
+  });
+});
+
+describe("userPatchChangesUsername", () => {
+  test("flags a patch naming the username, whatever its value", () => {
+    for (const username of ["someone", "", null])
+      expect(userPatchChangesUsername({ username })).toBe(true);
+  });
+
+  test("leaves other patches alone", () => {
+    expect(userPatchChangesUsername({ bio: "x" })).toBe(false);
+    expect(userPatchChangesUsername(undefined)).toBe(false);
   });
 });
