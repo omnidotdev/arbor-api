@@ -201,3 +201,54 @@ describe("deleteRepositoryStorageById", () => {
     expect(rmCalls).toHaveLength(0);
   });
 });
+
+describe("repository storage path safety", () => {
+  for (const [owner, repo] of [
+    ["victim", "../other"],
+    ["..", "site"],
+    ["victim/..", "site"],
+    ["victim", "../../etc"],
+    ["victim", "a\\b"],
+    ["", "site"],
+    ["victim", ".."],
+  ] as const) {
+    test(`refuses ${JSON.stringify(`${owner}/${repo}`)} on every storage operation`, async () => {
+      rmCalls.length = 0;
+      renameCalls.length = 0;
+
+      expect(await repositoryService.delete(owner, repo)).toBe(false);
+      expect(await repositoryService.init(owner, repo)).toBe(false);
+      expect(await repositoryService.rename(owner, repo, "fine")).toBe(false);
+      expect(await repositoryService.relocate(owner, repo, "fine")).toBe(false);
+      expect(await repositoryService.exists(owner, repo)).toBe(false);
+
+      // nothing on disk was touched
+      expect(rmCalls).toHaveLength(0);
+      expect(renameCalls).toHaveLength(0);
+    });
+  }
+
+  test("refuses to rename a repository onto a slug outside its owner", async () => {
+    rmCalls.length = 0;
+    renameCalls.length = 0;
+
+    for (const newSlug of ["../victim/site", "..", "a/b", ""]) {
+      expect(await repositoryService.rename("alice", "repo", newSlug)).toBe(
+        false,
+      );
+    }
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("refuses to move a repository to an owner path outside the base", async () => {
+    rmCalls.length = 0;
+    renameCalls.length = 0;
+
+    for (const newOwner of ["..", "../victim", "a/b", ""]) {
+      expect(await repositoryService.relocate("alice", "repo", newOwner)).toBe(
+        false,
+      );
+    }
+    expect(renameCalls).toHaveLength(0);
+  });
+});

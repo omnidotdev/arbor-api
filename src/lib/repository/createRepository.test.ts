@@ -21,6 +21,8 @@ const makeDb = (opts: {
     repositories: { visibility: string }[];
   } | null;
   insertFails?: boolean;
+  /** Username of the repository's owner, its storage path owner */
+  ownerUsername?: string;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
@@ -41,7 +43,7 @@ const makeDb = (opts: {
         findFirst: async () => ({
           id: "repo-1",
           slug: "my-repo",
-          owner: { username: "alice" },
+          owner: { username: opts.ownerUsername ?? "alice" },
           organization: null,
         }),
         // the workspace's private repositories, counted under its lock
@@ -395,5 +397,80 @@ describe("createRepository", () => {
     // without this the row survives with no storage behind it, and the slug
     // stays taken by a repository that can never be cloned
     expect(captured.deleted?.length).toBe(1);
+  });
+
+  describe("storage path safety", () => {
+    for (const slug of [
+      "../victim/site",
+      "..",
+      ".hidden",
+      "a/b",
+      "a\\b",
+      "",
+      "-leading-dash",
+    ]) {
+      test(`refuses the slug ${JSON.stringify(slug)} before writing anything`, async () => {
+        const captured: { values?: Record<string, unknown> } = {};
+        const initialized: string[] = [];
+
+        const result = await createRepository({
+          claimsSource: "identity",
+          observer: { id: "user-1" },
+          organizations: [],
+          input: { ...baseInput, slug },
+          db: makeDb({ captured }),
+          initStorage: async (owner, repoSlug) => {
+            initialized.push(owner, repoSlug);
+            return true;
+          },
+        });
+
+        expect(result.error).toBe("Invalid slug");
+        expect(captured.values).toBeUndefined();
+        expect(initialized).toHaveLength(0);
+      });
+    }
+
+    for (const ownerUsername of ["..", "victim/..", "a\\b"]) {
+      test(`rolls back a repository whose owner ${JSON.stringify(ownerUsername)} is no safe storage path`, async () => {
+        const captured: { deleted?: string[] } = {};
+        const initialized: string[] = [];
+
+        const result = await createRepository({
+          claimsSource: "identity",
+          observer: { id: "user-1" },
+          organizations: [],
+          input: baseInput,
+          db: makeDb({ captured, ownerUsername }),
+          initStorage: async (owner, repoSlug) => {
+            initialized.push(owner, repoSlug);
+            return true;
+          },
+        });
+
+        expect(result.error).toBe("Invalid owner");
+        expect(initialized).toHaveLength(0);
+        expect(captured.deleted).toHaveLength(1);
+      });
+    }
+
+    test("accepts an email address as the owner path", async () => {
+      const initialized: string[] = [];
+
+      const result = await createRepository({
+        claimsSource: "identity",
+        observer: { id: "user-1" },
+        organizations: [],
+        input: baseInput,
+        db: makeDb({ ownerUsername: "someone+tag@example.com" }),
+        initStorage: async (owner, repoSlug) => {
+          initialized.push(owner, repoSlug);
+          return true;
+        },
+      });
+
+      expect(result.error).toBeNull();
+      expect(initialized).toEqual(["someone+tag@example.com", "my-repo"]);
+    });
   });
 });

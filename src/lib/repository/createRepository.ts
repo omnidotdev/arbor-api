@@ -7,6 +7,7 @@ import {
 import { organizationMemberTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService, resolveStorageOwner } from "lib/git";
+import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
 import {
   FEATURE_KEYS,
   billingBypassOrgIds,
@@ -109,6 +110,11 @@ export const createRepository = async ({
     organizationId,
   } = input;
 
+  // The slug builds the storage path ({owner}/{slug}.git), so a slug that is
+  // not a plain identifier (a separator, a traversal segment) is refused
+  // before anything is written
+  if (!isValidRepositorySlug(slug)) return failure("Invalid slug");
+
   if (organizationId) {
     const organization = await db.query.organizationTable.findFirst({
       where: (table, { eq: eqOp }) => eqOp(table.id, organizationId),
@@ -203,7 +209,15 @@ export const createRepository = async ({
   // Storage is keyed by the owning user's username: an organization repository
   // is still addressed as {ownerUsername}/{slug}
   const ownerSlug = await resolveStorageOwner(fullRepository, db);
-  if (!ownerSlug) return failure("Invalid owner");
+  if (!ownerSlug || !isSafePathSegment(ownerSlug)) {
+    // Roll the row back: an owner with no safe storage path can never hold
+    // this repository's storage
+    await db
+      .delete(repositoryTable)
+      .where(eq(repositoryTable.id, repository.id));
+
+    return failure("Invalid owner");
+  }
 
   if (!(await initStorage(ownerSlug, fullRepository.slug))) {
     // Roll the row back rather than leaving a repository that cannot be cloned
