@@ -275,6 +275,80 @@ export const userFromClaims = (
   };
 };
 
+/** Whether a database error is the username's unique index refusing a value */
+const isUsernameConflict = (err: unknown): boolean => {
+  const error = err as {
+    code?: unknown;
+    constraint?: unknown;
+    cause?: { code?: unknown; constraint?: unknown };
+  } | null;
+  const code = error?.code ?? error?.cause?.code;
+  const constraint = String(
+    error?.constraint ?? error?.cause?.constraint ?? "",
+  );
+  return code === "23505" && constraint.includes("username");
+};
+
+/**
+ * The usernames a new account falls back to when another row still holds its
+ * handle, in order: the handle with a short suffix from its identity provider
+ * id, then with the whole id
+ */
+const usernameFallbacks = (handle: string, identityProviderId: string) => [
+  `${handle}-${identityProviderId.slice(0, 8)}`,
+  `${handle}-${identityProviderId}`,
+];
+
+/**
+ * Insert or refresh the user row for a person's claims.
+ *
+ * The username is set once, when the account is first created, and never
+ * rewritten by a sign-in: it is the owner segment of the storage path of
+ * every repository the account owns (`{username}/{slug}`), so changing it
+ * would have to move all of them. If the person's identity provider handle
+ * changes later, Arbor keeps the one it has. Name, email and photo refresh on
+ * every sign-in.
+ *
+ * Usernames are unique, but Arbor's copy of a handle can lag the identity
+ * provider: a row can still hold a handle its owner has since given up, and
+ * someone else has claimed. Refusing the sign-in would lock the new holder
+ * out for good, so a new account whose handle is taken is created under a
+ * suffix from its own id. Logged (ids only), since it means a handle needs a
+ * look
+ */
+const upsertUser = async (db: UserUpsertDb, insertedUser: InsertUser) => {
+  const { identityProviderId, username, ...rest } = insertedUser;
+
+  for (const candidate of [
+    username,
+    ...usernameFallbacks(username, identityProviderId),
+  ]) {
+    try {
+      const [user] = await db
+        .insert(userTable)
+        .values({ ...insertedUser, username: candidate })
+        .onConflictDoUpdate({
+          target: userTable.identityProviderId,
+          // Never the username, see above
+          set: { ...rest, updatedAt: new Date().toISOString() },
+        })
+        .returning();
+      return user;
+    } catch (err) {
+      if (!isUsernameConflict(err)) throw err;
+      console.warn(
+        JSON.stringify({
+          type: "username_conflict",
+          identityProviderId,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+    }
+  }
+
+  return undefined;
+};
+
 /**
  * Resolve an Arbor user (and their organization claims) from a raw access token.
  *
@@ -308,19 +382,7 @@ export const resolveUserFromToken = async (
 
     const insertedUser = userFromClaims({ ...claims, email: claims.email });
 
-    const { identityProviderId, ...rest } = insertedUser;
-
-    const [user] = await db
-      .insert(userTable)
-      .values(insertedUser)
-      .onConflictDoUpdate({
-        target: userTable.identityProviderId,
-        set: {
-          ...rest,
-          updatedAt: new Date().toISOString(),
-        },
-      })
-      .returning();
+    const user = await upsertUser(db, insertedUser);
 
     if (!user) return null;
 
