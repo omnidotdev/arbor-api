@@ -94,6 +94,14 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      repository_storage_task: {
+        tags: {
+          // Git storage work left over from deletions, written and run only
+          // by the server (lib/idp/storageTasks). Which paths existed and what
+          // happened to them is not for any caller to list or change
+          behavior: "-*",
+        },
+      },
       organization_member: {
         tags: {
           // The membership mirror is written only by the server, from a

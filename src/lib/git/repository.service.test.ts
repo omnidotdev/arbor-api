@@ -21,6 +21,8 @@ let renameImpl: (oldPath: string, newPath: string) => Promise<void> =
 
 // Paths that access() should report as existing (target-collision checks)
 const existingPaths = new Set<string>();
+// An error access() throws for every path (a filesystem failure)
+let accessFailure: Error | null = null;
 
 const REPOS_PATH = "/var/lib/arbor/repos";
 const getRepositoryPath = (owner: string, repo: string): string =>
@@ -36,7 +38,9 @@ mock.module("node:fs/promises", () => ({
     return renameImpl(oldPath, newPath);
   },
   access: async (path: string) => {
-    if (!existingPaths.has(path)) throw new Error("ENOENT");
+    if (accessFailure) throw accessFailure;
+    if (!existingPaths.has(path))
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
   },
   // storage.config imports these; they are unused by these tests
   mkdir: async () => {},
@@ -86,6 +90,7 @@ const reset = () => {
   renameCalls.length = 0;
   renameImpl = async () => {};
   existingPaths.clear();
+  accessFailure = null;
 };
 
 beforeEach(reset);
@@ -149,6 +154,96 @@ describe("repositoryService.rename", () => {
 
     expect(ok).toBe(false);
     expect(renameCalls).toHaveLength(1);
+  });
+});
+
+describe("repositoryService.purge", () => {
+  test("removes the repository at its on-disk path, and only there", async () => {
+    await repositoryService.purge("alice", "repo");
+
+    expect(rmCalls).toEqual([
+      {
+        path: getRepositoryPath("alice", "repo"),
+        options: { recursive: true, force: true },
+      },
+    ]);
+  });
+
+  test("throws when the removal fails, so it is retried", async () => {
+    rmImpl = async () => {
+      throw new Error("EIO");
+    };
+
+    await expect(repositoryService.purge("alice", "repo")).rejects.toThrow();
+  });
+});
+
+describe("repositoryService.moveStorage", () => {
+  const from = getRepositoryPath("alice", "site");
+  const to = getRepositoryPath("deleted-1", "site");
+
+  test("moves storage from the old owner path to the new one", async () => {
+    existingPaths.add(from);
+    renameImpl = async () => {
+      existingPaths.delete(from);
+      existingPaths.add(to);
+    };
+
+    expect(
+      await repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).toBe(true);
+    expect(renameCalls).toEqual([{ oldPath: from, newPath: to }]);
+  });
+
+  test("is done already when storage sits at the new path (a retry)", async () => {
+    existingPaths.add(to);
+
+    expect(
+      await repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).toBe(true);
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("has nothing to move when neither path holds storage", async () => {
+    expect(
+      await repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).toBe(false);
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("refuses to clobber when both paths hold storage", async () => {
+    existingPaths.add(from);
+    existingPaths.add(to);
+
+    await expect(
+      repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).rejects.toThrow();
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("throws, never guessing, when the filesystem cannot be read", async () => {
+    accessFailure = Object.assign(new Error("EACCES"), { code: "EACCES" });
+
+    await expect(
+      repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).rejects.toThrow();
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("throws when the move did not land", async () => {
+    existingPaths.add(from);
+
+    await expect(
+      repositoryService.moveStorage("alice", "site", "deleted-1"),
+    ).rejects.toThrow();
+  });
+});
+
+describe("repositoryService.init", () => {
+  test("refuses a path that still holds storage, so no history is inherited", async () => {
+    existingPaths.add(getRepositoryPath("alice", "site"));
+
+    expect(await repositoryService.init("alice", "site")).toBe(false);
   });
 });
 

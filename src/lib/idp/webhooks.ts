@@ -71,6 +71,15 @@ const isId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
 
 /**
+ * An identity provider user id. Gatekeeper user ids are UUIDs, and Arbor
+ * stores them in a uuid column, so anything else would fail the query (and
+ * be retried forever) rather than match nothing
+ */
+const isUserId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+/**
  * IDP webhook receiver.
  * Receives organization and user lifecycle events from the identity provider.
  * A delivery that fails here is answered with an error so Vortex retries it;
@@ -115,7 +124,7 @@ export const createIdpWebhook = ({
         body = null;
       }
 
-      if (!body || typeof body !== "object") {
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
         set.status = 400;
         return { error: "Invalid body" };
       }
@@ -130,7 +139,7 @@ export const createIdpWebhook = ({
             await onOrganizationDeleted(body);
             break;
           case "user.deleted": {
-            if (!isId(body.userId)) {
+            if (!isUserId(body.userId)) {
               set.status = 400;
               return { error: "Invalid userId" };
             }
@@ -146,12 +155,20 @@ export const createIdpWebhook = ({
                 usersDeleted: result.deleted,
                 repositoriesDeleted: result.repositoriesDeleted,
                 workspaceRepositoriesKept: result.workspaceRepositoriesKept,
+                storageDone: result.storageDone,
+                storagePending: result.storagePending,
                 timestamp: new Date().toISOString(),
               }),
             );
             break;
           }
           case "member.removed":
+            // Missing ids are acknowledged and ignored (see
+            // handleMemberRemoved); a user id that is not one is refused
+            if (isId(body.userId) && !isUserId(body.userId)) {
+              set.status = 400;
+              return { error: "Invalid userId" };
+            }
             await onMemberRemoved(body);
             break;
           default:

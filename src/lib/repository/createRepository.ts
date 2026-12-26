@@ -1,16 +1,22 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { organizationMemberTable, repositoryTable } from "lib/db/schema";
+import {
+  organizationMemberTable,
+  repositoryRedirectTable,
+  repositoryTable,
+  userTable,
+} from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService, resolveStorageOwner } from "lib/git";
 import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import { storagePathPending } from "lib/idp/storageTasks";
 import events from "lib/providers";
 import {
   PRIVATE_REPOSITORY_LIMIT_MESSAGE,
@@ -166,6 +172,16 @@ export const createRepository = async ({
   // the workspace's lock, so racing creations (or a make-private, or a move
   // in) cannot together pass the plan
   const repository = await db.transaction(async (tx) => {
+    // Storage at this path that a deletion has not finished removing (or
+    // moving away) would otherwise become the new repository's history
+    const [owner] = await tx
+      .select({ username: userTable.username })
+      .from(userTable)
+      .where(eq(userTable.id, observer.id));
+    if (owner && (await storagePathPending(tx, owner.username, slug))) {
+      return "path_pending" as const;
+    }
+
     if (organizationId && visibility === "private") {
       await lockWorkspacePrivateRepositories(tx, organizationId);
       if (!(await roomForPrivateRepository(tx, organizationId, checkLimit))) {
@@ -185,9 +201,27 @@ export const createRepository = async ({
         organizationId: organizationId || null,
       })
       .returning();
+
+    // A real repository at the path wins over any redirect from it
+    if (row && owner) {
+      await tx
+        .delete(repositoryRedirectTable)
+        .where(
+          and(
+            eq(repositoryRedirectTable.ownerUsername, owner.username),
+            eq(repositoryRedirectTable.slug, slug),
+          ),
+        );
+    }
+
     return row ?? null;
   });
 
+  if (repository === "path_pending") {
+    return failure(
+      "This repository name is not available yet. Try again in a few minutes.",
+    );
+  }
   if (repository === "limit_reached") {
     return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
   }

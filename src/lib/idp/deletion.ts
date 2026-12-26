@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import {
   agentTable,
@@ -8,70 +8,35 @@ import {
   personalAccessTokenTable,
   projectTable,
   repositoryCollaboratorTable,
+  repositoryRedirectTable,
   repositoryTable,
   testerApplicationTable,
   topicTable,
   userTable,
 } from "lib/db/schema";
+import { inDeletionTransaction } from "./deletionTransaction";
+import {
+  defaultStorageTaskDeps,
+  lockRepositories,
+  recordStorageMoves,
+  recordStoragePurges,
+  runStorageTasks,
+} from "./storageTasks";
 
-import type { dbPool } from "lib/db/db";
+import type { Database } from "./deletionTransaction";
+import type { StorageTaskDeps } from "./storageTasks";
 
-type Database = typeof dbPool;
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+export { describeError } from "./deletionTransaction";
 
 /** Display name a deleted account's remaining work is attributed to */
 export const DELETED_USER_NAME = "Deleted user";
 
-/** Transaction attempts when Postgres aborts one to break a deadlock */
-const MAX_TRANSACTION_ATTEMPTS = 3;
-
-/** Postgres error code of a database error, possibly wrapped by Drizzle */
-const errorCode = (err: unknown): string | undefined => {
-  const error = err as { code?: unknown; cause?: { code?: unknown } } | null;
-  const code = error?.code ?? error?.cause?.code;
-  return typeof code === "string" ? code : undefined;
-};
-
 /**
- * What can be logged about an error: its name and code, never its message,
- * which can carry row values
+ * The fixed username of a deleted account's placeholder. Derived from the
+ * row id alone, so it carries nothing about the person (a username can be
+ * their email, see `userFromClaims`) and never collides with a real handle
  */
-export const describeError = (err: unknown) => ({
-  error: err instanceof Error ? err.name : typeof err,
-  code: errorCode(err),
-});
-
-/**
- * Run deletion work in a transaction that cannot silently miss rows.
- *
- * Arbor's tables have row-level security enabled, and today only the table
- * owner (which the internal pool connects as) bypasses it, since no table is
- * set to FORCE. A delete run as a constrained role, or after a table is
- * forced, would match only the rows its policies show and report success.
- * `row_security = off` makes Postgres raise instead whenever a policy would
- * apply, so that case fails loudly and the delivery is retried, rather than
- * leaving data behind.
- *
- * A deadlock against a concurrent deletion is retried here; the work is
- * idempotent
- */
-const inDeletionTransaction = async <T>(
-  db: Database,
-  work: (tx: Transaction) => Promise<T>,
-): Promise<T> => {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await db.transaction(async (tx) => {
-        await tx.execute(sql`set local row_security = off`);
-        return work(tx);
-      });
-    } catch (err) {
-      const code = errorCode(err);
-      const retryable = code === "40P01" || code === "40001";
-      if (!retryable || attempt >= MAX_TRANSACTION_ATTEMPTS) throw err;
-    }
-  }
-};
+export const placeholderUsername = (userId: string) => `deleted-${userId}`;
 
 /** What an account deletion removed */
 export interface UserDeletionResult {
@@ -81,6 +46,10 @@ export interface UserDeletionResult {
   repositoriesDeleted: number;
   /** Workspace repositories the account created, kept for their workspace */
   workspaceRepositoriesKept: number;
+  /** Storage tasks (removals and moves) finished already */
+  storageDone: number;
+  /** Storage tasks the sweep still has to finish */
+  storagePending: number;
 }
 
 /**
@@ -92,27 +61,37 @@ export interface UserDeletionResult {
  * created, in team workspaces too. So the row is kept as an anonymous
  * placeholder instead: its name, email, avatar and bio are cleared, its
  * identity provider id is replaced (so no sign-in or token resolves to it
- * again), and the username is replaced too unless it is still the storage
- * and clone path (`{username}/{slug}`) of a workspace repository.
+ * again), and its username becomes `deleted-<id>`, which frees the handle for
+ * whoever claims it next.
+ *
+ * A workspace repository's storage and clone path is `{username}/{slug}`, so
+ * each one the person created moves to `deleted-<id>/{slug}`, and its old
+ * path is kept as a redirect, so clones, remotes and build read tokens keep
+ * working (unless the old username is an email address, which is not kept). A repository someone creates at that path later wins over the
+ * redirect. The storage moves after commit and is retried until done (see
+ * `lib/idp/storageTasks`).
  *
  * Removed with the account: what belonged to the person alone, that is
- * repositories, projects, agents and topics outside any workspace, their
- * access tokens, workspace memberships, collaborator grants and beta tester
- * applications. Kept, attributed to the placeholder: workspace repositories
- * and projects they created, and the pull requests, reviews and comments they
- * wrote there. Their personal workspace's content goes when the identity
- * provider deletes that workspace (`organization.deleted`).
+ * repositories (with their git storage and search documents), projects,
+ * agents and topics outside any workspace, their access tokens, workspace
+ * memberships, collaborator grants and beta tester applications. Kept,
+ * attributed to the placeholder: workspace repositories and projects they
+ * created, and the pull requests, reviews and comments they wrote there.
+ * Their personal workspace's content goes when the identity provider deletes
+ * that workspace (`organization.deleted`).
  *
  * Idempotent: the identity provider can deliver `user.deleted` twice, and a
- * second delivery finds no account with that identity
+ * second delivery finds no account with that identity (or, if a sign-in
+ * re-created one in between, removes that one the same way)
  * @param db - Database to delete from
  * @param identityProviderId - Identity provider user id
  */
 export const deleteUserByIdentity = async (
   db: Database,
   identityProviderId: string,
-): Promise<UserDeletionResult> =>
-  inDeletionTransaction(db, async (tx) => {
+  deps: StorageTaskDeps = defaultStorageTaskDeps,
+): Promise<UserDeletionResult> => {
+  const result = await inDeletionTransaction(db, async (tx) => {
     // Lock order: the user, then their repositories, as every deletion takes
     // them
     const [user] = await tx
@@ -124,19 +103,63 @@ export const deleteUserByIdentity = async (
     if (!user)
       return {
         deleted: 0,
+        repositoryIds: [] as string[],
         repositoriesDeleted: 0,
         workspaceRepositoriesKept: 0,
       };
 
-    const personal = await tx
-      .delete(repositoryTable)
-      .where(
-        and(
-          eq(repositoryTable.ownerId, user.id),
-          isNull(repositoryTable.organizationId),
+    const placeholder = placeholderUsername(user.id);
+    const owned = await lockRepositories(
+      tx,
+      eq(repositoryTable.ownerId, user.id),
+    );
+    const personal = owned.filter(({ organizationId }) => !organizationId);
+    const kept = owned.filter(({ organizationId }) => organizationId);
+
+    // Personal repositories go, their storage after commit
+    await recordStoragePurges(tx, personal);
+    if (personal.length > 0)
+      await tx.delete(repositoryTable).where(
+        inArray(
+          repositoryTable.id,
+          personal.map(({ repositoryId }) => repositoryId),
         ),
-      )
-      .returning({ id: repositoryTable.id });
+      );
+
+    // Workspace repositories move to the placeholder's path, the old path
+    // kept as a redirect. Not when the old username is an email address:
+    // keeping it would keep the person's email, so those clone URLs stop
+    // working (a product that calls the workspace repository path again,
+    // as Keystone does on every publish, is handed the new one)
+    const moving = kept.filter(
+      ({ storageOwner }) => storageOwner !== placeholder,
+    );
+    await recordStorageMoves(tx, moving, placeholder);
+    const redirected = moving.filter(
+      ({ storageOwner }) => !storageOwner.includes("@"),
+    );
+    for (const {
+      repositoryId,
+      slug,
+      storageOwner,
+      organizationId,
+    } of redirected) {
+      await tx
+        .insert(repositoryRedirectTable)
+        .values({
+          ownerUsername: storageOwner,
+          slug,
+          organizationId,
+          repositoryId,
+        })
+        .onConflictDoUpdate({
+          target: [
+            repositoryRedirectTable.ownerUsername,
+            repositoryRedirectTable.slug,
+          ],
+          set: { repositoryId, organizationId },
+        });
+    }
 
     await tx
       .delete(projectTable)
@@ -169,29 +192,34 @@ export const deleteUserByIdentity = async (
       .delete(testerApplicationTable)
       .where(eq(testerApplicationTable.userId, user.id));
 
-    const kept = await tx
-      .select({ id: repositoryTable.id })
-      .from(repositoryTable)
-      .where(eq(repositoryTable.ownerId, user.id));
-
     await tx
       .update(userTable)
       .set({
         identityProviderId: randomUUID(),
         name: DELETED_USER_NAME,
-        email: `deleted-${user.id}@users.invalid`,
+        username: placeholder,
+        email: `${placeholder}@users.invalid`,
         avatarUrl: null,
         bio: null,
-        // The username is the storage path of the workspace repositories it
-        // still owns, so it can only go when there are none
-        ...(kept.length === 0 ? { username: `deleted-${user.id}` } : {}),
         updatedAt: new Date().toISOString(),
       })
       .where(eq(userTable.id, user.id));
 
     return {
       deleted: 1,
+      repositoryIds: owned.map(({ repositoryId }) => repositoryId),
       repositoriesDeleted: personal.length,
       workspaceRepositoriesKept: kept.length,
     };
   });
+
+  const storage = await runStorageTasks(db, result.repositoryIds, deps);
+
+  return {
+    deleted: result.deleted,
+    repositoriesDeleted: result.repositoriesDeleted,
+    workspaceRepositoriesKept: result.workspaceRepositoriesKept,
+    storageDone: storage.done,
+    storagePending: storage.pending,
+  };
+};

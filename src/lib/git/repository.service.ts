@@ -11,8 +11,11 @@ import {
   getRepositoryInfoViaBackend,
   initRepositoryViaBackend,
   isArborGitEnabled,
+  purgeRepositoryViaBackend,
+  relocateRepositoryStrictViaBackend,
   relocateRepositoryViaBackend,
   renameRepositoryViaBackend,
+  repositoryExistsStrictViaBackend,
   repositoryExistsViaBackend,
 } from "./grpcClient";
 import {
@@ -43,6 +46,20 @@ export const repositoryService = {
     }
 
     const dir = getRepositoryPath(owner, repo);
+
+    // Never initialize over storage already at the path: the bare-repository
+    // init would keep it, and a new repository would inherit another one's
+    // history (storage a deletion has not finished removing, or moving). The
+    // backend refuses the same way
+    const taken = await access(dir)
+      .then(() => true)
+      .catch(() => false);
+    if (taken) {
+      console.error(
+        `[Git] Refused to init repository ${owner}/${repo}: storage already exists at the path`,
+      );
+      return false;
+    }
 
     try {
       // Ensure owner directory exists
@@ -104,6 +121,88 @@ export const repositoryService = {
       );
       return false;
     }
+  },
+
+  /**
+   * Make sure a repository's storage is gone. Unlike {@link delete} this
+   * throws when the removal fails, and succeeds when there is nothing to
+   * remove, so a caller can retry it until it resolves (see
+   * `lib/idp/storageTasks`)
+   */
+  async purge(owner: string, repo: string): Promise<void> {
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      await purgeRepositoryViaBackend(client, owner, repo);
+      return;
+    }
+
+    await rm(getRepositoryPath(owner, repo), { recursive: true, force: true });
+  },
+
+  /**
+   * Whether there is storage at a path. Throws when that cannot be told
+   * (backend unreachable, filesystem error), never guessing "not there"
+   */
+  async existsStrict(owner: string, repo: string): Promise<boolean> {
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      return repositoryExistsStrictViaBackend(client, owner, repo);
+    }
+
+    try {
+      await access(getRepositoryPath(owner, repo));
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") return false;
+      throw error;
+    }
+  },
+
+  /**
+   * Make sure a repository's storage is at `{newOwner}/{slug}.git`, moving it
+   * from `{owner}/{slug}.git` when it is still there. Safe to repeat: storage
+   * already at the new path (and gone from the old one) counts as moved, and
+   * a repository that never had storage has nothing to move. Throws when the
+   * move fails or both paths hold storage, so it is retried rather than
+   * clobbering either
+   * @returns Whether storage now sits at the new path
+   */
+  async moveStorage(
+    owner: string,
+    slug: string,
+    newOwner: string,
+  ): Promise<boolean> {
+    if (owner === newOwner) return this.existsStrict(owner, slug);
+
+    const atSource = await this.existsStrict(owner, slug);
+    const atTarget = await this.existsStrict(newOwner, slug);
+
+    if (!atSource) return atTarget;
+    if (atTarget) {
+      throw new Error("Storage exists at both the old and the new path");
+    }
+
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      await relocateRepositoryStrictViaBackend(client, owner, slug, newOwner);
+    } else {
+      await ensureOwnerDirectory(newOwner);
+      await rename(
+        getRepositoryPath(owner, slug),
+        getRepositoryPath(newOwner, slug),
+      );
+    }
+
+    // A backend that predates owner moves renames in place instead, so
+    // confirm where the storage is now
+    if (
+      !(await this.existsStrict(newOwner, slug)) ||
+      (await this.existsStrict(owner, slug))
+    ) {
+      throw new Error("Storage did not move to the new path");
+    }
+
+    return true;
   },
 
   /**

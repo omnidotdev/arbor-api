@@ -53,6 +53,10 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
+import {
+  startRepositoryStorageTaskSweep,
+  sweepRepositoryStorageTasks,
+} from "lib/idp/storageTasks";
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
@@ -332,6 +336,10 @@ startRepositoryReadTokenSweep(
     (await sweepExpiredProductTokens(dbPool)),
 );
 startStaleMembershipSweep();
+
+// Finish git storage work left over from deletions (removing a deleted
+// repository's storage, moving a deleted account's workspace repositories)
+startRepositoryStorageTaskSweep(() => sweepRepositoryStorageTasks(dbPool));
 
 // Initialize search indexes if search is enabled
 if (search) {
