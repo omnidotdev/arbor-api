@@ -126,9 +126,10 @@ const makeDb = (world: World) => {
           from: () => ({
             where: () => ({
               for: async () =>
-                world.repositories
-                  .slice(0, 1)
-                  .map((r) => ({ visibility: r.visibility })),
+                world.repositories.slice(0, 1).map((r) => ({
+                  visibility: r.visibility,
+                  storageKey: r.storageKey,
+                })),
             }),
           }),
         }),
