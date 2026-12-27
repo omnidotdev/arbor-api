@@ -54,7 +54,7 @@ mock.module("lib/git", () => ({
   ...realGit,
   canReadRepository: async () => true,
   canWriteRepository: async () => state.canWrite,
-  resolveStorageOwner: async () => "acme",
+  storageKeyFor: async () => ({ owner: "acme", name: "repo" }),
   repositoryService: {},
   gitService: { resolveRef: async () => HEAD },
 }));
@@ -116,6 +116,8 @@ mock.module("lib/db/db", () => ({
           updatedAt: "2026-12-16T00:00:00.000Z",
           stack: { baseBranch: "master" },
           repository: {
+            id: REPO_ID,
+            storageKey: null,
             slug: "site",
             ownerId: "owner-1",
             organizationId: null,

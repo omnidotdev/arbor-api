@@ -5,7 +5,7 @@ import {
   standingWrites,
 } from "lib/auth/repositoryAuthority";
 import { projectRepositoryTable } from "lib/db/schema";
-import { gitService, resolveStorageOwner } from "lib/git";
+import { gitService, storageKeyFor } from "lib/git";
 import {
   parseProjectDescriptor,
   resolveDescriptorProjectIds,
@@ -71,14 +71,12 @@ export const reconcileProjectMembership = async (args: {
   });
   if (!repository) throw new Error("Repository not found");
 
-  // Storage is keyed by the owning user's username, for organization
-  // repositories too
-  const ownerSlug = await resolveStorageOwner(repository, db);
-  if (!ownerSlug) return { linkedProjects: 0, error: null };
+  const storage = await storageKeyFor(repository, db);
+  if (!storage) return { linkedProjects: 0, error: null };
 
   const content = await gitService.getFileContent(
-    ownerSlug,
-    repository.slug,
+    storage.owner,
+    storage.name,
     repository.defaultBranch,
     DESCRIPTOR_PATH,
   );

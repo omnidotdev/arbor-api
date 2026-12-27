@@ -24,6 +24,7 @@ import {
   receivePack,
   resolveRepositoryRedirect,
   resolveRepositorySummary,
+  storageKeyWithOwner,
   uploadPack,
 } from "lib/git";
 import {
@@ -44,7 +45,11 @@ import {
 } from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
 
-import type { AuthenticatedGitCaller } from "lib/git";
+import type {
+  AuthenticatedGitCaller,
+  LocatedRepository,
+  StorageKey,
+} from "lib/git";
 
 /** WWW-Authenticate header value prompting the git CLI for credentials */
 const GIT_AUTH_REALM = 'Basic realm="Arbor"';
@@ -65,7 +70,9 @@ interface GitSet {
 type ReadGate =
   | {
       authorized: true;
-      repository: Awaited<ReturnType<typeof resolveRepositorySummary>>;
+      repository: LocatedRepository;
+      /** Where the repository's git storage lives */
+      storage: StorageKey;
     }
   | { authorized: false; body: { error: string } };
 
@@ -150,7 +157,13 @@ const gateRead = async (
     return { authorized: false, body: NOT_FOUND };
   }
 
-  return { authorized: true, repository };
+  const storage = storageKeyWithOwner(repository, repository.owner.username);
+  if (!storage) {
+    set.status = 404;
+    return { authorized: false, body: NOT_FOUND };
+  }
+
+  return { authorized: true, repository, storage };
 };
 
 /**
@@ -159,9 +172,9 @@ const gateRead = async (
 type WriteGate =
   | {
       authorized: true;
-      repository: NonNullable<
-        Awaited<ReturnType<typeof resolveRepositorySummary>>
-      >;
+      repository: LocatedRepository;
+      /** Where the repository's git storage lives */
+      storage: StorageKey;
       /** The authenticated caller, carried so the push can read its scope bounds */
       caller: AuthenticatedGitCaller;
     }
@@ -232,7 +245,13 @@ const gateWrite = async (
     };
   }
 
-  return { authorized: true, repository, caller };
+  const storage = storageKeyWithOwner(repository, repository.owner.username);
+  if (!storage) {
+    set.status = 404;
+    return { authorized: false, body: NOT_FOUND };
+  }
+
+  return { authorized: true, repository, storage, caller };
 };
 
 /**
@@ -275,8 +294,12 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const branches = await gitService.listBranches(owner, repo);
+      const branches = await gitService.listBranches(
+        storage.owner,
+        storage.name,
+      );
       return branches;
     },
     {
@@ -301,11 +324,17 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const commits = await gitService.getLog(owner, repo, ref, {
-        depth: limit,
-        skip,
-      });
+      const commits = await gitService.getLog(
+        storage.owner,
+        storage.name,
+        ref,
+        {
+          depth: limit,
+          skip,
+        },
+      );
 
       return commits;
     },
@@ -334,8 +363,14 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const tree = await gitService.getTree(owner, repo, ref, "");
+      const tree = await gitService.getTree(
+        storage.owner,
+        storage.name,
+        ref,
+        "",
+      );
       return tree;
     },
     {
@@ -355,8 +390,14 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const tree = await gitService.getTree(owner, repo, ref, path);
+      const tree = await gitService.getTree(
+        storage.owner,
+        storage.name,
+        ref,
+        path,
+      );
       return tree;
     },
     {
@@ -381,8 +422,14 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const commits = await gitService.getTreeLastCommits(owner, repo, ref, "");
+      const commits = await gitService.getTreeLastCommits(
+        storage.owner,
+        storage.name,
+        ref,
+        "",
+      );
       return commits;
     },
     {
@@ -402,10 +449,11 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
       const commits = await gitService.getTreeLastCommits(
-        owner,
-        repo,
+        storage.owner,
+        storage.name,
         ref,
         path,
       );
@@ -438,9 +486,20 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const content = await gitService.getFileContent(owner, repo, ref, path);
-      const raw = await gitService.getFileRaw(owner, repo, ref, path);
+      const content = await gitService.getFileContent(
+        storage.owner,
+        storage.name,
+        ref,
+        path,
+      );
+      const raw = await gitService.getFileRaw(
+        storage.owner,
+        storage.name,
+        ref,
+        path,
+      );
 
       if (content === null && raw === null) {
         set.status = 404;
@@ -482,6 +541,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       const gate = await gateRead(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
       // Resolve `ref` as a commit ref plus path first; fall back to treating it
       // as a blob oid directly (diff image bytes are addressed by blob oid, and
@@ -489,8 +549,13 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       let content: Uint8Array | null;
       try {
         content =
-          (await gitService.getFileRaw(owner, repo, ref, path)) ??
-          (await gitService.getBlobRawByOid(owner, repo, ref));
+          (await gitService.getFileRaw(
+            storage.owner,
+            storage.name,
+            ref,
+            path,
+          )) ??
+          (await gitService.getBlobRawByOid(storage.owner, storage.name, ref));
       } catch (error) {
         // The git backend could not answer: fail rather than 404 a file that
         // may exist, without leaking the backend error
@@ -551,18 +616,15 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       // git-receive-pack advertisement precedes a push, so it requires write
       // access; git-upload-pack advertisement precedes a fetch/clone (read)
-      if (service === "git-receive-pack") {
-        const gate = await gateWrite(owner, repo, request, set);
-        if (!gate.authorized) return gate.body;
-      } else {
-        // smart-HTTP transport: challenge so the git CLI sends credentials
-        const gate = await gateRead(owner, repo, request, set, {
-          challenge: true,
-        });
-        if (!gate.authorized) return gate.body;
-      }
+      const gate =
+        service === "git-receive-pack"
+          ? await gateWrite(owner, repo, request, set)
+          : // smart-HTTP transport: challenge so the git CLI sends credentials
+            await gateRead(owner, repo, request, set, { challenge: true });
+      if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
-      const result = await advertiseRefs(owner, repo, service);
+      const result = await advertiseRefs(storage.owner, storage.name, service);
 
       if (!result.success) {
         set.status = 500;
@@ -600,6 +662,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
         challenge: true,
       });
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
       // A fetch negotiation is small; refuse an oversized one before or while
       // reading it rather than buffering whatever the client sends
@@ -616,7 +679,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
         set.status = 413;
         return { error: "Request too large" };
       }
-      const result = await uploadPack(owner, repo, body);
+      const result = await uploadPack(storage.owner, storage.name, body);
 
       if (!result.success) {
         set.status = 500;
@@ -655,6 +718,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       // Write authorization runs BEFORE the storage-limit check
       const gate = await gateWrite(owner, repo, request, set);
       if (!gate.authorized) return gate.body;
+      const { storage } = gate;
 
       const repository = gate.repository;
 
@@ -663,7 +727,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       // push is refused rather than let through unchecked
       let repoBytes: number;
       try {
-        repoBytes = await getRepositorySize(owner, repo);
+        repoBytes = await getRepositorySize(repository.id, storage);
       } catch (error) {
         console.error("[git] repository size check failed:", error);
         set.status = 503;
@@ -741,13 +805,13 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       // The default branch tip before the push, to detect whether this push
       // advanced it (HEAD resolves through the default branch to a commit)
       const headBefore = await gitService
-        .getHead(owner, repo)
+        .getHead(storage.owner, storage.name)
         .catch(() => null);
 
       const body = cappedBody(request, maxPushBytes);
       const result = await receivePack(
-        owner,
-        repo,
+        storage.owner,
+        storage.name,
         body.chunks,
         bounds,
         gate.caller.user.id,
@@ -756,7 +820,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
 
       if (body.exceeded) {
         // A refused push still may have left a partial (quarantined) write
-        invalidateRepositorySizeCache(owner, repo);
+        invalidateRepositorySizeCache(repository.id);
         set.status = 413;
         return { error: "Push is too large" };
       }
@@ -767,13 +831,15 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       }
 
       // Invalidate size cache after successful push
-      invalidateRepositorySizeCache(owner, repo);
+      invalidateRepositorySizeCache(repository.id);
 
       // Keep the graph self-maintaining: when a push advances the default
       // branch, re-scan the repository's manifests and its project descriptor.
       // Both are best-effort and fire-and-forget, so they never delay or fail
       // the push, and each re-checks write access
-      const headAfter = await gitService.getHead(owner, repo).catch(() => null);
+      const headAfter = await gitService
+        .getHead(storage.owner, storage.name)
+        .catch(() => null);
       const advancedDefaultBranch = Boolean(
         headAfter && headAfter !== headBefore,
       );

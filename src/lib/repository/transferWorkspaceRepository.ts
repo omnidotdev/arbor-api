@@ -13,6 +13,7 @@ import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
+import type { StorageKeyRepository } from "lib/git";
 
 /**
  * Transfer a workspace repository to another workspace, for a first-party
@@ -28,9 +29,8 @@ import type { SelectUser } from "lib/db/schema";
  * The repository keeps its id, history, collaborators and the product's
  * grant. Its organization becomes the target, and its owner the transferring
  * member: the first publisher may not belong to the target workspace and must
- * not keep owner rights over its repository. A new owner changes the storage
- * and clone path (`{owner}/{slug}`), so the bare repository moves on disk
- * (history and all) and the old path is kept as a redirect, so existing clone
+ * not keep owner rights over its repository. A new owner changes the clone path
+ * (`{owner}/{slug}`), and the old path is kept as a redirect, so existing clone
  * URLs and remotes keep working.
  *
  * Idempotent: a repository already in the target workspace (and granted to
@@ -83,7 +83,7 @@ export interface TransferWorkspaceRepositoryArgs {
   /** Seam for tests; defaults to the target plan's storage limit */
   checkStorage?: (
     organizationId: string,
-    repository: { ownerUsername: string; slug: string },
+    repository: StorageKeyRepository,
   ) => Promise<boolean>;
 }
 
@@ -250,6 +250,7 @@ export const transferWorkspaceRepository = async ({
       ownerId: repository.ownerId,
       visibility: repository.visibility,
       ownerUsername: repository.owner?.username ?? null,
+      storageKey: repository.storageKey,
     },
     member: { id: member.user.id, username: member.user.username ?? null },
     memberships: target

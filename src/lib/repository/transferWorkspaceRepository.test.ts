@@ -143,6 +143,7 @@ const makeDb = (world: World) => {
 const site = (overrides: Row = {}): Row => ({
   id: "repo-1",
   slug: "site-x",
+  storageKey: null,
   ownerId: "user-alice",
   organizationId: "org-a",
   visibility: "public",

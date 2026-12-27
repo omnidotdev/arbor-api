@@ -19,6 +19,7 @@ import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
+import type { StorageKeyRepository } from "lib/git";
 import type { MoveRepositoryResult } from "./moveRepository";
 
 /**
@@ -58,7 +59,7 @@ export interface TransferRepositoryArgs {
   /** Seam for tests; defaults to the target plan's storage limit */
   checkStorage?: (
     organizationId: string,
-    repository: { ownerUsername: string; slug: string },
+    repository: StorageKeyRepository,
   ) => Promise<boolean>;
 }
 
@@ -140,6 +141,7 @@ export const transferRepository = async ({
       ownerId: repository.ownerId,
       visibility: repository.visibility,
       ownerUsername: repository.owner?.username ?? null,
+      storageKey: repository.storageKey,
     },
     member: { id: observer.id, username: observer.username ?? null },
     memberships: target

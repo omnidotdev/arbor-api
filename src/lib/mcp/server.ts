@@ -20,7 +20,7 @@ import {
   repositoryBlastRadius,
 } from "lib/dependencies";
 import { isWithinLimit } from "lib/entitlements";
-import { gitService, resolveStorageOwner } from "lib/git";
+import { gitService, storageKeyFor, storageKeyWithOwner } from "lib/git";
 import {
   CommitFilesError,
   MAX_COMMIT_FILES,
@@ -357,8 +357,13 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ owner, repo }) => {
       const gate = await gateRead(caller, owner, repo);
       if (!gate) return errorResult(NOT_FOUND_MESSAGE);
+      const storage = storageKeyWithOwner(gate, gate.owner.username);
+      if (!storage) return errorResult(NOT_FOUND_MESSAGE);
 
-      const branches = await gitService.listBranches(owner, repo);
+      const branches = await gitService.listBranches(
+        storage.owner,
+        storage.name,
+      );
       return jsonResult({ branches, count: branches.length });
     },
   );
@@ -383,8 +388,15 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ owner, repo, ref, path }) => {
       const gate = await gateRead(caller, owner, repo);
       if (!gate) return errorResult(NOT_FOUND_MESSAGE);
+      const storage = storageKeyWithOwner(gate, gate.owner.username);
+      if (!storage) return errorResult(NOT_FOUND_MESSAGE);
 
-      const entries = await gitService.getTree(owner, repo, ref, path ?? "");
+      const entries = await gitService.getTree(
+        storage.owner,
+        storage.name,
+        ref,
+        path ?? "",
+      );
       return jsonResult({
         path: path ?? "",
         ref,
@@ -411,9 +423,21 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ owner, repo, ref, path }) => {
       const gate = await gateRead(caller, owner, repo);
       if (!gate) return errorResult(NOT_FOUND_MESSAGE);
+      const storage = storageKeyWithOwner(gate, gate.owner.username);
+      if (!storage) return errorResult(NOT_FOUND_MESSAGE);
 
-      const content = await gitService.getFileContent(owner, repo, ref, path);
-      const raw = await gitService.getFileRaw(owner, repo, ref, path);
+      const content = await gitService.getFileContent(
+        storage.owner,
+        storage.name,
+        ref,
+        path,
+      );
+      const raw = await gitService.getFileRaw(
+        storage.owner,
+        storage.name,
+        ref,
+        path,
+      );
 
       if (content === null && raw === null) {
         return errorResult("File not found");
@@ -452,6 +476,8 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ owner, repo, ref }) => {
       const gate = await gateRead(caller, owner, repo);
       if (!gate) return errorResult(NOT_FOUND_MESSAGE);
+      const storage = storageKeyWithOwner(gate, gate.owner.username);
+      if (!storage) return errorResult(NOT_FOUND_MESSAGE);
 
       const repository = await dbPool.query.repositoryTable.findFirst({
         where: (table, { eq: eqOp }) => eqOp(table.id, gate.id),
@@ -461,8 +487,8 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
       const resolvedRef = ref ?? repository.defaultBranch;
       const content = await gitService.getFileContent(
-        owner,
-        repo,
+        storage.owner,
+        storage.name,
         resolvedRef,
         AGENT_INSTRUCTIONS_PATH,
       );
@@ -838,6 +864,8 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
     async ({ owner, repo, title, sourceBranch, targetBranch, description }) => {
       const gate = await gateWrite(caller, owner, repo);
       if (!gate) return errorResult(NOT_WRITABLE_MESSAGE);
+      const storage = storageKeyWithOwner(gate, gate.owner.username);
+      if (!storage) return errorResult(NOT_WRITABLE_MESSAGE);
 
       if (sourceBranch === targetBranch) {
         return errorResult("Source and target branches must differ");
@@ -851,7 +879,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
       // Validate both branches exist before creating the record, so a pull
       // request never references a branch that is not there
-      const branches = await gitService.listBranches(owner, repo);
+      const branches = await gitService.listBranches(
+        storage.owner,
+        storage.name,
+      );
       const branchNames = new Set(branches.map((branch) => branch.name));
       if (!branchNames.has(sourceBranch)) {
         return errorResult("Source branch not found");
@@ -1322,6 +1353,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
       const repository = await gateWrite(caller, owner, repo);
       if (!repository) return errorResult(NOT_WRITABLE_MESSAGE);
+      const storage = storageKeyWithOwner(
+        repository,
+        repository.owner.username,
+      );
+      if (!storage) return errorResult(NOT_WRITABLE_MESSAGE);
 
       // The same ref boundary a push meets in the pre-receive hook
       const gate = await gateRefWrite(
@@ -1362,7 +1398,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         0,
       );
       try {
-        const repoBytes = await getRepositorySize(owner, repo);
+        const repoBytes = await getRepositorySize(gate.id, storage);
         if (
           repoBytes >= gitStorageConfig.maxRepoSize ||
           addedBytes >
@@ -1398,11 +1434,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         ? `${message.trimEnd()}\n\nArbor-Agent: ${caller.agent.slug}`
         : message;
       const headBefore = await gitService
-        .getHead(owner, repo)
+        .getHead(storage.owner, storage.name)
         .catch(() => null);
 
       try {
-        const result = await commitFiles(owner, repo, {
+        const result = await commitFiles(storage.owner, storage.name, {
           branch,
           parentOid: (expectedHeadSha ?? baseSha) as string,
           expectedRefOid: expectedHeadSha ?? null,
@@ -1424,7 +1460,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           return jsonResult({ sha: null, branch, unchanged: true });
 
         const headAfter = await gitService
-          .getHead(owner, repo)
+          .getHead(storage.owner, storage.name)
           .catch(() => null);
         events
           .emit({
@@ -1453,7 +1489,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       } finally {
         // Whatever the outcome: a failed or refused commit may still have
         // written objects, and the next storage check must see them
-        invalidateRepositorySizeCache(owner, repo);
+        invalidateRepositorySizeCache(gate.id);
       }
     },
   );
@@ -1490,7 +1526,13 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           with: {
             stack: { columns: { baseBranch: true } },
             repository: {
-              columns: { slug: true, ownerId: true, organizationId: true },
+              columns: {
+                id: true,
+                slug: true,
+                ownerId: true,
+                organizationId: true,
+                storageKey: true,
+              },
             },
           },
         });
@@ -1524,11 +1566,11 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             },
             db: dbPool,
             resolveBranchTip: async (branch) => {
-              const owner = await resolveStorageOwner(repository, dbPool);
-              return owner
+              const storage = await storageKeyFor(repository, dbPool);
+              return storage
                 ? gitService.resolveRef(
-                    owner,
-                    repository.slug,
+                    storage.owner,
+                    storage.name,
                     `refs/heads/${branch}`,
                   )
                 : null;

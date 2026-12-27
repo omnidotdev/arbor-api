@@ -66,7 +66,11 @@ const { deleteRepositoryStorageById, repositoryService } = await import(
   "./repository.service"
 );
 
+const REPO_ID = "0b0f7d5e-3c1a-4c53-9a55-0d8f7a3b2c1d";
+
 type RepoRow = {
+  id: string;
+  storageKey: string | null;
   slug: string;
   owner: { username: string } | null;
 } | null;
@@ -154,7 +158,12 @@ describe("repositoryService.rename", () => {
 
 describe("deleteRepositoryStorageById", () => {
   test("removes storage under the owning user's username", async () => {
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
 
     await deleteRepositoryStorageById("r1", db);
 
@@ -165,12 +174,31 @@ describe("deleteRepositoryStorageById", () => {
   test("removes org-owned storage under the owner username, not the org", async () => {
     // Organization identity lives in the IDP; org repos are still stored on
     // disk under the owning user's username
-    const db = makeDb({ slug: "api", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "api",
+      owner: { username: "alice" },
+    });
 
     await deleteRepositoryStorageById("r2", db);
 
     expect(rmCalls).toHaveLength(1);
     expect(rmCalls[0]?.path).toBe(getRepositoryPath("alice", "api"));
+  });
+
+  test("removes storage kept under the repository's id, not at its owner path", async () => {
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: REPO_ID,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
+
+    await deleteRepositoryStorageById(REPO_ID, db);
+
+    expect(rmCalls).toHaveLength(1);
+    expect(rmCalls[0]?.path).toBe(getRepositoryPath("_id", REPO_ID));
   });
 
   test("is a no-op when the repository row cannot be resolved", async () => {
@@ -185,7 +213,12 @@ describe("deleteRepositoryStorageById", () => {
     rmImpl = async () => {
       throw new Error("EACCES");
     };
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
 
     await expect(
       deleteRepositoryStorageById("r1", db),
@@ -194,7 +227,12 @@ describe("deleteRepositoryStorageById", () => {
   });
 
   test("is a no-op for a blank row id", async () => {
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
 
     await deleteRepositoryStorageById("", db);
 

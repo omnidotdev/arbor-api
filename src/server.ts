@@ -251,10 +251,10 @@ const app = new Elysia({
       serviceKey: accountExportServiceKey,
       db: dbPool,
       gitBaseUrl,
-      listRefs: async (owner, slug) => {
+      listRefs: async ({ owner, name }) => {
         const [branches, tags] = await Promise.all([
-          gitService.listBranches(owner, slug),
-          gitService.listTags(owner, slug),
+          gitService.listBranches(owner, name),
+          gitService.listTags(owner, name),
         ]);
         return { branches, tags };
       },

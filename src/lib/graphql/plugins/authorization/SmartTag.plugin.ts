@@ -56,9 +56,17 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-update",
             },
           },
-          // The slug is part of the storage path, so it changes only through
-          // renameRepository, which validates it and moves the storage with
-          // it. The updateRepository wrapper refuses it as a backstop
+          // Where the git storage lives. Written by the server only, and
+          // nothing a caller needs to know
+          storage_key: {
+            tags: {
+              behavior: "-*",
+            },
+          },
+          // The slug is part of the clone path and may be part of the storage
+          // path, so it changes only through renameRepository, which validates
+          // it and moves the storage when it has to. The updateRepository
+          // wrapper refuses it as a backstop
           slug: {
             tags: {
               behavior: "-update",

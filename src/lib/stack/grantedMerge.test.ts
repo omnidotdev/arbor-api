@@ -52,6 +52,8 @@ const change = {
   pullRequestId: "pr-1",
   stack: { baseBranch: "master" },
   repository: {
+    id: "repo-1",
+    storageKey: null,
     slug: "site",
     ownerId: "owner-1",
     organizationId: null,

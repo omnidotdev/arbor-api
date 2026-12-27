@@ -9,7 +9,7 @@ import {
   repositoryRelationshipTable,
   repositoryRelationshipTypeTable,
 } from "lib/db/schema";
-import { gitService, resolveStorageOwner } from "lib/git";
+import { gitService, storageKeyFor } from "lib/git";
 import {
   parseCargoManifest,
   parseGoManifest,
@@ -120,10 +120,8 @@ export const discoverDependencies = async (args: {
   });
   if (!repository) throw new Error("Repository not found");
 
-  // Storage is keyed by the owning user's username, for organization
-  // repositories too
-  const ownerSlug = await resolveStorageOwner(repository, db);
-  if (!ownerSlug)
+  const storage = await storageKeyFor(repository, db);
+  if (!storage)
     return { internalDependencies: 0, externalDependencies: 0, error: null };
 
   // Candidate targets: repositories the same owner or organization holds
@@ -150,8 +148,8 @@ export const discoverDependencies = async (args: {
 
   for (const { path, parse } of MANIFESTS) {
     const content = await gitService.getFileContent(
-      ownerSlug,
-      repository.slug,
+      storage.owner,
+      storage.name,
       repository.defaultBranch,
       path,
     );

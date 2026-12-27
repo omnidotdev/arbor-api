@@ -2,7 +2,7 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import { gitService, repositoryService, storageKeyFor } from "lib/git";
 
 import type { FieldArgs } from "postgraphile/grafast";
 
@@ -729,7 +729,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ) =>
@@ -739,21 +739,22 @@ const GitTypesPlugin = extendSchema((_build) => {
 
                 return lambda(
                   object({
+                    id: $repository.get("id"),
                     slug: $repository.get("slug"),
                     ownerId: $repository.get("owner_id"),
-                    organizationId: $repository.get("organization_id"),
+                    storageKey: $repository.get("storage_key"),
                     qualifiedName: $qualifiedName,
                     db: $db,
                   }),
                   async (args) => {
-                    const { slug, ownerId, organizationId, qualifiedName, db } =
+                    const { id, slug, ownerId, storageKey, qualifiedName, db } =
                       args as any;
                     if (!slug || !qualifiedName) return null;
-                    const repository = { slug, ownerId, organizationId };
+                    const repository = { id, slug, ownerId, storageKey };
 
-                    const owner = await resolveStorageOwner(repository, db);
-                    if (!owner) return null;
-                    const repo = repository.slug;
+                    const storage = await storageKeyFor(repository, db);
+                    if (!storage) return null;
+                    const { owner, name: repo } = storage;
 
                     const exists = await repositoryService.exists(owner, repo);
                     if (!exists) return null;
@@ -786,7 +787,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ],
@@ -797,7 +798,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ) =>
@@ -808,18 +809,20 @@ const GitTypesPlugin = extendSchema((_build) => {
 
                 return lambda(
                   object({
+                    id: $repository.get("id"),
                     slug: $repository.get("slug"),
                     ownerId: $repository.get("owner_id"),
-                    organizationId: $repository.get("organization_id"),
+                    storageKey: $repository.get("storage_key"),
                     refPrefix: $refPrefix,
                     first: $first,
                     db: $db,
                   }),
                   async (args) => {
                     const {
+                      id,
                       slug,
                       ownerId,
-                      organizationId,
+                      storageKey,
                       refPrefix,
                       first,
                       db,
@@ -827,13 +830,13 @@ const GitTypesPlugin = extendSchema((_build) => {
                     if (!slug) {
                       return { nodes: [], totalCount: 0 };
                     }
-                    const repository = { slug, ownerId, organizationId };
+                    const repository = { id, slug, ownerId, storageKey };
 
-                    const owner = await resolveStorageOwner(repository, db);
-                    if (!owner) {
+                    const storage = await storageKeyFor(repository, db);
+                    if (!storage) {
                       return { nodes: [], totalCount: 0 };
                     }
-                    const repo = repository.slug;
+                    const { owner, name: repo } = storage;
 
                     const exists = await repositoryService.exists(owner, repo);
                     if (!exists) {
@@ -881,7 +884,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ],
@@ -892,7 +895,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ) =>
@@ -901,26 +904,28 @@ const GitTypesPlugin = extendSchema((_build) => {
 
                 return lambda(
                   object({
+                    id: $repository.get("id"),
                     slug: $repository.get("slug"),
                     ownerId: $repository.get("owner_id"),
-                    organizationId: $repository.get("organization_id"),
+                    storageKey: $repository.get("storage_key"),
                     defaultBranch: $repository.get("default_branch"),
                     db: $db,
                   }),
                   async (args) => {
                     const {
+                      id,
                       slug,
                       ownerId,
-                      organizationId,
+                      storageKey,
                       defaultBranch: defaultBranchCol,
                       db,
                     } = args as any;
-                    const r = { slug, ownerId, organizationId };
+                    const r = { id, slug, ownerId, storageKey };
                     if (!slug) return null;
 
-                    const owner = await resolveStorageOwner(r, db);
-                    if (!owner) return null;
-                    const repo = r.slug;
+                    const storage = await storageKeyFor(r, db);
+                    if (!storage) return null;
+                    const { owner, name: repo } = storage;
                     const defaultBranch = defaultBranchCol || "master";
 
                     const exists = await repositoryService.exists(owner, repo);
@@ -947,7 +952,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ],
@@ -958,7 +963,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ) =>
@@ -968,21 +973,22 @@ const GitTypesPlugin = extendSchema((_build) => {
 
                 return lambda(
                   object({
+                    id: $repository.get("id"),
                     slug: $repository.get("slug"),
                     ownerId: $repository.get("owner_id"),
-                    organizationId: $repository.get("organization_id"),
+                    storageKey: $repository.get("storage_key"),
                     sha: $sha,
                     db: $db,
                   }),
                   async (args) => {
-                    const { slug, ownerId, organizationId, sha, db } =
+                    const { id, slug, ownerId, storageKey, sha, db } =
                       args as any;
                     if (!slug || !sha) return null;
-                    const repository = { slug, ownerId, organizationId };
+                    const repository = { id, slug, ownerId, storageKey };
 
-                    const owner = await resolveStorageOwner(repository, db);
-                    if (!owner) return null;
-                    const repo = repository.slug;
+                    const storage = await storageKeyFor(repository, db);
+                    if (!storage) return null;
+                    const { owner, name: repo } = storage;
 
                     const exists = await repositoryService.exists(owner, repo);
                     if (!exists) return null;
@@ -1007,7 +1013,7 @@ const GitTypesPlugin = extendSchema((_build) => {
               lambda,
               object,
               context,
-              resolveStorageOwner,
+              storageKeyFor,
               repositoryService,
               gitService,
             ],

@@ -50,6 +50,7 @@ const makeDb = (opts: {
         findFirst: async () => ({
           id: "repo-1",
           slug: "my-repo",
+          storageKey: null,
           owner: { username: opts.ownerUsername ?? "alice" },
           organization: null,
         }),

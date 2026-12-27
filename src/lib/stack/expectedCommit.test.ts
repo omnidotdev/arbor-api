@@ -51,7 +51,7 @@ const realProviders: typeof import("lib/providers") = await import(
 
 mock.module("lib/git", () => ({
   ...realGit,
-  resolveStorageOwner: async () => "acme",
+  storageKeyFor: async () => ({ owner: "acme", name: "repo" }),
   repositoryService: { exists: async () => true },
   gitService: {
     resolveRef: async () => "a".repeat(40),

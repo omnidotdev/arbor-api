@@ -57,4 +57,13 @@ describe("isSafePathSegment", () => {
     ).toThrow(InvalidRepositoryPathError);
     expect(() => assertRepositoryPathSegments("alice", "site")).not.toThrow();
   });
+
+  test("the id directory holds nothing but repository ids", () => {
+    const id = "0b0f7d5e-3c1a-4c53-9a55-0d8f7a3b2c1d";
+    expect(() => assertRepositoryPathSegments("_id", id)).not.toThrow();
+    for (const name of ["site", id.toUpperCase(), `${id}x`, ` ${id}`, ""])
+      expect(() => assertRepositoryPathSegments("_id", name)).toThrow(
+        InvalidRepositoryPathError,
+      );
+  });
 });

@@ -84,7 +84,13 @@ const realPullRequest: typeof import("lib/pullRequest") = await import(
 
 mock.module("lib/git", () => ({
   ...realGit,
-  resolveRepositorySummary: async () => state.repo,
+  resolveRepositorySummary: async (owner: string, repo: string) =>
+    state.repo && {
+      ...state.repo,
+      slug: repo,
+      storageKey: null,
+      owner: { username: owner },
+    },
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => state.canWrite,
   repositoryService: {},
