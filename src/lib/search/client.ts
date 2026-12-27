@@ -6,6 +6,9 @@ import {
   isSearchEnabled,
 } from "lib/config/env.config";
 
+/** Longest wait for a search request, so a server that hangs cannot hold up a delete or a sweep */
+const SEARCH_TIMEOUT_MS = 10_000;
+
 /**
  * Meilisearch client for Arbor.
  * Only initialized if SEARCH_ENABLED is true and credentials are present.
@@ -14,6 +17,7 @@ export const search = isSearchEnabled
   ? new OmniSearch({
       host: MEILISEARCH_URL!,
       masterKey: MEILISEARCH_MASTER_KEY!,
+      timeout: SEARCH_TIMEOUT_MS,
     })
   : null;
 
