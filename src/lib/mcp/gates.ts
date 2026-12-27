@@ -7,6 +7,7 @@ import { dbPool } from "lib/db/db";
 import {
   canReadRepository,
   canWriteRepository,
+  resolveRepositoryRedirect,
   resolveRepositorySummary,
 } from "lib/git";
 
@@ -45,6 +46,21 @@ export const callerMayRead = async (
 };
 
 /**
+ * The repository at `owner/repo`, or the one that moved away from it, as clone
+ * URLs find it
+ */
+const locateRepository = async (
+  owner: string,
+  repo: string,
+): Promise<LocatedRepository | null> => {
+  const repository = await resolveRepositorySummary(owner, repo);
+  if (repository) return repository;
+
+  const moved = await resolveRepositoryRedirect(owner, repo);
+  return moved ? await resolveRepositorySummary(moved.owner, moved.repo) : null;
+};
+
+/**
  * Resolve a repository and enforce read access for the caller.
  *
  * Returns the repository summary when the caller may read it, or null (with no
@@ -55,7 +71,7 @@ export const gateRead = async (
   owner: string,
   repo: string,
 ): Promise<LocatedRepository | null> => {
-  const repository = await resolveRepositorySummary(owner, repo);
+  const repository = await locateRepository(owner, repo);
   if (!repository) return null;
 
   if (!(await callerMayRead(caller, repository))) return null;
@@ -75,7 +91,7 @@ export const gateWrite = async (
   owner: string,
   repo: string,
 ): Promise<LocatedRepository | null> => {
-  const repository = await resolveRepositorySummary(owner, repo);
+  const repository = await locateRepository(owner, repo);
   if (!repository) return null;
 
   if (!scopeAllowsWrite(caller.scope)) return null;

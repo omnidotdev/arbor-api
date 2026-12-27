@@ -10401,8 +10401,6 @@ input OrganizationInput {
   slug: String
   description: String
   avatarUrl: String
-  createdAt: Datetime
-  updatedAt: Datetime
 }
 
 """The output of our update `TopicPullRequest` mutation."""
@@ -10863,8 +10861,6 @@ input UserPatch {
   name: String
   avatarUrl: String
   bio: String
-  createdAt: Datetime
-  updatedAt: Datetime
 }
 
 """The output of our update `Agent` mutation."""
@@ -11320,8 +11316,6 @@ input OrganizationPatch {
   slug: String
   description: String
   avatarUrl: String
-  createdAt: Datetime
-  updatedAt: Datetime
 }
 
 """The output of our update `Repository` mutation."""

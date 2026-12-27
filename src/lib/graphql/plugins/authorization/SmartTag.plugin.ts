@@ -162,6 +162,17 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-update",
             },
           },
+          // Written by the server only
+          created_at: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
+          updated_at: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
           // Billing linkage is server-managed. A client value could attach
           // another workspace's subscription to this organization
           subscription_id: {
@@ -351,6 +362,19 @@ const SmartTagPlugin = jsonPgSmartTags({
           // only from identity provider claims at sign-in. The updateUser
           // wrapper refuses it as a backstop
           username: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          // Written by the server only. Former repository paths are matched
+          // against when an account was created (lib/repository/formerPath).
+          // The updateUser wrapper refuses both as a backstop
+          created_at: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          updated_at: {
             tags: {
               behavior: "-update",
             },

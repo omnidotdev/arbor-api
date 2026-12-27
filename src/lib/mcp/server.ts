@@ -1466,8 +1466,8 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             type: "arbor.repository.pushed",
             data: {
               repositoryId: gate.id,
-              owner,
-              name: repo,
+              owner: repository.owner.username,
+              name: repository.slug,
               tip: headAfter,
               previousTip: headBefore,
               advancedDefaultBranch: Boolean(

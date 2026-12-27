@@ -262,12 +262,30 @@ describe("resolveUserFromToken", () => {
       })) as unknown as typeof fetch;
 
     const error = spyOn(console, "error").mockImplementation(() => {});
-    await expect(
-      resolveUserFromToken("opaque-email-conflict", failing, verify()),
-    ).rejects.toBeInstanceOf(AuthUnavailableError);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    // An answer, not an outage: "try again" would never come true
+    expect(
+      await resolveUserFromToken("opaque-email-conflict", failing, verify()),
+    ).toBeNull();
     error.mockRestore();
+    warn.mockRestore();
 
     expect(tries).toBe(1);
+  });
+
+  test("refuses a token no provider could have issued without checking it", async () => {
+    let checks = 0;
+    const check = async () => {
+      checks += 1;
+      throw new TypeError("Header has an invalid value");
+    };
+    const error = spyOn(console, "error").mockImplementation(() => {});
+
+    for (const token of ["pässwörd", "пароль", "密码", "two words", "a\nb"])
+      expect(await resolveUserFromToken(token, db, check)).toBeNull();
+    error.mockRestore();
+
+    expect(checks).toBe(0);
   });
 });
 
