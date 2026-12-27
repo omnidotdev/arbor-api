@@ -220,7 +220,7 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
         port: 0,
         fetch: () =>
           Response.json({
-            sub: "another-account",
+            sub: crypto.randomUUID(),
             email: `${owner.username}@example.com`,
             preferred_username: "another-account",
           }),
