@@ -2,6 +2,7 @@ import { useExtendContext } from "@envelop/core";
 import { useGenericAuth } from "@envelop/generic-auth";
 import { GraphQLError, Kind, getOperationAST } from "graphql";
 
+import { AuthUnavailableError } from "lib/auth/authUnavailable";
 import {
   isPersonalAccessToken,
   resolveUserFromPat,
@@ -27,7 +28,7 @@ import type {
   GraphQLSchema,
   OperationDefinitionNode,
 } from "graphql";
-import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
+import type { ClaimsSource, ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
@@ -155,9 +156,18 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
   // treated as an IDP session access token (JWT via the userinfo endpoint).
   // Mirrors the Smart-HTTP git access layer (lib/git/gitAccess) so the two auth
   // paths cannot drift.
-  const resolved = isPersonalAccessToken(accessToken)
-    ? await resolveUserFromPat(accessToken, ctx.db)
-    : await resolveUserFromToken(accessToken, ctx.db);
+  let resolved: ResolvedUser | null;
+  try {
+    resolved = isPersonalAccessToken(accessToken)
+      ? await resolveUserFromPat(accessToken, ctx.db)
+      : await resolveUserFromToken(accessToken, ctx.db);
+  } catch (err) {
+    if (!(err instanceof AuthUnavailableError)) throw err;
+    // An outage answers "try again", never as a caller who is signed out
+    throw new GraphQLError(err.message, {
+      extensions: { code: "UNAVAILABLE", http: { status: 503 } },
+    });
+  }
 
   if (!resolved) return null;
 

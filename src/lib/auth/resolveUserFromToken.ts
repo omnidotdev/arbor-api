@@ -10,6 +10,7 @@ import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
 import { eq } from "drizzle-orm";
 import { createRemoteJWKSet, decodeJwt } from "jose";
 
+import { authUnavailable, isTokenRefused } from "lib/auth/authUnavailable";
 import { syncOrganizationMemberships } from "lib/auth/organizationMembership";
 import { UNRESTRICTED_SCOPE } from "lib/auth/tokenScope";
 import {
@@ -394,6 +395,7 @@ const upsertUser = async (
  * @param db - Database surface used for the user upsert (defaults to the pool)
  * @param verify - Token check (defaults to `verifyArborAccessToken`)
  * @returns The resolved user with org claims, or null when invalid/absent
+ * @throws AuthUnavailableError when the token could not be checked
  */
 export const resolveUserFromToken = async (
   accessToken: string | null | undefined,
@@ -441,11 +443,9 @@ export const resolveUserFromToken = async (
       claimsSource: "identity",
     };
   } catch (err) {
-    if (err instanceof AuthenticationError) {
+    if (!isTokenRefused(err)) throw authUnavailable(err);
+    if (err instanceof AuthenticationError)
       console.error(`[Auth] ${err.code}: ${err.message}`);
-    } else {
-      console.error("[Auth] Unexpected error:", err);
-    }
 
     return null;
   }

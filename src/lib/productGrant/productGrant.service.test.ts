@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { errors } from "jose";
 import { Pool } from "pg";
 
 import { resolveProductMember } from "lib/auth/memberToken";
@@ -114,7 +115,10 @@ describe("product grants refuse before reaching the database", () => {
       resolveMember: (observer, token) =>
         resolveProductMember(observer, token, {
           verifyAudience: async () => {
-            throw new Error('unexpected "aud" claim value');
+            throw new errors.JWTClaimValidationFailed(
+              'unexpected "aud" claim value',
+              {},
+            );
           },
           resolveMember,
         }),
