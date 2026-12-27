@@ -30,6 +30,10 @@ describe("repository mutation guards", () => {
     });
   }
 
+  test("where a repository is stored is not in the API", () => {
+    expect(schema).not.toContain("storageKey");
+  });
+
   test("only update reads a patch", () => {
     expect(inputFields("DeleteRepositoryInput")).not.toContain("patch");
     expect(inputFields("RenameRepositoryInput")).not.toContain("patch");

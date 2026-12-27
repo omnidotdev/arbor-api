@@ -2,7 +2,11 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { gitService, resolveStorageOwner } from "lib/git";
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
+import { gitService, storageKeyFor } from "lib/git";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 
@@ -115,17 +119,25 @@ const OpenPullRequestPlugin = extendSchema(() => {
               gitService,
               pullRequestService,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     // Must be authenticated
                     if (!observer) {
@@ -161,6 +173,9 @@ const OpenPullRequestPlugin = extendSchema(() => {
                           eq(table.id, repositoryId),
                         with: {
                           owner: true,
+                          organization: {
+                            columns: { idpOrganizationId: true },
+                          },
                           collaborators: {
                             where: (table: any, { eq }: any) =>
                               eq(table.userId, observer.id),
@@ -177,10 +192,16 @@ const OpenPullRequestPlugin = extendSchema(() => {
                       };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const collaborator = repository.collaborators?.[0];
                     const canWrite =
-                      isOwner ||
+                      administers ||
                       collaborator?.permission === "write" ||
                       collaborator?.permission === "admin";
 
@@ -192,10 +213,8 @@ const OpenPullRequestPlugin = extendSchema(() => {
                       };
                     }
 
-                    // Bare repositories are stored under the owning user's
-                    // username, for personal and organization repos alike
-                    const ownerSlug = await resolveStorageOwner(repository, db);
-                    if (!ownerSlug) {
+                    const storage = await storageKeyFor(repository, db);
+                    if (!storage) {
                       return {
                         rowId: null,
                         number: null,
@@ -206,8 +225,8 @@ const OpenPullRequestPlugin = extendSchema(() => {
                     // Both branches must exist, so a pull request never
                     // references a branch that is not there
                     const branches = await gitService.listBranches(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     const branchNames = new Set(
                       branches.map((branch) => branch.name),
@@ -282,7 +301,9 @@ const OpenPullRequestPlugin = extendSchema(() => {
               gitService,
               pullRequestService,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
         },

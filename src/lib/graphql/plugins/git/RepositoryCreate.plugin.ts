@@ -146,6 +146,7 @@ const RepositoryCreatePlugin = extendSchema(() => {
                 const $db = context().get("db");
                 const $observer = context().get("observer");
                 const $organizations = context().get("organizations");
+                const $claimsSource = context().get("claimsSource");
 
                 return lambda(
                   object({
@@ -153,9 +154,11 @@ const RepositoryCreatePlugin = extendSchema(() => {
                     db: $db,
                     observer: $observer,
                     organizations: $organizations,
+                    claimsSource: $claimsSource,
                   }),
                   async (args: any) => {
-                    const { input, db, observer, organizations } = args;
+                    const { input, db, observer, organizations, claimsSource } =
+                      args;
 
                     // Shared creation path, also used by the MCP tool, so the
                     // two surfaces cannot drift on membership, entitlement, or
@@ -163,6 +166,7 @@ const RepositoryCreatePlugin = extendSchema(() => {
                     return await createRepository({
                       observer,
                       organizations: organizations ?? [],
+                      claimsSource: claimsSource ?? null,
                       input,
                       db,
                     });

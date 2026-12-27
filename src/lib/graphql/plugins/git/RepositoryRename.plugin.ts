@@ -2,18 +2,22 @@ import { eq } from "drizzle-orm";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { repositoryTable } from "lib/db/schema";
-import { repositoryService, resolveStorageOwner } from "lib/git";
+import { repositoryTable, userTable } from "lib/db/schema";
+import { repositoryService, storageKeyFor } from "lib/git";
+import { isValidRepositorySlug } from "lib/git/pathSegments";
+import { legacyStorageKey } from "lib/git/storageKey";
+import { describeError } from "lib/idp/deletionTransaction";
+import {
+  NAME_UNAVAILABLE_MESSAGE,
+  isAnothersFormerPath,
+} from "lib/repository/formerPath";
+import { payloadRepository } from "./payloadRepository";
 
+import type { Transaction } from "lib/idp/deletionTransaction";
 import type { ExecutableStep, FieldArgs } from "postgraphile/grafast";
 
-/**
- * Slugs are used to build the on-disk storage path
- * ({repositoriesPath}/{owner}/{slug}.git), so a slug must be a plain
- * URL-friendly identifier and can never contain a path separator or traversal
- * segment. Validate at the boundary before it ever reaches the filesystem.
- */
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
+/** Thrown to roll the rename back, with a message for the person renaming */
+class RenameRefused extends Error {}
 
 /** Plan that reads a property off a plain object step */
 const prop =
@@ -24,23 +28,24 @@ const prop =
 /**
  * Custom renameRepository mutation plugin.
  *
- * A repository's on-disk bare storage is keyed by slug, so the generic
- * updateRepository mutation can change the slug in the database while leaving
+ * Storage keyed on the repository's id never moves, so a rename is a row update.
+ * Storage still at the legacy path is keyed by slug, so the generic
+ * updateRepository mutation could change the slug in the database while leaving
  * the storage stranded at the old path. This mutation keeps the two in lockstep:
  * it updates the row and moves the storage as a single transactional operation.
  *
- * Ordering and rollback: the database row is updated first, then the storage is
- * moved. The unique (owner, slug) constraint is the authoritative guard against
- * a name collision, so updating first means the most likely failure (another
- * repository already owns newSlug) is rejected by the database before the
- * filesystem is ever touched, needing no cleanup. Only a filesystem failure
- * after a committed row update requires a rollback, which is a single reverse
- * update restoring the original slug and name.
+ * Ordering and rollback: the row is locked and updated first, then the storage
+ * is moved, then the transaction commits. The unique (owner, slug) constraint is
+ * the authoritative guard against a name collision, so updating first means the
+ * most likely failure (another repository already owns newSlug) is rejected by
+ * the database before storage is ever touched. A storage failure rolls the row
+ * back. Where the storage is gets read under the lock, since a migration may
+ * have moved it while this waited.
  *
  * The schema is built at boot with makeSchema, so plans close over
  * repositoryService and the Drizzle table directly without EXPORTABLE.
  */
-const RepositoryRenamePlugin = extendSchema(() => {
+const RepositoryRenamePlugin = extendSchema((build) => {
   return {
     typeDefs: /* GraphQL */ `
       """
@@ -91,7 +96,7 @@ const RepositoryRenamePlugin = extendSchema(() => {
     objects: {
       RenameRepositoryPayload: {
         plans: {
-          repository: prop("repository"),
+          repository: payloadRepository(build),
           error: prop("error"),
         },
       },
@@ -124,7 +129,7 @@ const RepositoryRenamePlugin = extendSchema(() => {
 
                 // Validate the slug at the boundary before it reaches the
                 // filesystem
-                if (!SLUG_PATTERN.test(newSlug)) {
+                if (!isValidRepositorySlug(newSlug)) {
                   return { repository: null, error: "Invalid slug" };
                 }
 
@@ -137,9 +142,9 @@ const RepositoryRenamePlugin = extendSchema(() => {
                   return { repository: null, error: "Repository not found" };
                 }
 
-                const owner = await resolveStorageOwner(repository, db);
+                const storage = await storageKeyFor(repository, db);
 
-                if (!owner) {
+                if (!storage) {
                   return { repository: null, error: "Invalid owner" };
                 }
 
@@ -170,57 +175,96 @@ const RepositoryRenamePlugin = extendSchema(() => {
                       error: "A repository with that slug already exists",
                     };
                   }
-                }
 
-                const oldSlug = repository.slug;
-                const oldName = repository.name;
-                const oldUpdatedAt = repository.updatedAt;
-
-                // Update the row first: the database unique constraint is the
-                // authoritative collision guard, so a rejected update never
-                // touches the filesystem
-                try {
-                  await db
-                    .update(repositoryTable)
-                    .set({
-                      slug: newSlug,
-                      ...(newName ? { name: newName } : {}),
-                      updatedAt: new Date().toISOString(),
-                    })
-                    .where(eq(repositoryTable.id, rowId));
-                } catch {
-                  return {
-                    repository: null,
-                    error: "A repository with that slug already exists",
-                  };
-                }
-
-                // Move the storage. A slug change moves the bare directory; a
-                // name-only change leaves the slug (and path) untouched
-                if (oldSlug !== newSlug) {
-                  const moved = await repositoryService.rename(
-                    owner,
-                    oldSlug,
-                    newSlug,
-                  );
-
-                  if (!moved) {
-                    // Roll back the committed row so it never points at a path
-                    // that was not moved
-                    await db
-                      .update(repositoryTable)
-                      .set({
-                        slug: oldSlug,
-                        name: oldName,
-                        updatedAt: oldUpdatedAt,
-                      })
-                      .where(eq(repositoryTable.id, rowId));
-
+                  if (
+                    await isAnothersFormerPath(db, repository.ownerId, newSlug)
+                  ) {
                     return {
                       repository: null,
-                      error: "Failed to rename repository storage",
+                      error: NAME_UNAVAILABLE_MESSAGE,
                     };
                   }
+                }
+
+                let storageMoved: { owner: string; from: string } | null = null;
+
+                try {
+                  await db.transaction(async (tx: Transaction) => {
+                    const [current] = await tx
+                      .select({
+                        slug: repositoryTable.slug,
+                        ownerId: repositoryTable.ownerId,
+                        storageKey: repositoryTable.storageKey,
+                      })
+                      .from(repositoryTable)
+                      .where(eq(repositoryTable.id, rowId))
+                      .for("update");
+                    if (!current)
+                      throw new RenameRefused("Repository not found");
+
+                    try {
+                      await tx
+                        .update(repositoryTable)
+                        .set({
+                          slug: newSlug,
+                          ...(newName ? { name: newName } : {}),
+                          updatedAt: new Date().toISOString(),
+                        })
+                        .where(eq(repositoryTable.id, rowId));
+                    } catch {
+                      throw new RenameRefused(
+                        "A repository with that slug already exists",
+                      );
+                    }
+
+                    // Move storage that is still keyed by slug. Storage keyed
+                    // on the repository's id, or a name-only change, moves
+                    // nothing
+                    if (current.slug === newSlug || current.storageKey !== null)
+                      return;
+                    const [owner] = await tx
+                      .select({ username: userTable.username })
+                      .from(userTable)
+                      .where(eq(userTable.id, current.ownerId));
+                    const from = legacyStorageKey(
+                      owner?.username,
+                      current.slug,
+                    );
+                    if (
+                      !from ||
+                      !(await repositoryService.rename(
+                        from.owner,
+                        from.name,
+                        newSlug,
+                      ))
+                    )
+                      throw new RenameRefused(
+                        "Failed to rename repository storage",
+                      );
+                    storageMoved = { owner: from.owner, from: from.name };
+                  });
+                } catch (err) {
+                  // Put storage back where the unchanged row says it is
+                  const moved = storageMoved as {
+                    owner: string;
+                    from: string;
+                  } | null;
+                  if (moved)
+                    await repositoryService.rename(
+                      moved.owner,
+                      newSlug,
+                      moved.from,
+                    );
+                  if (err instanceof RenameRefused)
+                    return { repository: null, error: err.message };
+                  console.error(
+                    "[arbor] repository rename failed",
+                    describeError(err),
+                  );
+                  return {
+                    repository: null,
+                    error: "Failed to rename the repository",
+                  };
                 }
 
                 const updated = await db.query.repositoryTable.findFirst({

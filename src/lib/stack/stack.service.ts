@@ -3,7 +3,11 @@ import { asc, eq } from "drizzle-orm";
 import { evaluateBranchProtection } from "lib/branchProtection/branchProtection";
 import { dbPool } from "lib/db/db";
 import { changeTable, stackTable } from "lib/db/schema";
-import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import { gitService, repositoryService, storageKeyFor } from "lib/git";
+import {
+  grantedApprovals,
+  grantedCheckVerdict,
+} from "lib/productGrant/grantedLanding";
 import events from "lib/providers";
 import { extractIssueReferences } from "lib/references/issueReferences";
 
@@ -35,6 +39,7 @@ type MergeChangeErrorReason =
   | "repository-unavailable"
   | "out-of-date"
   | "unrelated-histories"
+  | "head-moved"
   | "git-error";
 
 /**
@@ -46,6 +51,27 @@ type MergeChangeErrorReason =
  *   that landing is fast-forward only (a diverged base is refused instead)
  */
 type MergeMode = "fast-forward" | "merge-commit";
+
+interface MergeChangeOptions {
+  /**
+   * A granted product's landing, with no human in the loop: only required
+   * checks of the change's commit count and at least one must exist, only
+   * approvals given on the change's commit count (never the product's),
+   * and `recheck` re-runs the grant's landing decision just before the base
+   * branch moves, returning why not or null
+   */
+  granted?: {
+    productUserId: string;
+    recheck: () => Promise<string | null>;
+  };
+  /**
+   * The commit the caller checked before asking to merge. When given, the
+   * change lands only if its recorded commit is still this one, compared under
+   * a row lock in the transaction that records the landing, otherwise the
+   * merge is refused as "head-moved" and nothing lands
+   */
+  expectedCommitSha?: string;
+}
 
 /**
  * Outcome of attempting to merge a change.
@@ -148,6 +174,10 @@ export const stackService = {
    * only the base has is ever dropped. Nothing is force-updated, deleted or
    * rewritten.
    *
+   * With `expectedCommitSha`, the change's recorded commit is compared under a
+   * row lock in the transaction that lands it, and a change whose commit moved
+   * is refused as "head-moved" with nothing landed.
+   *
    * On success the change status transitions to "merged" and, when it was the
    * stack's last open change, the stack status transitions to "merged". Any git
    * failure is caught and surfaced as a typed reason, never thrown.
@@ -155,6 +185,7 @@ export const stackService = {
   async mergeChange(
     changeId: string,
     actorUserId: string,
+    { granted, expectedCommitSha }: MergeChangeOptions = {},
   ): Promise<MergeChangeOutcome> {
     const change = await dbPool.query.changeTable.findFirst({
       where: (table, { eq }) => eq(table.id, changeId),
@@ -182,6 +213,19 @@ export const stackService = {
       };
     }
 
+    // A landing with no human in the loop also needs at least one required
+    // check of the very commit that lands, so a repository with none, or a
+    // check of other code, never counts as verified
+    if (granted && (await grantedCheckVerdict(dbPool, change)) !== "passed") {
+      return {
+        ok: false,
+        reason: "not-mergeable",
+        blockingChecks: [
+          "at least one required check of this commit must pass",
+        ],
+      };
+    }
+
     // Gate on the target branch's protection rules (per-branch policy on top of
     // the per-change check gate above; empty by default, so unprotected repos are
     // unaffected). Required checks are already satisfied to reach here, so this
@@ -196,7 +240,9 @@ export const stackService = {
       },
     });
     if (rules.length > 0) {
-      const approvals = await countApprovals(change.pullRequestId);
+      const approvals = granted
+        ? await grantedApprovals(dbPool, change, granted.productUserId)
+        : await countApprovals(change.pullRequestId);
       const protection = evaluateBranchProtection(
         rules,
         change.stack.baseBranch,
@@ -229,13 +275,19 @@ export const stackService = {
       return { ok: false, reason: "git-error" };
     }
 
-    const ownerSlug = await resolveStorageOwner(change.repository, dbPool);
-    if (!ownerSlug) {
+    // Refuse early when the change already moved off the commit the caller
+    // checked; the decisive comparison happens again under the row lock below
+    if (expectedCommitSha && headOid !== expectedCommitSha) {
+      return { ok: false, reason: "head-moved" };
+    }
+
+    const storage = await storageKeyFor(change.repository, dbPool);
+    if (!storage) {
       return { ok: false, reason: "repository-unavailable" };
     }
-    const repoSlug = change.repository.slug;
+    const { owner: storageOwner, name: storageName } = storage;
 
-    const exists = await repositoryService.exists(ownerSlug, repoSlug);
+    const exists = await repositoryService.exists(storageOwner, storageName);
     if (!exists) {
       return { ok: false, reason: "repository-unavailable" };
     }
@@ -243,8 +295,8 @@ export const stackService = {
     // Verify the base branch resolves before attempting the landing
     const baseBranch = change.stack.baseBranch;
     const baseTip = await gitService.resolveRef(
-      ownerSlug,
-      repoSlug,
+      storageOwner,
+      storageName,
       `refs/heads/${baseBranch}`,
     );
     if (!baseTip) {
@@ -261,53 +313,87 @@ export const stackService = {
       email: actor?.email ?? "merge@arbor.omni.dev",
     };
 
-    // Land the change onto the base branch by fast-forward only, never
-    // rewriting history or dropping work the base has
-    const merged = await gitService.mergeChangeIntoBranch(
-      ownerSlug,
-      repoSlug,
-      headOid,
-      baseBranch,
-      author,
-      `Merge change: ${change.title}`,
+    // A granted landing is decided again as late as possible, so a grant
+    // revoked or landing turned off mid-merge stops the branch from moving
+    if (granted) {
+      const refusal = await granted.recheck();
+      if (refusal)
+        return {
+          ok: false,
+          reason: "not-mergeable",
+          blockingChecks: [refusal],
+        };
+    }
+
+    // Land and record the landing in one transaction holding the change's row
+    // lock, so its recorded commit cannot move between the comparison with the
+    // caller's expected commit and the base branch moving
+    const landed = await dbPool.transaction(
+      async (tx): Promise<MergeChangeOutcome> => {
+        if (expectedCommitSha) {
+          const [locked] = await tx
+            .select({ commitSha: changeTable.commitSha })
+            .from(changeTable)
+            .where(eq(changeTable.id, changeId))
+            .for("update");
+          if (locked?.commitSha !== expectedCommitSha) {
+            return { ok: false, reason: "head-moved" };
+          }
+        }
+
+        // Land the change onto the base branch by fast-forward only, never
+        // rewriting history or dropping work the base has
+        const merged = await gitService.mergeChangeIntoBranch(
+          storageOwner,
+          storageName,
+          headOid,
+          baseBranch,
+          author,
+          `Merge change: ${change.title}`,
+        );
+        if (!merged.sha) {
+          // A base that moved on (or shares no history) is refused untouched
+          return { ok: false, reason: merged.refusal ?? "git-error" };
+        }
+
+        // Transition the change to merged, and the stack too when this was its
+        // last open change
+        const now = new Date().toISOString();
+        await tx
+          .update(changeTable)
+          .set({ status: "merged", updatedAt: now })
+          .where(eq(changeTable.id, changeId));
+
+        const remainingOpen = await tx.query.changeTable.findFirst({
+          where: (table, { and, eq, ne }) =>
+            and(
+              eq(table.stackId, change.stackId),
+              ne(table.status, "merged"),
+              ne(table.status, "abandoned"),
+            ),
+          columns: { id: true },
+        });
+
+        await tx
+          .update(stackTable)
+          .set(
+            remainingOpen
+              ? { updatedAt: now }
+              : { status: "merged", updatedAt: now },
+          )
+          .where(eq(stackTable.id, change.stackId));
+
+        // Landing is fast-forward only, so the base never gets a merge commit
+        return {
+          ok: true,
+          changeId,
+          mode: "fast-forward",
+          recordedTargetOid: merged.sha,
+          deferred: false,
+        };
+      },
     );
-    if (!merged.sha) {
-      // A base that moved on (or shares no history) is refused untouched
-      return { ok: false, reason: merged.refusal ?? "git-error" };
-    }
-
-    // Landing is fast-forward only, so the base never gets a merge commit
-    const mode: MergeMode = "fast-forward";
-
-    // Transition the change to merged, and the stack too when this was its last
-    // open change
-    const now = new Date().toISOString();
-    await dbPool
-      .update(changeTable)
-      .set({ status: "merged", updatedAt: now })
-      .where(eq(changeTable.id, changeId));
-
-    const remainingOpen = await dbPool.query.changeTable.findFirst({
-      where: (table, { and, eq, ne }) =>
-        and(
-          eq(table.stackId, change.stackId),
-          ne(table.status, "merged"),
-          ne(table.status, "abandoned"),
-        ),
-      columns: { id: true },
-    });
-
-    if (!remainingOpen) {
-      await dbPool
-        .update(stackTable)
-        .set({ status: "merged", updatedAt: now })
-        .where(eq(stackTable.id, change.stackId));
-    } else {
-      await dbPool
-        .update(stackTable)
-        .set({ updatedAt: now })
-        .where(eq(stackTable.id, change.stackId));
-    }
+    if (!landed.ok) return landed;
 
     // Emit a merged event carrying any issue/task references the change links, so
     // Backfeed (feedback) and Runa (tasks) can close their loop. Fire-and-forget
@@ -330,12 +416,6 @@ export const stackService = {
       })
       .catch((err) => console.warn("[arbor] Event emit failed", err));
 
-    return {
-      ok: true,
-      changeId,
-      mode,
-      recordedTargetOid: merged.sha,
-      deferred: false,
-    };
+    return landed;
   },
 };

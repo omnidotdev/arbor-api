@@ -64,4 +64,26 @@ describe("matchesAnyGlob", () => {
   test("an empty pattern list matches nothing, so it fails closed", () => {
     expect(matchesAnyGlob([], "refs/heads/anything")).toBe(false);
   });
+
+  test("an exclusion carves a path out of the inclusions", () => {
+    // The same corpus runs against arbor-git's matches_any_glob
+    const job = ["**", "!.*", "!.*/**", "!OWNERS", "!**/OWNERS"];
+    const verdicts: Array<[string, boolean]> = [
+      ["index.html", true],
+      ["site/a/b.css", true],
+      ["site/.well-known/x", true],
+      [".env", false],
+      [".ci/deploy.yml", false],
+      ["OWNERS", false],
+      ["docs/OWNERS", false],
+      ["docs/NOT_OWNERS", true],
+    ];
+    for (const [path, allowed] of verdicts)
+      expect([path, matchesAnyGlob(job, path)]).toEqual([path, allowed]);
+
+    // `**/` needs at least one directory, so the root file is its own pattern
+    expect(matchesAnyGlob(["**", "!**/OWNERS"], "OWNERS")).toBe(true);
+    // exclusions alone allow nothing
+    expect(matchesAnyGlob(["!.ci/**"], "index.html")).toBe(false);
+  });
 });

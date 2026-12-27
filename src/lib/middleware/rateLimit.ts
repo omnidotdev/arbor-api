@@ -1,3 +1,4 @@
+import { clientIpKey } from "@omnidotdev/providers";
 import { Elysia } from "elysia";
 
 /**
@@ -10,8 +11,14 @@ interface RateLimitConfig {
   max: number;
   /** Window duration in milliseconds */
   windowMs: number;
-  /** Custom key generator (default: IP address) */
+  /** Custom key generator (default: client IP, see `trustedProxyHops`) */
   keyGenerator?: (request: Request) => string;
+  /**
+   * Reverse proxies in front of the API that each append to
+   * `x-forwarded-for`. Arbor's hosts resolve straight to the Fractal ingress,
+   * which records the client, so the default is 1
+   */
+  trustedProxyHops: number;
   /** Skip rate limiting for certain requests */
   skip?: (request: Request) => boolean;
   /** Message to return when rate limited */
@@ -26,6 +33,7 @@ interface RateLimitEntry {
 const defaultConfig: RateLimitConfig = {
   max: 100,
   windowMs: 60_000, // 1 minute
+  trustedProxyHops: 1,
   message: "Too many requests, please try again later",
 };
 
@@ -54,22 +62,14 @@ const createRateLimiter = (config: Partial<RateLimitConfig> = {}) => {
       return options.keyGenerator(request);
     }
 
-    // Default: use IP from headers (common patterns)
-    const forwarded = request.headers.get("x-forwarded-for");
-    if (forwarded) {
-      // String.split always yields at least one element, so this is present. The
-      // check is what proves it, and never falls through in practice
-      const [firstForwarded] = forwarded.split(",");
-      if (firstForwarded !== undefined) return firstForwarded.trim();
-    }
-
-    const realIp = request.headers.get("x-real-ip");
-    if (realIp) {
-      return realIp;
-    }
-
-    // Fallback to a default key (shouldn't happen in production with proxy)
-    return "unknown";
+    // Default: the client address the trusted proxy chain recorded. Only the
+    // entry `trustedProxyHops` from the right of `x-forwarded-for` is read, so
+    // a client cannot mint fresh buckets by prepending addresses or sending
+    // its own `x-real-ip`
+    return clientIpKey({
+      headers: request.headers,
+      trustedProxyHops: options.trustedProxyHops,
+    });
   };
 
   const checkLimit = (

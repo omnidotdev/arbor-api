@@ -7,10 +7,11 @@ import { dbPool } from "lib/db/db";
 import {
   canReadRepository,
   canWriteRepository,
+  resolveRepositoryRedirect,
   resolveRepositorySummary,
 } from "lib/git";
 
-import type { RepositorySummary } from "lib/git";
+import type { LocatedRepository, RepositorySummary } from "lib/git";
 import type { McpCaller } from "./auth";
 
 /**
@@ -41,7 +42,22 @@ export const callerMayRead = async (
 ): Promise<boolean> => {
   if (!scopeAllowsRepository(caller.scope, repository.id)) return false;
 
-  return await canReadRepository(caller.user, repository);
+  return await canReadRepository(caller.user, repository, dbPool, caller.scope);
+};
+
+/**
+ * The repository at `owner/repo`, or the one that moved away from it, as clone
+ * URLs find it
+ */
+const locateRepository = async (
+  owner: string,
+  repo: string,
+): Promise<LocatedRepository | null> => {
+  const repository = await resolveRepositorySummary(owner, repo);
+  if (repository) return repository;
+
+  const moved = await resolveRepositoryRedirect(owner, repo);
+  return moved ? await resolveRepositorySummary(moved.owner, moved.repo) : null;
 };
 
 /**
@@ -54,8 +70,8 @@ export const gateRead = async (
   caller: McpCaller,
   owner: string,
   repo: string,
-): Promise<RepositorySummary | null> => {
-  const repository = await resolveRepositorySummary(owner, repo);
+): Promise<LocatedRepository | null> => {
+  const repository = await locateRepository(owner, repo);
   if (!repository) return null;
 
   if (!(await callerMayRead(caller, repository))) return null;
@@ -74,14 +90,17 @@ export const gateWrite = async (
   caller: McpCaller,
   owner: string,
   repo: string,
-): Promise<RepositorySummary | null> => {
-  const repository = await resolveRepositorySummary(owner, repo);
+): Promise<LocatedRepository | null> => {
+  const repository = await locateRepository(owner, repo);
   if (!repository) return null;
 
   if (!scopeAllowsWrite(caller.scope)) return null;
   if (!scopeAllowsRepository(caller.scope, repository.id)) return null;
 
-  if (!(await canWriteRepository(caller.user, repository))) return null;
+  if (
+    !(await canWriteRepository(caller.user, repository, dbPool, caller.scope))
+  )
+    return null;
 
   return repository;
 };
@@ -118,7 +137,8 @@ export const gateWriteByRepositoryId = async (
   if (!scopeAllowsWrite(caller.scope)) return null;
   if (!scopeAllowsRepository(caller.scope, summary.id)) return null;
 
-  if (!(await canWriteRepository(caller.user, summary))) return null;
+  if (!(await canWriteRepository(caller.user, summary, dbPool, caller.scope)))
+    return null;
 
   return summary;
 };

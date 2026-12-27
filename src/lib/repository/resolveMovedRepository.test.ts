@@ -77,15 +77,33 @@ describe("resolveMovedRepository", () => {
     ).toEqual({ ownerSlug: "studio", repoSlug: "site-x" });
   });
 
-  test("the owner and collaborators are sent there", async () => {
-    expect(await run(makeDb({ moved: moved() }), { id: "owner-bob" })).toEqual({
-      ownerSlug: "studio",
-      repoSlug: "site-x",
-    });
+  test("collaborators are sent there", async () => {
     expect(await run(makeDb({ moved: moved(), collaborator: true }))).toEqual({
       ownerSlug: "studio",
       repoSlug: "site-x",
     });
+  });
+
+  test("a workspace repository's owner is sent there only while a member", async () => {
+    expect(
+      await run(makeDb({ moved: moved() }), { id: "owner-bob" }, [
+        { id: "idp-studio" },
+      ]),
+    ).toEqual({ ownerSlug: "studio", repoSlug: "site-x" });
+    expect(
+      await run(makeDb({ moved: moved() }), { id: "owner-bob" }),
+    ).toBeNull();
+  });
+
+  test("a personal repository's owner is sent there", async () => {
+    expect(
+      await run(
+        makeDb({
+          moved: moved({ organizationSlug: null, organizationIdpId: null }),
+        }),
+        { id: "owner-bob" },
+      ),
+    ).toEqual({ ownerSlug: "bob", repoSlug: "site-x" });
   });
 
   test("a private repository reveals nothing to anyone else", async () => {

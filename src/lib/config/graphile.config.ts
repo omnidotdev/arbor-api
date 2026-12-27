@@ -10,16 +10,19 @@ import {
   BranchProtectionRulePlugin,
   ImmutableReferencesPlugin,
   NoNodeIdMutationsPlugin,
+  NoRelationOrderingPlugin,
   OrganizationPlugin,
   PrimaryKeyMutationsOnlyPlugin,
   ProjectPlugin,
   PullRequestCommentPlugin,
   PullRequestPlugin,
   PullRequestReviewPlugin,
+  RelationFiltersPlugin,
   RepositoryCollaboratorPlugin,
   RepositoryPlugin,
   RepositoryReadPlugin,
   RepositoryRelationshipPlugin,
+  ReviewedCommitPlugin,
   ServerOnlyMutationsPlugin,
   SmartTagPlugin,
   StackPlugin,
@@ -43,8 +46,10 @@ import {
   RepositoryDeletePlugin,
   RepositoryRenamePlugin,
   RepositoryTransferPlugin,
+  RepositoryVisibilityPlugin,
   WorkspaceRepositoryCreatePlugin,
   WorkspaceRepositoryTransferPlugin,
+  WorkspaceRepositoryVisibilityPlugin,
 } from "lib/graphql/plugins/git";
 import { MergeQueueMutationsPlugin } from "lib/graphql/plugins/mergeQueue";
 import ObserverPlugin from "lib/graphql/plugins/observer.plugin";
@@ -53,6 +58,10 @@ import {
   PersonalAccessTokenPlugin,
 } from "lib/graphql/plugins/personalAccessToken";
 import {
+  ProductGrantPlugin,
+  ProductWriteGuardPlugin,
+} from "lib/graphql/plugins/productGrant";
+import {
   OpenPullRequestPlugin,
   SetPullRequestStatePlugin,
 } from "lib/graphql/plugins/pullRequest";
@@ -60,7 +69,10 @@ import {
   PullRequestSearchPlugin,
   RepositorySearchPlugin,
 } from "lib/graphql/plugins/search";
-import { StackMutationsPlugin } from "lib/graphql/plugins/stack";
+import {
+  StackMutationsPlugin,
+  VerificationCheckEventsPlugin,
+} from "lib/graphql/plugins/stack";
 import { PullRequestCommentSubscriptionPlugin } from "lib/graphql/plugins/subscriptions";
 import {
   MyTesterApplicationPlugin,
@@ -91,9 +103,14 @@ const graphilePreset: GraphileConfig.Preset = {
     PullRequestPlugin,
     PullRequestCommentPlugin,
     PullRequestReviewPlugin,
+    ReviewedCommitPlugin,
     RepositoryPlugin,
     // Read authorization: scope repository connections to what the caller may see
     RepositoryReadPlugin,
+    // Relation filters and aggregate ordering run subqueries the read scope
+    // never sees; only whitelisted relations stay filterable
+    RelationFiltersPlugin,
+    NoRelationOrderingPlugin,
     RepositoryCollaboratorPlugin,
     RepositoryRelationshipPlugin,
     // Branch protection rules (admin-gated merge policy)
@@ -119,10 +136,19 @@ const graphilePreset: GraphileConfig.Preset = {
     WorkspaceRepositoryCreatePlugin,
     // Workspace repository transfer (moves storage, keeps the old path)
     WorkspaceRepositoryTransferPlugin,
+    // Workspace repository visibility, for a member who administers it
+    WorkspaceRepositoryVisibilityPlugin,
+    // First-party products granted an existing repository by its administrator
+    ProductGrantPlugin,
+    // a granted product never reports checks or reviews over GraphQL
+    ProductWriteGuardPlugin,
     // Where a moved repository lives now (old web links redirect)
     MovedRepositoryPlugin,
     // Member-facing repository transfer between workspaces
     RepositoryTransferPlugin,
+    // Member-facing visibility change (the only write, so a failed update
+    // can never leave a repository half-changed)
+    RepositoryVisibilityPlugin,
     // Git storage cleanup on delete (removes the on-disk bare repository)
     RepositoryDeletePlugin,
     // Repository rename (moves the on-disk bare repository with the slug)
@@ -139,6 +165,8 @@ const graphilePreset: GraphileConfig.Preset = {
     SetPullRequestStatePlugin,
     // Stacked-change mergeability + merge (records intent, defers base advance)
     StackMutationsPlugin,
+    // arbor.verification_check.reported after a GraphQL check write
+    VerificationCheckEventsPlugin,
     // Merge queue: enqueue stacks and run a serial processing pass
     MergeQueueMutationsPlugin,
     // Dependency discovery: reconcile the graph from a repository's manifest

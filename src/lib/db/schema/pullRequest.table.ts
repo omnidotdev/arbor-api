@@ -75,6 +75,9 @@ export const pullRequestReviewTable = pgTable(
       .references(() => userTable.id, { onDelete: "cascade" }),
     state: text().notNull().default("pending"),
     body: text(),
+    // the pull request's head commit when the review was given or its state
+    // last set, recorded by the server; null when it could not be resolved
+    commitSha: text(),
     submittedAt: timestamp(),
     createdAt: generateDefaultDate(),
     updatedAt: generateDefaultDate(),

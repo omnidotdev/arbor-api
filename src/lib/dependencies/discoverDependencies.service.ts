@@ -1,11 +1,15 @@
 import { and, eq } from "drizzle-orm";
 
 import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
+import {
   externalDependencyTable,
   repositoryRelationshipTable,
   repositoryRelationshipTypeTable,
 } from "lib/db/schema";
-import { gitService, resolveStorageOwner } from "lib/git";
+import { gitService, storageKeyFor } from "lib/git";
 import {
   parseCargoManifest,
   parseGoManifest,
@@ -14,6 +18,7 @@ import {
   partitionDependencies,
 } from "./dependencyDiscovery";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { dbPool } from "lib/db/db";
 import type {
   ExternalDependency,
@@ -49,31 +54,20 @@ export interface DiscoverDependenciesResult {
 }
 
 /**
- * Whether the caller owns, or has write/admin on, a repository. Mirrors the
+ * Whether the caller may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin. Mirrors the
  * repository-relationship write gate; discovery mutates the same graph, so it
- * requires the same access.
+ * requires the same access
  */
 const hasWriteAccess = async (
   db: typeof dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq: equals }) => equals(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq: equals }) => equals(table.userId, userId),
-      },
-    },
-  });
-  if (!repository) return false;
-  const collaborator = repository.collaborators[0];
-  return (
-    repository.ownerId === userId ||
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin"
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
   );
-};
 
 /** Find or create the system-wide dependency relationship type, returning its id. */
 const ensureDependencyType = async (
@@ -107,13 +101,17 @@ const ensureDependencyType = async (
  */
 export const discoverDependencies = async (args: {
   observer: { id: string } | null | undefined;
+  /** The caller's organization claims, for the workspace ownership rules */
+  organizations?: RoleClaim[] | null;
   db: typeof dbPool;
   input: { repositoryId: string };
 }): Promise<DiscoverDependenciesResult> => {
-  const { observer, db, input } = args;
+  const { observer, organizations, db, input } = args;
 
   if (!observer) throw new Error("Unauthorized");
-  if (!(await hasWriteAccess(db, input.repositoryId, observer.id)))
+  if (
+    !(await hasWriteAccess(db, input.repositoryId, observer.id, organizations))
+  )
     throw new Error("Unauthorized");
 
   const repository = await db.query.repositoryTable.findFirst({
@@ -122,10 +120,8 @@ export const discoverDependencies = async (args: {
   });
   if (!repository) throw new Error("Repository not found");
 
-  // Storage is keyed by the owning user's username, for organization
-  // repositories too
-  const ownerSlug = await resolveStorageOwner(repository, db);
-  if (!ownerSlug)
+  const storage = await storageKeyFor(repository, db);
+  if (!storage)
     return { internalDependencies: 0, externalDependencies: 0, error: null };
 
   // Candidate targets: repositories the same owner or organization holds
@@ -152,8 +148,8 @@ export const discoverDependencies = async (args: {
 
   for (const { path, parse } of MANIFESTS) {
     const content = await gitService.getFileContent(
-      ownerSlug,
-      repository.slug,
+      storage.owner,
+      storage.name,
       repository.defaultBranch,
       path,
     );

@@ -2,6 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { stackService } from "lib/stack";
 
 import type { FieldArgs } from "postgraphile/grafast";
@@ -28,6 +32,8 @@ function mergeErrorMessage(reason: string): string {
       return "The change is out of date with its base branch, update it first and try again";
     case "unrelated-histories":
       return "No common ancestor found";
+    case "head-moved":
+      return "The change has moved since it was checked, so nothing was merged";
     default:
       return "Merge could not be completed";
   }
@@ -70,6 +76,12 @@ const StackMutationsPlugin = extendSchema((_build) => {
         The change ID to merge.
         """
         changeId: UUID!
+
+        """
+        The commit checked before merging. When given, the change merges only
+        if it still points at this commit, otherwise nothing lands.
+        """
+        expectedCommitSha: String
       }
 
       """
@@ -212,16 +224,30 @@ const StackMutationsPlugin = extendSchema((_build) => {
       Mutation: {
         plans: {
           mergeChange: EXPORTABLE(
-            (lambda, object, context, stackService, mergeErrorMessage) =>
+            (
+              lambda,
+              object,
+              context,
+              stackService,
+              mergeErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -231,7 +257,7 @@ const StackMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const { changeId } = input;
+                    const { changeId, expectedCommitSha } = input;
 
                     // Load the change's repository with the observer's
                     // collaborator row to gate on write access, matching the
@@ -262,13 +288,19 @@ const StackMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const repository = change.repository;
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         deferred: false,
@@ -276,10 +308,11 @@ const StackMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const outcome = await stackService.mergeChange(
-                      changeId,
-                      observer.id,
-                    );
+                    const outcome = expectedCommitSha
+                      ? await stackService.mergeChange(changeId, observer.id, {
+                          expectedCommitSha,
+                        })
+                      : await stackService.mergeChange(changeId, observer.id);
 
                     if (!outcome.ok) {
                       return {
@@ -302,7 +335,15 @@ const StackMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, stackService, mergeErrorMessage],
+            [
+              lambda,
+              object,
+              context,
+              stackService,
+              mergeErrorMessage,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
         },
       },

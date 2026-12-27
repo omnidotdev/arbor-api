@@ -5,6 +5,7 @@ import {
   resolveUserFromPat,
 } from "lib/auth/personalAccessToken";
 import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { scopeBindingAllowsRead } from "lib/auth/tokenScope";
 import { resolveBetaAllowed } from "lib/beta/resolveBetaAllowed";
 import { betaGateEnabled } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
@@ -13,9 +14,13 @@ import {
   repositoryTable,
   userTable,
 } from "lib/db/schema";
+import {
+  findActiveProductGrant,
+  scopeWithinGrant,
+} from "lib/productGrant/grantAccess";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
-import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
+import type { ClaimsSource, ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 
@@ -33,6 +38,8 @@ import type { SelectUser } from "lib/db/schema";
  *   permission, or an org member with admin/owner role
  *   (see PullRequest.plugin.ts `hasWriteAccess` and
  *   RepositoryRelationship.plugin.ts `hasOrgAdminRole`).
+ * - A workspace repository's recorded owner counts as its owner only while a
+ *   member of the workspace (see `lib/auth/repositoryAuthority`).
  *
  * All checks FAIL CLOSED.
  */
@@ -43,6 +50,14 @@ export interface RepositorySummary {
   visibility: "public" | "private";
   ownerId: string;
   organizationId: string | null;
+}
+
+/** A repository resolved from its path, with what its git storage is found by */
+export interface LocatedRepository extends RepositorySummary {
+  slug: string;
+  /** Null while git storage is at `{owner}/{slug}` (see `storageKeyFor`) */
+  storageKey: string | null;
+  owner: { username: string };
 }
 
 /** Database surface required by this module */
@@ -150,6 +165,8 @@ export interface AuthenticatedGitCaller {
    * an organization, for instance) are made by callers outside this module.
    */
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from (see `ClaimsSource`) */
+  claimsSource: ClaimsSource;
 }
 
 /**
@@ -202,6 +219,7 @@ export const authenticateGitRequest = async (
     user: resolved.user,
     scope: resolved.scope,
     organizations: resolved.organizations,
+    claimsSource: resolved.claimsSource,
   };
 };
 
@@ -213,13 +231,16 @@ export const resolveRepositorySummary = async (
   owner: string,
   repo: string,
   db: GitAccessDb = dbPool,
-): Promise<RepositorySummary | null> => {
+): Promise<LocatedRepository | null> => {
   const [repository] = await db
     .select({
       id: repositoryTable.id,
       visibility: repositoryTable.visibility,
       ownerId: repositoryTable.ownerId,
       organizationId: repositoryTable.organizationId,
+      slug: repositoryTable.slug,
+      storageKey: repositoryTable.storageKey,
+      owner: { username: userTable.username },
     })
     .from(repositoryTable)
     .innerJoin(userTable, eq(repositoryTable.ownerId, userTable.id))
@@ -322,25 +343,38 @@ const hasOrganizationWriteRole = async (
 /**
  * Whether a user (or anonymous caller) may READ a repository.
  *
- * Public repos are world-readable. Private repos require owner, collaborator
- * (any role), or membership in the owning organization. Fails closed.
+ * Public repos are world-readable. Private repos require owner (of a personal
+ * repository), collaborator (any role), or membership in the owning
+ * organization, or a workspace-bound
+ * read token for that repository (`scope`, see `scopeBindingAllowsRead`).
+ * Fails closed.
  */
 export const canReadRepository = async (
   user: SelectUser | null,
   repo: RepositorySummary,
   db: GitAccessDb = dbPool,
+  scope: TokenScope | null = null,
 ): Promise<boolean> => {
   // Public repos are readable by anyone, including anonymous callers
   if (repo.visibility === "public") return true;
 
   if (!user) return false;
 
-  // Owner always has read access
-  if (repo.ownerId === user.id) return true;
+  // A token minted for this repository's workspace reads it on its own
+  // authority, checked against where the repository lives now
+  if (scopeBindingAllowsRead(scope, repo)) return true;
+
+  // The owner of a personal repository reads it. A workspace repository's
+  // recorded owner reads it as a member of the workspace, below, and not
+  // once they have left it
+  if (repo.ownerId === user.id && !repo.organizationId) return true;
 
   // Collaborators (any permission) have read access
   const collaborator = await findCollaborator(db, repo.id, user.id);
   if (collaborator) return true;
+
+  // A product reads a repository it holds an active grant on
+  if (await findActiveProductGrant(db, repo.id, user.id)) return true;
 
   // Organization members have read access to org repos
   if (repo.organizationId) {
@@ -355,18 +389,28 @@ export const canReadRepository = async (
 /**
  * Whether a user may WRITE (push) to a repository.
  *
- * Never anonymous. Requires owner, a collaborator with write/admin permission,
- * or an org member with admin/owner role. Fails closed.
+ * Never anonymous. Requires owner (for a workspace repository, while still a
+ * member of the workspace), a collaborator with write/admin permission, an
+ * org member with admin/owner role, or a product holding an active grant on
+ * the repository, presenting a token confined to it within the grant's refs
+ * (`scope`, see `scopeWithinGrant`). Fails closed.
  */
 export const canWriteRepository = async (
   user: SelectUser | null,
   repo: RepositorySummary,
   db: GitAccessDb = dbPool,
+  scope: TokenScope | null = null,
 ): Promise<boolean> => {
   if (!user) return false;
 
-  // Owner always has write access
-  if (repo.ownerId === user.id) return true;
+  // The owner of a personal repository writes to it, and so does a workspace
+  // repository's recorded owner while still a member of the workspace
+  if (repo.ownerId === user.id) {
+    if (!repo.organizationId) return true;
+    const organizations = userOrganizationsCache.get(user) ?? [];
+    if (await isOrganizationMember(db, repo.organizationId, organizations))
+      return true;
+  }
 
   // Collaborators with write or admin permission have write access
   const collaborator = await findCollaborator(db, repo.id, user.id);
@@ -382,6 +426,12 @@ export const canWriteRepository = async (
     const organizations = userOrganizationsCache.get(user) ?? [];
     if (await hasOrganizationWriteRole(db, repo.organizationId, organizations))
       return true;
+  }
+
+  // A product writes through its grant only with a token minted for it
+  if (scope && scope.repositories !== null) {
+    const grant = await findActiveProductGrant(db, repo.id, user.id);
+    if (grant && scopeWithinGrant(scope, repo.id, grant)) return true;
   }
 
   return false;

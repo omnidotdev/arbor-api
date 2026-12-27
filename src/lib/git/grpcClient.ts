@@ -1,11 +1,16 @@
 import path from "node:path";
 
-import { credentials, loadPackageDefinition, status } from "@grpc/grpc-js";
+import {
+  InterceptingCall,
+  credentials,
+  loadPackageDefinition,
+  status,
+} from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 
 import { GIT_SERVICE_URL, useArborGit } from "lib/config/env.config";
 
-import type { Client } from "@grpc/grpc-js";
+import type { Client, Interceptor } from "@grpc/grpc-js";
 import type { ScopeBounds } from "./receivePackGuard";
 
 /**
@@ -35,19 +40,74 @@ const loadGitServiceCtor = () => {
 };
 
 /**
- * Reconnect backoff for the backend channel. Capped low so arbor-api recovers
- * within seconds once arbor-git comes back (e.g. both pods rescheduled together)
- * instead of the multi-minute grpc-js default
+ * Largest message sent to arbor-git, in bytes (32 MiB). Matches arbor-git's
+ * decode limit, so the largest CommitFiles request (24 MiB of content plus
+ * its paths, message and envelope) fits
  */
-const CHANNEL_OPTIONS = {
+export const MAX_GRPC_SEND_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Options for the backend channel. Reconnect backoff is capped low so
+ * arbor-api recovers within seconds once arbor-git comes back (e.g. both pods
+ * rescheduled together) instead of the multi-minute grpc-js default, and the
+ * send limit is explicit rather than the grpc-js default
+ */
+export const CHANNEL_OPTIONS = {
   "grpc.initial_reconnect_backoff_ms": 500,
   "grpc.max_reconnect_backoff_ms": 5000,
+  "grpc.max_send_message_length": MAX_GRPC_SEND_BYTES,
 };
 
+/**
+ * How long a unary call may take before it fails, in milliseconds. Longer than
+ * the 10 seconds arbor-git waits for running pushes before a rename
+ */
+export const UNARY_DEADLINE_MS = 30_000;
+
+/**
+ * Unary calls that need longer. Each outlasts arbor-git's own limit where it
+ * has one (10 minutes for a clone), so its answer arrives instead of a timeout
+ */
+export const LONG_DEADLINES_MS: Readonly<Record<string, number>> = {
+  CloneRepository: 11 * 60_000,
+  CommitFiles: 2 * 60_000,
+};
+
+/**
+ * Give every unary call a deadline, so a backend that stops answering fails
+ * requests instead of holding them open. Applied to the whole client, so a new
+ * call cannot be added without one. Packs and other streams are left alone:
+ * their length depends on the repository and the connection
+ */
+export const createDeadlineInterceptor =
+  (
+    unaryMs = UNARY_DEADLINE_MS,
+    longMs: Readonly<Record<string, number>> = LONG_DEADLINES_MS,
+  ): Interceptor =>
+  (options, nextCall) => {
+    const { path, requestStream, responseStream } = options.method_definition;
+    if (requestStream || responseStream || options.deadline !== undefined)
+      return new InterceptingCall(nextCall(options));
+
+    const method = path.slice(path.lastIndexOf("/") + 1);
+    return new InterceptingCall(
+      nextCall({
+        ...options,
+        deadline: Date.now() + (longMs[method] ?? unaryMs),
+      }),
+    );
+  };
+
 /** Create a GitService client for a `host:port` address (insecure, cluster-internal). */
-export const createGitServiceClient = (url: string): Client => {
+export const createGitServiceClient = (
+  url: string,
+  deadlines: Interceptor = createDeadlineInterceptor(),
+): Client => {
   const GitService = loadGitServiceCtor();
-  return new GitService(url, credentials.createInsecure(), CHANNEL_OPTIONS);
+  return new GitService(url, credentials.createInsecure(), {
+    ...CHANNEL_OPTIONS,
+    interceptors: [deadlines],
+  });
 };
 
 /**
@@ -821,6 +881,63 @@ export const getRepositorySizeViaBackend = async (
   }
 };
 
+/**
+ * Make sure a repository is gone from the backend (DeleteRepository). One the
+ * backend does not have is already gone, so that resolves too; any backend
+ * error rejects, so a failed removal is never taken for a finished one
+ */
+export const purgeRepositoryViaBackend = async (
+  client: Client,
+  owner: string,
+  repo: string,
+): Promise<void> => {
+  await unary(client, "deleteRepository", {
+    repository: { owner, name: repo },
+  });
+};
+
+/** What moving a repository's storage did, or would do on a dry run */
+export type StorageMoveOutcome =
+  /** The storage moved */
+  | "moved"
+  /** Only the target exists: an earlier move already did it */
+  | "already-moved"
+  /** Neither path exists */
+  | "source-missing"
+  /** Both paths exist, so nothing was touched */
+  | "both-exist"
+  /** The repository is in use, so nothing was touched; try again */
+  | "busy";
+
+const STORAGE_MOVE_OUTCOMES: Readonly<Record<string, StorageMoveOutcome>> = {
+  MOVE_REPOSITORY_STORAGE_OUTCOME_MOVED: "moved",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_ALREADY_MOVED: "already-moved",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_SOURCE_MISSING: "source-missing",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BOTH_EXIST: "both-exist",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BUSY: "busy",
+};
+
+/**
+ * Move a repository between its owner path and its id path on the backend
+ * (MoveRepositoryStorage), which waits for pushes running in it first. Rejects
+ * on a backend error, and on an arbor-git too old to know the call
+ */
+export const moveStorageViaBackend = async (
+  client: Client,
+  from: { owner: string; name: string },
+  to: { owner: string; name: string },
+  dryRun: boolean,
+): Promise<StorageMoveOutcome> => {
+  const { outcome } = await unary<{ outcome?: string }>(
+    client,
+    "moveRepositoryStorage",
+    { from, to, dryRun },
+  );
+  const known = STORAGE_MOVE_OUTCOMES[outcome ?? ""];
+  if (!known) throw new Error("arbor-git answered with an unknown outcome");
+  return known;
+};
+
 /** Clone a remote into a new repository on the backend (CloneRepository); rejects on error */
 export const cloneRepositoryViaBackend = async (
   client: Client,
@@ -865,4 +982,70 @@ export const deleteTagViaBackend = async (
     name,
   });
   return Boolean(response.deleted);
+};
+
+/** A CommitFiles outcome, as the backend reports it */
+export type CommitFilesStatus =
+  | "committed"
+  | "ref-moved"
+  | "ref-exists"
+  | "unchanged";
+
+/**
+ * Write one commit of file changes onto a branch through the backend
+ * (CommitFiles), with a compare-and-swap on the ref. `expectedRefOid` null
+ * creates the branch. A refusal that wrote no ref comes back as its status;
+ * invalid input and backend errors reject (INVALID_ARGUMENT, NOT_FOUND for a
+ * missing parent, ABORTED when another writer holds the branch lock)
+ */
+export const commitFilesViaBackend = async (
+  client: Client,
+  owner: string,
+  repo: string,
+  request: {
+    branch: string;
+    parentOid: string;
+    expectedRefOid: string | null;
+    message: string;
+    author: { name: string; email: string };
+    files: Array<
+      { path: string; content: Buffer } | { path: string; delete: true }
+    >;
+  },
+): Promise<{ commitOid: string | null; status: CommitFilesStatus }> => {
+  const response = await unary<{ commitOid?: string; status?: string }>(
+    client,
+    "commitFiles",
+    {
+      repository: { owner, name: repo },
+      branch: request.branch,
+      parentOid: request.parentOid,
+      ...(request.expectedRefOid
+        ? { expectedRefOid: request.expectedRefOid }
+        : {}),
+      message: request.message,
+      author: {
+        name: request.author.name,
+        email: request.author.email,
+        timestamp: Math.floor(Date.now() / 1000),
+        offsetMinutes: 0,
+      },
+      files: request.files.map((file) =>
+        "delete" in file
+          ? { path: file.path, delete: true }
+          : { path: file.path, content: file.content },
+      ),
+    },
+  );
+
+  const status = response.status as CommitFilesStatus | undefined;
+  if (
+    status !== "committed" &&
+    status !== "ref-moved" &&
+    status !== "ref-exists" &&
+    status !== "unchanged"
+  )
+    throw new Error(`arbor-git answered CommitFiles with ${status}`);
+
+  return { commitOid: response.commitOid || null, status };
 };

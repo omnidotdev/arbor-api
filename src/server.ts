@@ -16,11 +16,17 @@ import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import { startStaleMembershipSweep } from "lib/auth/organizationMembership";
+import {
+  startRepositoryReadTokenSweep,
+  sweepExpiredRepositoryReadTokens,
+} from "lib/auth/repositoryReadToken";
 import { betaStaffGate } from "lib/beta/staffEnrollment";
 import appConfig from "lib/config/app.config";
 import {
   ALLOW_RLS_BYPASS,
   CORS_ALLOWED_ORIGINS,
+  INTERNAL_PORT,
   PORT,
   VORTEX_API_KEY,
   VORTEX_API_URL,
@@ -47,13 +53,20 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
-import { safeYogaLogger } from "lib/logging/logSafeError";
+import { sweepDeletedAccounts, sweepPurgedWorkspaces } from "lib/idp/deletion";
 import { rateLimit } from "lib/middleware/rateLimit";
+import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
+import { sweepStoragePurges } from "lib/repository/storagePurge";
 import { initializeSearchIndexes, search } from "lib/search";
+import { startSweep } from "lib/sweep";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
+import {
+  createInternalApp,
+  refuseInternalRoutes,
+} from "routes/internal.routes";
 
 const commit = (() => {
   try {
@@ -117,6 +130,22 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
       source: "omni.arbor",
       description:
         "A change landed, carrying linked issue/task references for Backfeed/Runa",
+    },
+    {
+      name: "arbor.verification_check.reported",
+      source: "omni.arbor",
+      description:
+        "A verification check was created or updated on a change (ids and outcome only)",
+    },
+    {
+      name: "arbor.product_grant.created",
+      source: "omni.arbor",
+      description: "A repository was granted to a first-party product",
+    },
+    {
+      name: "arbor.product_grant.revoked",
+      source: "omni.arbor",
+      description: "A first-party product's repository grant was revoked",
     },
     // shared cross-product contract: registers the validated payload schema
     // (required identity, non-empty handle) Bifrost ingests, not a bare name,
@@ -190,6 +219,8 @@ const app = new Elysia({
     },
   }),
 })
+  // Service-to-service routes live on the internal listener only
+  .use(refuseInternalRoutes)
   .get("/health", () => ({ status: "ok", commit }))
   .use(
     cors({
@@ -223,10 +254,10 @@ const app = new Elysia({
       serviceKey: accountExportServiceKey,
       db: dbPool,
       gitBaseUrl,
-      listRefs: async (owner, slug) => {
+      listRefs: async ({ owner, name }) => {
         const [branches, tags] = await Promise.all([
-          gitService.listBranches(owner, slug),
-          gitService.listTags(owner, slug),
+          gitService.listBranches(owner, name),
+          gitService.listTags(owner, name),
         ]);
         return { branches, tags };
       },
@@ -279,6 +310,11 @@ const app = new Elysia({
   )
   .listen(PORT);
 
+// Service-to-service listener (build read tokens, for a flagged service
+// user's token only), reached in-cluster only. Plain HTTP: it never leaves
+// the cluster network
+const internalApp = createInternalApp().listen(INTERNAL_PORT);
+
 // Ensure the local git repositories directory exists, only for in-process git:
 // with arbor-git configured the repositories live on its volume instead
 if (!isArborGitEnabled()) {
@@ -292,6 +328,35 @@ if (!isArborGitEnabled()) {
 // fall back to in-process git). Not awaited: the boot path must not block on it
 initArborGitBackend().catch((err) => {
   console.error("[Git] arbor-git backend init failed:", err);
+});
+
+// Delete expired build read tokens, expired product job tokens, and
+// unconfirmed workspace memberships now and every so often. Not awaited, and a
+// failed pass only logs
+startRepositoryReadTokenSweep(
+  async () =>
+    (await sweepExpiredRepositoryReadTokens()) +
+    (await sweepExpiredProductTokens(dbPool)),
+);
+startStaleMembershipSweep();
+
+// Finish removing git storage of repositories that are gone
+startSweep("Storage", async () => {
+  const removed = await sweepStoragePurges(dbPool);
+  return removed ? `Removed storage of ${removed} deleted repositories` : null;
+});
+
+// Finish what workspace and account deletions left behind. Each a sweep of its
+// own, so one that fails holds up none of the others
+startSweep("IDP Deletion", async () => {
+  const deleted = await sweepPurgedWorkspaces(dbPool);
+  return deleted ? `Deleted ${deleted} purged workspaces` : null;
+});
+startSweep("IDP Deletion", async () => {
+  const swept = await sweepDeletedAccounts(dbPool);
+  return Object.values(swept).some(Boolean)
+    ? `Finished deleted accounts: ${JSON.stringify(swept)}`
+    : null;
 });
 
 // Initialize search indexes if search is enabled
@@ -311,6 +376,10 @@ console.info(
 
 console.info(`🌳 ${appConfig.name} Git API running at ${app.server?.url}git`);
 
+console.info(
+  `🔒 ${appConfig.name} internal API (in-cluster only) running at ${internalApp.server?.url}internal`,
+);
+
 if (mcpEnabled) {
   console.info(
     `🤖 ${appConfig.name} MCP server mounted at ${app.server?.url}mcp`,
@@ -323,6 +392,7 @@ const shutdown = (signal: string) => {
   console.info(`[Server] Received ${signal}, shutting down...`);
   pgSubscriber.release();
   app.stop();
+  internalApp.stop();
   process.exit(0);
 };
 

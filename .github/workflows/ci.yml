@@ -118,6 +118,44 @@ jobs:
       - name: Verify read authorization
         run: bun run src/scripts/verifyReadAuthorization.ts
 
+      - name: Product grants against Postgres
+        run: bun test src/lib/productGrant src/lib/graphql/plugins/productGrant/ProductWriteGuard.plugin.test.ts src/lib/graphql/plugins/authorization/ReviewedCommit.plugin.test.ts
+        env:
+          PRODUCT_GRANT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      - name: Check events against Postgres
+        run: bun test src/lib/graphql/plugins/stack
+        env:
+          CHECK_EVENTS_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      - name: Merge expected commit against Postgres
+        run: bun test src/lib/stack/expectedCommit.test.ts
+        env:
+          EXPECTED_COMMIT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      # The read scope on every path to a row (nested relations, single-row
+      # lookups, node) and the relation filter whitelist, as real queries
+      - name: Read scope and relation filters against Postgres
+        run: bun test src/lib/graphql/plugins/authorization/RepositoryRead.plugin.test.ts src/lib/graphql/plugins/authorization/RelationFilters.plugin.test.ts
+        env:
+          READ_SCOPE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+          RELATION_FILTER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      # Account deletions from the identity provider, including a run under
+      # forced row-level security
+      - name: Identity provider deletions against Postgres
+        run: bun test src/lib/idp/deletion.integration.test.ts src/lib/idp/deletedIdentity.integration.test.ts
+        env:
+          IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
+      # Clone, fetch and push by URL against real bare repositories, stored at
+      # the legacy path and under the repository's id, the move between the
+      # two, and removal records
+      - name: Git storage against Postgres
+        run: bun test --timeout 30000 src/routes/gitStorage.integration.test.ts src/routes/storageMigration.integration.test.ts src/lib/repository/storagePurge.integration.test.ts
+        env:
+          GIT_STORAGE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
       # which the unit suite skips without a database

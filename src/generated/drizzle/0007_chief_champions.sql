@@ -1,0 +1,1 @@
+ALTER TABLE "organization_member" ADD COLUMN "session_confirmed_at" timestamp(6) with time zone;

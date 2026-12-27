@@ -38,6 +38,13 @@ export interface TokenScope {
    * reaches nothing.
    */
   repositories: RepositoryScope[] | null;
+  /**
+   * Set only for a repository read token minted for a workspace build (see
+   * `lib/auth/repositoryReadToken`): the Arbor organization the token is bound
+   * to. Such a token is read-only and confined to one repository, which it
+   * reads (private or not) while that repository belongs to this organization
+   */
+  boundOrganizationId?: string | null;
 }
 
 /**
@@ -103,6 +110,21 @@ export const scopeBoundsForRepository = (
   if (bound.refPatterns === null && bound.pathPatterns === null) return null;
   return { refPatterns: bound.refPatterns, pathPatterns: bound.pathPatterns };
 };
+
+/**
+ * Whether a workspace-bound read token reads a repository on its own
+ * authority: the repository is the one the token is confined to, and it still
+ * belongs to the organization the token was minted for. Read only; it never
+ * stands in for write access. Any other credential gets false, so its access
+ * keeps coming from its owner's permissions alone
+ */
+export const scopeBindingAllowsRead = (
+  scope: TokenScope | null | undefined,
+  repository: { id: string; organizationId: string | null },
+): boolean =>
+  !!scope?.boundOrganizationId &&
+  repository.organizationId === scope.boundOrganizationId &&
+  scopeAllowsRepository(scope, repository.id);
 
 /**
  * Whether the scope permits touching a ref in a repository.

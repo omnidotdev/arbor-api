@@ -11,18 +11,41 @@ import {
   getRepositoryInfoViaBackend,
   initRepositoryViaBackend,
   isArborGitEnabled,
+  moveStorageViaBackend,
+  purgeRepositoryViaBackend,
   relocateRepositoryViaBackend,
   renameRepositoryViaBackend,
   repositoryExistsViaBackend,
 } from "./grpcClient";
+import { ID_STORAGE_OWNER, assertRepositoryPathSegments } from "./pathSegments";
 import {
   ensureOwnerDirectory,
   getRepositoryPath,
   gitStorageConfig,
 } from "./storage.config";
-import { resolveStorageOwner } from "./storageOwner";
+import { idStorageKey, storageKeyFor } from "./storageKey";
 
 import type { dbPool } from "lib/db/db";
+import type { StorageMoveOutcome } from "./grpcClient";
+import type { StorageKey } from "./storageKey";
+
+/**
+ * Whether every owner and slug is a safe storage path segment. Checked before
+ * any storage operation, on the arbor-git backend as well as the local
+ * volume, so a bad value is refused rather than acted on
+ */
+const safePaths = (...pairs: [owner: string, repo: string][]): boolean => {
+  try {
+    for (const [owner, repo] of pairs)
+      assertRepositoryPathSegments(owner, repo);
+    return true;
+  } catch {
+    console.error(
+      "[Git] Refused a storage operation on an invalid repository path",
+    );
+    return false;
+  }
+};
 
 /**
  * Repository lifecycle management.
@@ -32,6 +55,8 @@ export const repositoryService = {
    * Initialize a new bare repository.
    */
   async init(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return initRepositoryViaBackend(
@@ -67,6 +92,8 @@ export const repositoryService = {
    * Check if a repository exists on disk.
    */
   async exists(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return repositoryExistsViaBackend(client, owner, repo);
@@ -87,6 +114,8 @@ export const repositoryService = {
    * Delete a repository from disk.
    */
   async delete(owner: string, repo: string): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       return deleteRepositoryViaBackend(client, owner, repo);
@@ -107,6 +136,64 @@ export const repositoryService = {
   },
 
   /**
+   * Make sure the storage kept under a repository's id is gone. Takes the id
+   * rather than a path, so it can reach no other repository's storage. Unlike
+   * {@link delete} it throws when the removal fails, so the caller can retry
+   * until it resolves (see `lib/repository/storagePurge`)
+   */
+  async purge(repositoryId: string): Promise<void> {
+    const { owner, name } = idStorageKey(repositoryId);
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      await purgeRepositoryViaBackend(client, owner, name);
+      return;
+    }
+
+    await rm(getRepositoryPath(owner, name), { recursive: true, force: true });
+  },
+
+  /**
+   * Move a repository's storage between its owner path and its id path, once
+   * (see `lib/repository/migrateStorage`). Exactly one side must be the id
+   * path. Safe to repeat: the outcome says what was found, and nothing is
+   * touched unless only the source exists. Throws when it cannot tell
+   */
+  async moveStorage(
+    from: StorageKey,
+    to: StorageKey,
+    { dryRun }: { dryRun: boolean },
+  ): Promise<StorageMoveOutcome> {
+    assertRepositoryPathSegments(from.owner, from.name);
+    assertRepositoryPathSegments(to.owner, to.name);
+    if ((from.owner === ID_STORAGE_OWNER) === (to.owner === ID_STORAGE_OWNER))
+      throw new Error("A storage move goes between an owner and an id path");
+
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client)
+      return moveStorageViaBackend(client, from, to, dryRun);
+
+    const [source, target] = [from, to].map(({ owner, name }) =>
+      getRepositoryPath(owner, name),
+    ) as [string, string];
+    const present = (path: string) =>
+      access(path).then(
+        () => true,
+        (error) => {
+          if ((error as { code?: string }).code === "ENOENT") return false;
+          throw error;
+        },
+      );
+    const [atSource, atTarget] = [await present(source), await present(target)];
+    if (!atSource) return atTarget ? "already-moved" : "source-missing";
+    if (atTarget) return "both-exist";
+    if (!dryRun) {
+      await ensureOwnerDirectory(to.owner);
+      await rename(source, target);
+    }
+    return "moved";
+  },
+
+  /**
    * Rename a repository's on-disk storage by moving its bare directory.
    *
    * A rename only changes the slug, so the owner directory is unchanged and the
@@ -122,6 +209,8 @@ export const repositoryService = {
     oldSlug: string,
     newSlug: string,
   ): Promise<boolean> {
+    if (!safePaths([owner, oldSlug], [owner, newSlug])) return false;
+
     // Nothing to move when the slug is unchanged
     if (oldSlug === newSlug) return true;
 
@@ -171,6 +260,8 @@ export const repositoryService = {
     slug: string,
     newOwner: string,
   ): Promise<boolean> {
+    if (!safePaths([owner, slug], [newOwner, slug])) return false;
+
     if (owner === newOwner) return true;
 
     const client = getArborGitClient();
@@ -235,6 +326,8 @@ export const repositoryService = {
       }) => void;
     } = {},
   ): Promise<boolean> {
+    if (!safePaths([owner, repo])) return false;
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       // onProgress is not streamed back from the backend. The URL may carry
@@ -290,6 +383,16 @@ export const repositoryService = {
     branchCount: number;
     tagCount: number;
   }> {
+    if (!safePaths([owner, repo])) {
+      return {
+        exists: false,
+        isEmpty: true,
+        defaultBranch: null,
+        branchCount: 0,
+        tagCount: 0,
+      };
+    }
+
     const client = getArborGitClient();
     if (isArborGitEnabled() && client) {
       const info = await getRepositoryInfoViaBackend(client, owner, repo);
@@ -362,20 +465,19 @@ export const repositoryService = {
 };
 
 /**
- * Remove a repository's on-disk git storage given its row id.
+ * Remove the git storage of a repository still kept under its owner and slug,
+ * given its row id.
  *
- * The on-disk owner directory is the owning user's username, for personal and
- * organization repositories alike: organization identity (name, slug) lives in
- * the IDP rather than the database, and the Smart-HTTP routes resolve a
- * repository from its owner username (see resolveRepositorySummary), so bare
- * repositories are always stored under {username}/{slug}.git. The row is
- * resolved while it is still present, then the storage is deleted from disk.
+ * The row is read while it is still present, since it says where the storage
+ * lives (see storageKeyFor), then the storage is deleted from disk. Storage
+ * kept under the repository's id is left alone here: it can be named without
+ * the row, so it goes after the row has (see `lib/repository/storagePurge`).
  *
  * Any failure (repository already gone, storage missing, filesystem error) is
  * logged server-side and swallowed so that repository deletion never fails, and
  * no internal detail leaks to the client, because of a storage-cleanup problem.
  */
-export const deleteRepositoryStorageById = async (
+export const deleteLegacyRepositoryStorage = async (
   rowId: string,
   db: typeof dbPool,
 ): Promise<void> => {
@@ -387,12 +489,12 @@ export const deleteRepositoryStorageById = async (
       with: { owner: { columns: { username: true } } },
     });
 
-    if (!repository) return;
-    const ownerUsername = await resolveStorageOwner(repository, db);
+    if (!repository || repository.storageKey !== null) return;
+    const storage = await storageKeyFor(repository, db);
 
-    if (!ownerUsername) return;
+    if (!storage) return;
 
-    await repositoryService.delete(ownerUsername, repository.slug);
+    await repositoryService.delete(storage.owner, storage.name);
   } catch (error) {
     console.error(
       "[Git] Failed to remove repository storage on delete:",

@@ -4,6 +4,11 @@
 export const {
   NODE_ENV,
   PORT = 4000,
+  // Port of the service-to-service listener (`/internal/*`, build read-token
+  // minting). Never exposed publicly: only a cluster-internal Service routes
+  // to it, and the public listener on PORT refuses every `/internal` path.
+  // 4091 is clear of every other fleet service's local port
+  INTERNAL_PORT = 4091,
   HOST = "0.0.0.0",
   DATABASE_URL,
   // Optional. Connection used only for GraphQL query execution, so it can be
@@ -12,6 +17,17 @@ export const {
   // DATABASE_URL, which is the current single-role behaviour
   GRAPHQL_DATABASE_URL,
   AUTH_BASE_URL,
+  // Comma-separated audiences a JWT access token must carry (defaults to
+  // https://api.arbor.omni.dev). Opaque tokens carry none and are checked by
+  // userinfo
+  AUTH_AUDIENCE,
+  // Comma-separated OAuth client ids of Arbor's own sign-in clients. An opaque
+  // token from any other client is logged or refused (see AUTH_AUDIENCE_MODE).
+  // Unset accepts opaque tokens from any client
+  AUTH_CLIENT_IDS,
+  // `log` (default) accepts a token issued for another API or client and logs
+  // it; `enforce` refuses it
+  AUTH_AUDIENCE_MODE,
   // Bearer key presented to Gatekeeper's /api/stats for the public Omni
   // userbase count shown on /apply (unset = falls back to the local applicant
   // count)
@@ -89,6 +105,14 @@ export const isDevEnv = NODE_ENV === "development",
   betaGateEnabled = ARBOR_BETA_GATE_ENABLED === "true",
   /** Whether arbor is launched. When false, only founders reach the app */
   arborLaunched = ARBOR_LAUNCHED !== "false";
+
+// Both listeners bind on boot, so one port for both cannot work. Fail loudly
+// rather than let the second bind error obscure the cause
+if (Number(INTERNAL_PORT) === Number(PORT)) {
+  throw new Error(
+    `INTERNAL_PORT (${INTERNAL_PORT}) must differ from PORT (${PORT}): the internal listener is never public`,
+  );
+}
 
 /**
  * User IDs allowed through the closed-beta gate without an approved application,

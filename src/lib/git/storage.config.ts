@@ -1,14 +1,20 @@
 import { mkdir, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import {
   getArborGitClient,
   getRepositorySizeViaBackend,
   isArborGitEnabled,
 } from "./grpcClient";
-import { resolveStorageOwner } from "./storageOwner";
+import {
+  InvalidRepositoryPathError,
+  isSafePathSegment,
+  isSafeRepositoryPath,
+} from "./pathSegments";
+import { storageKeyFor } from "./storageKey";
 
 import type { dbPool } from "lib/db/db";
+import type { StorageKey } from "./storageKey";
 
 /**
  * Git storage configuration.
@@ -35,11 +41,40 @@ export const gitStorageConfig = {
 };
 
 /**
+ * The owner directory, checked to sit directly under the base, so no owner
+ * value can address a path outside it
+ */
+const ownerDirectory = (owner: string): string => {
+  if (!isSafePathSegment(owner)) throw new InvalidRepositoryPathError();
+
+  const base = resolve(gitStorageConfig.repositoriesPath);
+  const ownerPath = resolve(base, owner);
+  if (!ownerPath.startsWith(`${base}${sep}`)) {
+    throw new InvalidRepositoryPathError();
+  }
+
+  return ownerPath;
+};
+
+/**
  * Get the filesystem path for a repository.
- * Repositories are stored as bare repos at: {basePath}/{owner}/{repo}.git
+ * Repositories are stored as bare repos at: {basePath}/{owner}/{repo}.git, with
+ * the two segments `storageKeyFor` resolves.
+ * Throws `InvalidRepositoryPathError` unless the path stays inside the
+ * owner's directory, so no owner or slug (`..`, `../victim/site`) can make a
+ * delete, rename or init act on another repository's storage
  */
 export function getRepositoryPath(owner: string, repo: string): string {
-  return join(gitStorageConfig.repositoriesPath, owner, `${repo}.git`);
+  const ownerPath = ownerDirectory(owner);
+  if (!isSafeRepositoryPath(owner, repo))
+    throw new InvalidRepositoryPathError();
+
+  const repoPath = resolve(ownerPath, `${repo}.git`);
+  if (!repoPath.startsWith(`${ownerPath}${sep}`)) {
+    throw new InvalidRepositoryPathError();
+  }
+
+  return repoPath;
 }
 
 /**
@@ -53,8 +88,7 @@ export async function ensureReposDirectory(): Promise<void> {
  * Ensure the owner directory exists.
  */
 export async function ensureOwnerDirectory(owner: string): Promise<void> {
-  const ownerPath = join(gitStorageConfig.repositoriesPath, owner);
-  await mkdir(ownerPath, { recursive: true });
+  await mkdir(ownerDirectory(owner), { recursive: true });
 }
 
 // --- Storage size calculation ---
@@ -62,7 +96,7 @@ export async function ensureOwnerDirectory(owner: string): Promise<void> {
 /** Cache TTL for repository size calculations (30 seconds) */
 const SIZE_CACHE_TTL_MS = 30_000;
 
-/** Cached size entries: path -> { bytes, expiresAt } */
+/** Cached size entries: repository id -> { bytes, expiresAt } */
 const sizeCache = new Map<string, { bytes: number; expiresAt: number }>();
 
 /**
@@ -89,34 +123,35 @@ async function getDirectorySize(dirPath: string): Promise<number> {
 
 /**
  * Get the on-disk size of a single repository in bytes.
- * Results are cached for 30 seconds to avoid expensive traversals on every push.
+ * Results are cached for 30 seconds to avoid expensive traversals on every push,
+ * under the repository's id, so a rename, transfer or storage move keeps them.
  *
  * With arbor-git configured the size is measured on its volume, where the
  * repositories live; a backend error rejects so a storage limit is never
  * checked against the stale local copy (or a guessed 0).
  */
 export async function getRepositorySize(
-  owner: string,
-  repo: string,
+  repositoryId: string,
+  { owner, name }: StorageKey,
 ): Promise<number> {
-  const repoPath = getRepositoryPath(owner, repo);
+  const repoPath = getRepositoryPath(owner, name);
   const now = Date.now();
 
-  const cached = sizeCache.get(repoPath);
+  const cached = sizeCache.get(repositoryId);
   if (cached && cached.expiresAt > now) {
     return cached.bytes;
   }
 
   const client = getArborGitClient();
   if (isArborGitEnabled() && client) {
-    const bytes = await getRepositorySizeViaBackend(client, owner, repo);
-    sizeCache.set(repoPath, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
+    const bytes = await getRepositorySizeViaBackend(client, owner, name);
+    sizeCache.set(repositoryId, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
     return bytes;
   }
 
   try {
     const bytes = await getDirectorySize(repoPath);
-    sizeCache.set(repoPath, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
+    sizeCache.set(repositoryId, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
     return bytes;
   } catch {
     // Repository doesn't exist on disk yet
@@ -126,7 +161,7 @@ export async function getRepositorySize(
 
 /**
  * Get the total storage usage for an organization by summing all its repo sizes.
- * Queries the DB for repo slugs belonging to the org, then calculates disk usage.
+ * Queries the DB for the org's repositories, then calculates disk usage.
  *
  * @param organizationId - Internal organization UUID
  * @param db - Drizzle database client
@@ -137,14 +172,14 @@ export async function getOrganizationStorageBytes(
 ): Promise<number> {
   const repos = await db.query.repositoryTable.findMany({
     where: (table, { eq }) => eq(table.organizationId, organizationId),
-    columns: { slug: true },
+    columns: { id: true, slug: true, ownerId: true, storageKey: true },
     with: { owner: { columns: { username: true } } },
   });
 
   const sizes = await Promise.all(
     repos.map(async (repo) => {
-      const owner = await resolveStorageOwner(repo, db);
-      return owner ? getRepositorySize(owner, repo.slug) : 0;
+      const storage = await storageKeyFor(repo, db);
+      return storage ? getRepositorySize(repo.id, storage) : 0;
     }),
   );
 
@@ -155,10 +190,6 @@ export async function getOrganizationStorageBytes(
  * Invalidate the size cache for a specific repository.
  * Call after a push completes so the next check reflects the new size.
  */
-export function invalidateRepositorySizeCache(
-  owner: string,
-  repo: string,
-): void {
-  const repoPath = getRepositoryPath(owner, repo);
-  sizeCache.delete(repoPath);
+export function invalidateRepositorySizeCache(repositoryId: string): void {
+  sizeCache.delete(repositoryId);
 }

@@ -115,21 +115,64 @@ describe("rate limiting middleware", () => {
     expect(health2.status).toBe(200);
   });
 
-  test("uses x-real-ip header as fallback", async () => {
+  test("ignores x-real-ip, which a client can set itself", async () => {
     const app = new Elysia()
       .use(rateLimit({ max: 1, windowMs: 60_000 }))
       .get("/test", () => "ok");
 
     const res1 = await app.handle(
       new Request("http://localhost/test", {
-        headers: { "x-real-ip": "real-ip-client" },
+        headers: { "x-forwarded-for": "9.9.9.1", "x-real-ip": "10.0.0.1" },
+      }),
+    );
+    expect(res1.status).toBe(200);
+
+    // A fresh x-real-ip does not mint a fresh bucket
+    const res2 = await app.handle(
+      new Request("http://localhost/test", {
+        headers: { "x-forwarded-for": "9.9.9.1", "x-real-ip": "10.0.0.2" },
+      }),
+    );
+    expect(res2.status).toBe(429);
+  });
+
+  test("keys on the address the ingress appended, not client-written entries", async () => {
+    const app = new Elysia()
+      .use(rateLimit({ max: 1, windowMs: 60_000 }))
+      .get("/test", () => "ok");
+
+    const res1 = await app.handle(
+      new Request("http://localhost/test", {
+        headers: { "x-forwarded-for": "1.1.1.1, 9.9.9.2" },
+      }),
+    );
+    expect(res1.status).toBe(200);
+
+    // Rotating the left-most entry is the same client to the limiter
+    const res2 = await app.handle(
+      new Request("http://localhost/test", {
+        headers: { "x-forwarded-for": "2.2.2.2, 9.9.9.2" },
+      }),
+    );
+    expect(res2.status).toBe(429);
+  });
+
+  test("reads the entry trustedProxyHops from the right behind a CDN", async () => {
+    const app = new Elysia()
+      .use(rateLimit({ max: 1, windowMs: 60_000, trustedProxyHops: 2 }))
+      .get("/test", () => "ok");
+
+    // Client-written entry, then the client the CDN saw, then the CDN
+    const res1 = await app.handle(
+      new Request("http://localhost/test", {
+        headers: { "x-forwarded-for": "1.1.1.1, 9.9.9.3, 172.64.0.1" },
       }),
     );
     expect(res1.status).toBe(200);
 
     const res2 = await app.handle(
       new Request("http://localhost/test", {
-        headers: { "x-real-ip": "real-ip-client" },
+        headers: { "x-forwarded-for": "2.2.2.2, 9.9.9.3, 172.64.0.2" },
       }),
     );
     expect(res2.status).toBe(429);

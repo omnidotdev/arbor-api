@@ -62,11 +62,15 @@ mock.module("lib/git/storage.config", () => ({
 }));
 
 // Import AFTER mocks are registered
-const { deleteRepositoryStorageById, repositoryService } = await import(
+const { deleteLegacyRepositoryStorage, repositoryService } = await import(
   "./repository.service"
 );
 
+const REPO_ID = "0b0f7d5e-3c1a-4c53-9a55-0d8f7a3b2c1d";
+
 type RepoRow = {
+  id: string;
+  storageKey: string | null;
   slug: string;
   owner: { username: string } | null;
 } | null;
@@ -152,11 +156,40 @@ describe("repositoryService.rename", () => {
   });
 });
 
-describe("deleteRepositoryStorageById", () => {
-  test("removes storage under the owning user's username", async () => {
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+describe("repositoryService.purge", () => {
+  test("removes the storage kept under the id", async () => {
+    await repositoryService.purge(REPO_ID);
 
-    await deleteRepositoryStorageById("r1", db);
+    expect(rmCalls.map(({ path }) => path)).toEqual([
+      getRepositoryPath("_id", REPO_ID),
+    ]);
+  });
+
+  test("reports a removal that failed, so it is retried", async () => {
+    rmImpl = async () => {
+      throw new Error("EACCES");
+    };
+
+    expect(repositoryService.purge(REPO_ID)).rejects.toThrow("EACCES");
+  });
+
+  test("refuses anything that is not an id", async () => {
+    for (const id of ["", "..", "../alice/site", "alice", `${REPO_ID}/..`])
+      expect(repositoryService.purge(id)).rejects.toThrow();
+    expect(rmCalls).toHaveLength(0);
+  });
+});
+
+describe("deleteLegacyRepositoryStorage", () => {
+  test("removes storage under the owning user's username", async () => {
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
+
+    await deleteLegacyRepositoryStorage("r1", db);
 
     expect(rmCalls).toHaveLength(1);
     expect(rmCalls[0]?.path).toBe(getRepositoryPath("alice", "repo"));
@@ -165,18 +198,36 @@ describe("deleteRepositoryStorageById", () => {
   test("removes org-owned storage under the owner username, not the org", async () => {
     // Organization identity lives in the IDP; org repos are still stored on
     // disk under the owning user's username
-    const db = makeDb({ slug: "api", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "api",
+      owner: { username: "alice" },
+    });
 
-    await deleteRepositoryStorageById("r2", db);
+    await deleteLegacyRepositoryStorage("r2", db);
 
     expect(rmCalls).toHaveLength(1);
     expect(rmCalls[0]?.path).toBe(getRepositoryPath("alice", "api"));
   });
 
+  test("leaves storage kept under the repository's id to the purge that follows the deletion", async () => {
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: REPO_ID,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
+
+    await deleteLegacyRepositoryStorage(REPO_ID, db);
+
+    expect(rmCalls).toHaveLength(0);
+  });
+
   test("is a no-op when the repository row cannot be resolved", async () => {
     const db = makeDb(null);
 
-    await deleteRepositoryStorageById("missing", db);
+    await deleteLegacyRepositoryStorage("missing", db);
 
     expect(rmCalls).toHaveLength(0);
   });
@@ -185,19 +236,80 @@ describe("deleteRepositoryStorageById", () => {
     rmImpl = async () => {
       throw new Error("EACCES");
     };
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
 
     await expect(
-      deleteRepositoryStorageById("r1", db),
+      deleteLegacyRepositoryStorage("r1", db),
     ).resolves.toBeUndefined();
     expect(rmCalls).toHaveLength(1);
   });
 
   test("is a no-op for a blank row id", async () => {
-    const db = makeDb({ slug: "repo", owner: { username: "alice" } });
+    const db = makeDb({
+      id: REPO_ID,
+      storageKey: null,
+      slug: "repo",
+      owner: { username: "alice" },
+    });
 
-    await deleteRepositoryStorageById("", db);
+    await deleteLegacyRepositoryStorage("", db);
 
     expect(rmCalls).toHaveLength(0);
+  });
+});
+
+describe("repository storage path safety", () => {
+  for (const [owner, repo] of [
+    ["victim", "../other"],
+    ["..", "site"],
+    ["victim/..", "site"],
+    ["victim", "../../etc"],
+    ["victim", "a\\b"],
+    ["", "site"],
+    ["victim", ".."],
+  ] as const) {
+    test(`refuses ${JSON.stringify(`${owner}/${repo}`)} on every storage operation`, async () => {
+      rmCalls.length = 0;
+      renameCalls.length = 0;
+
+      expect(await repositoryService.delete(owner, repo)).toBe(false);
+      expect(await repositoryService.init(owner, repo)).toBe(false);
+      expect(await repositoryService.rename(owner, repo, "fine")).toBe(false);
+      expect(await repositoryService.relocate(owner, repo, "fine")).toBe(false);
+      expect(await repositoryService.exists(owner, repo)).toBe(false);
+
+      // nothing on disk was touched
+      expect(rmCalls).toHaveLength(0);
+      expect(renameCalls).toHaveLength(0);
+    });
+  }
+
+  test("refuses to rename a repository onto a slug outside its owner", async () => {
+    rmCalls.length = 0;
+    renameCalls.length = 0;
+
+    for (const newSlug of ["../victim/site", "..", "a/b", ""]) {
+      expect(await repositoryService.rename("alice", "repo", newSlug)).toBe(
+        false,
+      );
+    }
+    expect(renameCalls).toHaveLength(0);
+  });
+
+  test("refuses to move a repository to an owner path outside the base", async () => {
+    rmCalls.length = 0;
+    renameCalls.length = 0;
+
+    for (const newOwner of ["..", "../victim", "a/b", ""]) {
+      expect(await repositoryService.relocate("alice", "repo", newOwner)).toBe(
+        false,
+      );
+    }
+    expect(renameCalls).toHaveLength(0);
   });
 });

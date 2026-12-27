@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * Access gates for the MCP tool surface.
@@ -19,22 +19,42 @@ const state: {
   } | null;
   canRead: boolean;
   canWrite: boolean;
-} = { repo: null, canRead: true, canWrite: true };
+  /** The path `repo` moved away from, when it is no longer where it was */
+  formerPath: string | null;
+} = { repo: null, canRead: true, canWrite: true, formerPath: null };
 
 // Bun module mocks are process-wide and outlive this file, so every stub
 // carries the real module's other exports: a later file importing any of
 // them still links. Loaded cache-busted so it is the real module even when
 // another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"gates"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"gates"}`)),
+};
 
 mock.module("lib/git", () => ({
   ...realGit,
-  resolveRepositorySummary: async () => state.repo,
+  resolveRepositoryRedirect: async (owner: string, repo: string) =>
+    state.formerPath === `${owner}/${repo}`
+      ? { owner: "bob", repo: "moved" }
+      : null,
+  resolveRepositorySummary: async (owner: string, repo: string) =>
+    state.repo &&
+    (!state.formerPath || `${owner}/${repo}` === "bob/moved") && {
+      ...state.repo,
+      slug: repo,
+      storageKey: null,
+      owner: { username: owner },
+    },
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => state.canWrite,
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/db/db", () => ({
   dbPool: {
@@ -101,6 +121,44 @@ beforeEach(() => {
   };
   state.canRead = true;
   state.canWrite = true;
+  state.formerPath = null;
+});
+
+describe("a repository that moved", () => {
+  beforeEach(() => {
+    state.formerPath = "alice/repo";
+  });
+
+  test("is found by its former path", async () => {
+    for (const gate of [gateRead, gateWrite])
+      expect(
+        await gate(makeCaller("write", null), "alice", "repo"),
+      ).toMatchObject({
+        id: "repo-1",
+        slug: "moved",
+        owner: { username: "bob" },
+      });
+  });
+
+  test("is held to the same access as at its own path", async () => {
+    state.canRead = false;
+    state.canWrite = false;
+    const unconfined = makeCaller("write", null);
+    expect(await gateRead(unconfined, "alice", "repo")).toBeNull();
+    expect(await gateWrite(unconfined, "alice", "repo")).toBeNull();
+
+    state.canRead = true;
+    state.canWrite = true;
+    const elsewhere = makeCaller("write", ["other-repo"]);
+    expect(await gateRead(elsewhere, "alice", "repo")).toBeNull();
+    expect(await gateWrite(elsewhere, "alice", "repo")).toBeNull();
+  });
+
+  test("leaves other paths unknown", async () => {
+    expect(
+      await gateRead(makeCaller("write", null), "alice", "other"),
+    ).toBeNull();
+  });
 });
 
 describe("gateRead", () => {

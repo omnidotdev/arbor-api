@@ -3,6 +3,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
+import {
+  administersRepository,
+  toRepositoryOwnership,
+} from "lib/auth/repositoryAuthority";
 import { evaluatePullRequestMergeGate } from "lib/branchProtection/pullRequestMergeGate";
 import { dbPool } from "lib/db/db";
 import { pullRequestTable } from "lib/db/schema";
@@ -10,9 +14,10 @@ import {
   gitService,
   parseRefName,
   repositoryService,
-  resolveStorageOwner,
+  storageKeyFor,
 } from "lib/git";
 import events from "lib/providers";
+import { payloadRepository } from "./payloadRepository";
 
 import type { FieldArgs } from "postgraphile/grafast";
 
@@ -24,7 +29,7 @@ import type { FieldArgs } from "postgraphile/grafast";
  * - createRef: Create a new branch or tag
  * - deleteRef: Delete a branch or tag
  */
-const GitMutationsPlugin = extendSchema((_build) => {
+const GitMutationsPlugin = extendSchema((build) => {
   return {
     typeDefs: /* GraphQL */ `
       """
@@ -193,12 +198,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
             },
             [lambda],
           ),
-          repository: EXPORTABLE(
-            (lambda) => ($payload: any) => {
-              return lambda($payload, (p) => (p as any)?.repository ?? null);
-            },
-            [lambda],
-          ),
+          repository: payloadRepository(build),
           error: EXPORTABLE(
             (lambda) => ($payload: any) => {
               return lambda($payload, (p) => (p as any)?.error ?? null);
@@ -271,16 +271,30 @@ const GitMutationsPlugin = extendSchema((_build) => {
       Mutation: {
         plans: {
           initializeRepository: EXPORTABLE(
-            (lambda, object, context, repositoryService, resolveStorageOwner) =>
+            (
+              lambda,
+              object,
+              context,
+              repositoryService,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
+            ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -315,12 +329,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), a workspace owner or admin, or an admin
+                    // collaborator
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const isAdmin = repository.collaborators?.some(
                       (c: any) => c.permission === "admin",
                     );
 
-                    if (!isOwner && !isAdmin) {
+                    if (!administers && !isAdmin) {
                       return {
                         success: false,
                         repository: null,
@@ -330,9 +351,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return {
                         success: false,
                         repository: null,
@@ -341,8 +362,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const success = await repositoryService.init(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
 
                     if (!success) {
@@ -357,7 +378,15 @@ const GitMutationsPlugin = extendSchema((_build) => {
                   },
                 );
               },
-            [lambda, object, context, repositoryService, resolveStorageOwner],
+            [
+              lambda,
+              object,
+              context,
+              repositoryService,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
+            ],
           ),
 
           createRef: EXPORTABLE(
@@ -369,17 +398,25 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { ref: null, error: "Unauthorized" };
@@ -417,27 +454,33 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       return { ref: null, error: "Repository not found" };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return { ref: null, error: "Unauthorized" };
                     }
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return { ref: null, error: "Invalid owner" };
                     }
 
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return { ref: null, error: "Repository not initialized" };
@@ -453,8 +496,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     const shortName = parsed.shortName;
 
                     const success = await gitService.createRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                       oid,
                     );
@@ -464,8 +507,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const sha = await gitService.resolveRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                     );
 
@@ -490,8 +533,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                         prefix,
                         name: shortName,
                         sha: sha || oid,
-                        owner: ownerSlug,
-                        repo: repository.slug,
+                        owner: storage.owner,
+                        repo: storage.name,
                       },
                       error: null,
                     };
@@ -506,7 +549,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
 
@@ -519,17 +564,25 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return { success: false, error: "Unauthorized" };
@@ -567,27 +620,33 @@ const GitMutationsPlugin = extendSchema((_build) => {
                       return { success: false, error: "Repository not found" };
                     }
 
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return { success: false, error: "Unauthorized" };
                     }
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return { success: false, error: "Invalid owner" };
                     }
 
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return {
@@ -614,8 +673,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     // A refs/tags/* name deletes only the tag, never a
                     // same-named branch
                     const success = await gitService.deleteRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                     );
 
@@ -647,7 +706,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
 
@@ -662,18 +723,26 @@ const GitMutationsPlugin = extendSchema((_build) => {
               pullRequestTable,
               eq,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               evaluatePullRequestMergeGate,
+              administersRepository,
+              toRepositoryOwnership,
             ) =>
               (_$root: any, fieldArgs: FieldArgs) => {
                 const $input = fieldArgs.getRaw("input");
                 const $db = context().get("db");
                 const $observer = context().get("observer");
+                const $organizations = context().get("organizations");
 
                 return lambda(
-                  object({ input: $input, db: $db, observer: $observer }),
+                  object({
+                    input: $input,
+                    db: $db,
+                    observer: $observer,
+                    organizations: $organizations,
+                  }),
                   async (args: any) => {
-                    const { input, db, observer } = args;
+                    const { input, db, observer, organizations } = args;
 
                     if (!observer) {
                       return {
@@ -725,13 +794,19 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     const repository = pullRequest.repository;
 
                     // Check write access
-                    const isOwner = repository.ownerId === observer.id;
+                    // The owner while still a member (for a workspace
+                    // repository), or a workspace owner or admin
+                    const administers = administersRepository(
+                      toRepositoryOwnership(repository),
+                      observer.id,
+                      organizations ?? [],
+                    );
                     const hasWriteAccess = repository.collaborators?.some(
                       (c: any) =>
                         c.permission === "admin" || c.permission === "write",
                     );
 
-                    if (!isOwner && !hasWriteAccess) {
+                    if (!administers && !hasWriteAccess) {
                       return {
                         success: false,
                         mergeCommitSha: null,
@@ -741,9 +816,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return {
                         success: false,
                         mergeCommitSha: null,
@@ -753,8 +828,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Check repository exists on disk
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return {
@@ -786,8 +861,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Perform the merge
                     const mergeResult = await gitService.merge(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       pullRequest.sourceBranch,
                       pullRequest.targetBranch,
                       {
@@ -854,8 +929,10 @@ const GitMutationsPlugin = extendSchema((_build) => {
               pullRequestTable,
               eq,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               evaluatePullRequestMergeGate,
+              administersRepository,
+              toRepositoryOwnership,
             ],
           ),
         },

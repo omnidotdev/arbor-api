@@ -1,24 +1,45 @@
 import { and, eq } from "drizzle-orm";
 
-import {
-  organizationMemberTable,
-  repositoryRedirectTable,
-  repositoryTable,
-} from "lib/db/schema";
+import { lockActiveUser } from "lib/auth/activeUser";
+import { confirmMembership } from "lib/auth/organizationMembership";
+import { repositoryRedirectTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import {
   getOrganizationStorageBytes,
   getRepositorySize,
-  invalidateRepositorySizeCache,
+  storageKeyFor,
 } from "lib/git";
 import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
-import { logSafeError } from "lib/logging/logSafeError";
+import {
+  emitProductGrantsRevokedOnMove,
+  revokeProductGrantsOnMove,
+} from "lib/productGrant/revokeOnMove";
 import events from "lib/providers";
+import { NAME_UNAVAILABLE_MESSAGE, isAnothersFormerPath } from "./formerPath";
+import {
+  lockWorkspacePrivateRepositories,
+  roomForPrivateRepository,
+} from "./privateRepositoryLimit";
 
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
+import type { StorageKeyRepository } from "lib/git";
+
+/** Shown when the target workspace's plan has no room for a private repository */
+const TARGET_PRIVATE_LIMIT_MESSAGE =
+  "The target workspace has reached its plan's private repository limit";
+
+/** Thrown inside the move's transaction to roll it back at the private limit */
+class TargetPrivateLimitReached extends Error {}
+
+/** Thrown to roll the move back when the member's account was deleted */
+class MemberGone extends Error {}
+
+/** Thrown to roll the move back when the storage moved since it was read */
+class StorageKeyChanged extends Error {}
 
 /** Result of moving a repository; `error` is null on success */
 export interface MoveRepositoryResult {
@@ -50,11 +71,18 @@ export interface MoveRepositoryIntoArgs {
     ownerId: string;
     visibility: "public" | "private";
     ownerUsername: string | null;
+    /** Null while git storage is at `{owner}/{slug}` (see `storageKeyFor`) */
+    storageKey: string | null;
   };
   /** The member moving it, who becomes its owner */
   member: { id: string; username: string | null };
   /** Organization memberships to mirror for the member's later git access */
   memberships: Array<{ organizationId: string; roles: string[] }>;
+  /**
+   * Where the claims behind `memberships` came from. Only claims the identity
+   * provider vouched for are mirrored; null (unknown) mirrors nothing
+   */
+  claimsSource: ClaimsSource | null;
   /** The organization the repository leaves (null for a personal repository) */
   sourceOrganizationId: string | null;
   /** The organization it moves into; null only for a dry run before it exists */
@@ -74,7 +102,7 @@ export interface MoveRepositoryIntoArgs {
    */
   checkStorage: (
     organizationId: string,
-    repository: { ownerUsername: string; slug: string },
+    repository: StorageKeyRepository,
   ) => Promise<boolean>;
 }
 
@@ -83,8 +111,9 @@ export interface MoveRepositoryIntoArgs {
  * owner. Callers have checked who may move it; this applies the move.
  *
  * The repository keeps its id, history and collaborators. A new owner changes
- * the storage and clone path (`{owner}/{slug}`), so the bare repository moves
- * on disk and moves back if the database write fails. The old path is kept as
+ * the clone path (`{owner}/{slug}`). Storage keyed on the repository's id stays
+ * where it is; storage still at the legacy `{owner}/{slug}` path moves with
+ * it, and moves back if the database write fails. The old path is kept as
  * a redirect (for clone, fetch and push, and for links into the old
  * workspace), and a repository that actually lives at a path always wins over
  * a redirect for it. A dry run makes every check and changes nothing
@@ -94,6 +123,7 @@ export const moveRepositoryInto = async ({
   repository,
   member,
   memberships,
+  claimsSource,
   sourceOrganizationId,
   target,
   targetSlug,
@@ -121,6 +151,9 @@ export const moveRepositoryInto = async ({
         "You already have a repository with this name. Rename it first, then move this one.",
       );
     }
+    if (await isAnothersFormerPath(db, member.id, repository.slug)) {
+      return moveFailure(NAME_UNAVAILABLE_MESSAGE);
+    }
   }
 
   // The slug must be free in the target workspace
@@ -140,23 +173,15 @@ export const moveRepositoryInto = async ({
     }
   }
 
-  // The private-repository limit governs the target like a new repository
-  if (repository.visibility === "private" && target) {
-    const privateCount = (
-      await db.query.repositoryTable.findMany({
-        where: (table, { eq: eqOp, and: andOp }) =>
-          andOp(
-            eqOp(table.organizationId, target.id),
-            eqOp(table.visibility, "private"),
-          ),
-        columns: { id: true },
-      })
-    ).length;
-    if (!(await checkLimit(target.id, privateCount))) {
-      return moveFailure(
-        "The target workspace has reached its plan's private repository limit",
-      );
-    }
+  // The private-repository limit governs the target like a new repository.
+  // Checked here to refuse early (and for a dry run), and again under the
+  // target's lock in the move's own transaction, which is what holds
+  if (
+    repository.visibility === "private" &&
+    target &&
+    !(await roomForPrivateRepository(db, target.id, checkLimit))
+  ) {
+    return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
   }
 
   // The target's storage limit governs the move like a push into it: the
@@ -165,8 +190,10 @@ export const moveRepositoryInto = async ({
     let fits: boolean;
     try {
       fits = await checkStorage(target.id, {
-        ownerUsername: previousOwner,
+        id: repository.id,
         slug: repository.slug,
+        storageKey: repository.storageKey,
+        owner: { username: previousOwner },
       });
     } catch (error) {
       console.error(
@@ -195,31 +222,64 @@ export const moveRepositoryInto = async ({
 
   if (dryRun || !target) return outcome;
 
-  // Mirror memberships now, so the member's later git access resolves the
-  // organizations without waiting for the next sign-in
-  for (const { organizationId, roles } of memberships) {
-    await db
-      .insert(organizationMemberTable)
-      .values({ userId: member.id, organizationId, roles })
-      .onConflictDoUpdate({
-        target: [
-          organizationMemberTable.userId,
-          organizationMemberTable.organizationId,
-        ],
-        set: { roles, syncedAt: new Date().toISOString() },
-      });
+  // Mirror missing memberships now, so the member's later git access resolves
+  // the organizations without waiting for the next sign-in. Only from claims
+  // the identity provider vouched for: an access token's claims were read
+  // from this very mirror, so writing them back could re-create a membership
+  // a removal deleted mid-request, stamped as session-confirmed. An existing
+  // row is left to the session sync
+  const confirmedAt = new Date().toISOString();
+  const mirrored = claimsSource === "identity" ? memberships : [];
+  for (const { organizationId, roles } of mirrored) {
+    await confirmMembership(
+      db,
+      { userId: member.id, organizationId, roles, syncedAt: confirmedAt },
+      { refresh: false },
+    );
   }
 
   const ownerChanges = previousOwner !== newOwner;
+  // Storage keyed on the repository's id is already where it stays
+  const storageMoves = ownerChanges && repository.storageKey === null;
   if (
-    ownerChanges &&
+    storageMoves &&
     !(await relocate(previousOwner, repository.slug, newOwner))
   ) {
     return moveFailure("Failed to move the repository");
   }
 
+  let revokedGrants: Awaited<ReturnType<typeof revokeProductGrantsOnMove>> = [];
   try {
     await db.transaction(async (tx) => {
+      // An account deleted meanwhile takes nothing over (see `lockActiveUser`)
+      if (!(await lockActiveUser(tx, member.id))) throw new MemberGone();
+
+      // Count the target's private repositories and move under its lock, so
+      // racing moves, creations, or make-privates cannot together pass the
+      // plan. The workspace lock comes first and the repository's row lock
+      // second, the order every path holding both takes them in, so they
+      // cannot deadlock; the row lock keeps the visibility read here from
+      // changing before the move writes
+      await lockWorkspacePrivateRepositories(tx, target.id);
+      const [current] = await tx
+        .select({
+          visibility: repositoryTable.visibility,
+          storageKey: repositoryTable.storageKey,
+        })
+        .from(repositoryTable)
+        .where(eq(repositoryTable.id, repository.id))
+        .for("update");
+      // Whether storage had to move was decided before the lock. Wrong now, it
+      // would leave the storage at a path the new owner's row does not name
+      if (current && current.storageKey !== repository.storageKey)
+        throw new StorageKeyChanged();
+      if (
+        current?.visibility === "private" &&
+        !(await roomForPrivateRepository(tx, target.id, checkLimit))
+      ) {
+        throw new TargetPrivateLimitReached();
+      }
+
       await tx
         .update(repositoryTable)
         .set({
@@ -228,6 +288,9 @@ export const moveRepositoryInto = async ({
           updatedAt: new Date().toISOString(),
         })
         .where(eq(repositoryTable.id, repository.id));
+
+      // Product grants belong to the workspace that made them
+      revokedGrants = await revokeProductGrantsOnMove(tx, repository.id);
 
       // The new path is a real repository now: no redirect may claim it
       if (ownerChanges) {
@@ -262,14 +325,25 @@ export const moveRepositoryInto = async ({
     });
   } catch (error) {
     // Put storage back where the unchanged row says it is
-    if (ownerChanges) await relocate(newOwner, repository.slug, previousOwner);
-    console.error("[arbor] repository transfer failed", logSafeError(error));
+    if (storageMoves) await relocate(newOwner, repository.slug, previousOwner);
+    if (error instanceof TargetPrivateLimitReached) {
+      return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
+    }
+    if (error instanceof MemberGone) return moveFailure("Unauthorized");
+    if (error instanceof StorageKeyChanged) {
+      return moveFailure(
+        "The move is temporarily unavailable, try again shortly",
+      );
+    }
+    console.error("[arbor] repository transfer failed", error);
     return moveFailure("Failed to move the repository");
   }
 
-  if (ownerChanges) {
-    invalidateRepositorySizeCache(previousOwner, repository.slug);
-  }
+  emitProductGrantsRevokedOnMove(revokedGrants, {
+    repositoryId: repository.id,
+    sourceOrganizationId,
+    movedById: member.id,
+  });
 
   events
     .emit({
@@ -297,11 +371,15 @@ export const moveRepositoryInto = async ({
 export const targetStorageFits = async (
   db: typeof dbPool,
   organizationId: string,
-  repository: { ownerUsername: string; slug: string },
+  repository: StorageKeyRepository,
 ): Promise<boolean> => {
+  const storage = await storageKeyFor(repository, db);
+  // Unknown storage cannot be measured, so the move is refused, not guessed
+  if (!storage) throw new Error("Repository has no storage path");
+
   const [stored, incoming] = await Promise.all([
     getOrganizationStorageBytes(organizationId, db),
-    getRepositorySize(repository.ownerUsername, repository.slug),
+    getRepositorySize(repository.id, storage),
   ]);
 
   return isWithinLimit(

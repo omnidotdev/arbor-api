@@ -56,11 +56,13 @@ const RepositoryTransferPlugin = extendSchema(() => ({
                   db: context().get("db"),
                   observer: context().get("observer"),
                   organizations: context().get("organizations"),
+                  claimsSource: context().get("claimsSource"),
                 }),
                 async (args: any) =>
                   await transferRepository({
                     observer: args.observer ?? null,
                     organizations: args.organizations ?? [],
+                    claimsSource: args.claimsSource ?? null,
                     input: args.input,
                     db: args.db,
                   }),

@@ -3,41 +3,32 @@ import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
 import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
+import {
   authorizePullRequestDelete,
   authorizePullRequestUpdate,
 } from "./generatedMutationAuthorization";
 import { guardMutation } from "./guardMutation";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { InsertPullRequest } from "lib/db/schema";
 import type { PlanWrapperFn } from "postgraphile/utils";
 
 /**
- * Check if user has write access to a repository.
+ * Whether a user may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin
  */
 const hasWriteAccess = async (
   db: typeof import("lib/db/db").dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq }) => eq(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq }) => eq(table.userId, userId),
-      },
-    },
-  });
-
-  if (!repository) return false;
-
-  const isOwner = repository.ownerId === userId;
-  const collaborator = repository.collaborators[0];
-  const hasWritePermission =
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin";
-
-  return isOwner || hasWritePermission;
-};
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
+  );
 
 /**
  * Validate pull request creation: any user with write access to the repository
@@ -47,16 +38,25 @@ const validatePullRequestCreate = EXPORTABLE(
     (plan, _, fieldArgs) => {
       const $input = fieldArgs.getRaw(["input", "pullRequest"]);
       const $observer = context().get("observer");
+      const $organizations = context().get("organizations");
       const $db = context().get("db");
 
-      sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-        if (!observer) throw new Error("Unauthorized");
+      sideEffect(
+        [$input, $observer, $organizations, $db],
+        async ([input, observer, organizations, db]) => {
+          if (!observer) throw new Error("Unauthorized");
 
-        const repositoryId = (input as InsertPullRequest).repositoryId;
+          const repositoryId = (input as InsertPullRequest).repositoryId;
 
-        const canWrite = await hasWriteAccess(db, repositoryId, observer.id);
-        if (!canWrite) throw new Error("Unauthorized");
-      });
+          const canWrite = await hasWriteAccess(
+            db,
+            repositoryId,
+            observer.id,
+            organizations,
+          );
+          if (!canWrite) throw new Error("Unauthorized");
+        },
+      );
 
       return plan();
     },

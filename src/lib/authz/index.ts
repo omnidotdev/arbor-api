@@ -17,8 +17,7 @@
  * ```
  */
 
-// Re-export for EXPORTABLE compatibility in plugins
-export { AUTHZ_API_URL } from "lib/config/env.config";
+import { AUTHZ_API_URL, AUTHZ_SERVICE_KEY } from "lib/config/env.config";
 
 /** Request timeout in milliseconds */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -32,8 +31,10 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 30000;
 /**
  * Circuit breaker for AuthZ PDP calls.
  * Fails closed (denies access) when circuit is open to prevent security bypass.
+ * Every Warden client in Arbor wraps its calls in one, so an outage costs one
+ * fast refusal instead of a timeout per request
  */
-class CircuitBreaker {
+export class CircuitBreaker {
   private failures = 0;
   private state: "closed" | "open" | "half-open" = "closed";
   private lastFailure = 0;
@@ -75,46 +76,64 @@ class CircuitBreaker {
 // Singleton circuit breaker instance for permission checks
 const circuitBreaker = new CircuitBreaker();
 
+/** Where Warden lives and the key Arbor presents to it */
+export interface WardenCheckConfig {
+  apiUrl: string | undefined;
+  serviceKey: string | undefined;
+  /** Seam for tests */
+  fetchFn?: (input: string, init: RequestInit) => Promise<Response>;
+}
+
+const configuredWarden = (): WardenCheckConfig => ({
+  apiUrl: AUTHZ_API_URL,
+  serviceKey: AUTHZ_SERVICE_KEY,
+});
+
 /**
- * Check if a user has permission on a resource.
+ * Ask Warden whether a user holds a relation on an object.
+ *
+ * The subject is the user's identity-provider id (the Gatekeeper `sub`), the id
+ * Gatekeeper writes membership tuples under, never Arbor's local user id. Arbor
+ * asks as itself with its service key: Warden refuses a request without
+ * credentials, and only a service caller may ask about another user.
  *
  * Uses two-layer caching:
  * 1. Request-scoped cache (passed as parameter) - avoids duplicate calls within same request
  * 2. TTL cache (module-level) - avoids duplicate calls across requests
  *
- * Returns true if authorized, false otherwise.
- * Returns true (permissive) when AUTHZ_API_URL is unset.
- * Throws error (fail-closed) when PDP is unavailable.
- *
  * NOTE: Import this function dynamically inside sideEffect callbacks to avoid
  * graphile-export serialization issues with native globals.
+ * @returns Whether the relation holds, or null when Warden is not configured (no URL or no service key), so the caller picks its own fallback
+ * @throws When Warden is unreachable, answers non-2xx or an unexpected body, or the circuit is open (fail closed)
  */
 export async function checkPermission(
-  authzProviderUrl: string | undefined,
-  userId: string,
+  subjectId: string,
   resourceType: string,
   resourceId: string,
-  permission: string,
+  relation: string,
   requestCache?: Map<string, boolean>,
-): Promise<boolean> {
-  // Permissive when disabled
-  if (!authzProviderUrl) return true;
+  {
+    apiUrl,
+    serviceKey,
+    fetchFn = fetch,
+  }: WardenCheckConfig = configuredWarden(),
+): Promise<boolean | null> {
+  if (!apiUrl || !serviceKey) return null;
 
   // Import cache functions inline to avoid circular dependencies
   const { buildPermissionCacheKey, getCachedPermission, setCachedPermission } =
     await import("./cache");
 
   const cacheKey = buildPermissionCacheKey(
-    userId,
+    subjectId,
     resourceType,
     resourceId,
-    permission,
+    relation,
   );
 
   // Layer 1: Check request-scoped cache first
-  if (requestCache?.has(cacheKey)) {
-    return requestCache.get(cacheKey)!;
-  }
+  const requestCached = requestCache?.get(cacheKey);
+  if (requestCached !== undefined) return requestCached;
 
   // Layer 2: Check TTL cache
   const cachedResult = getCachedPermission(cacheKey);
@@ -123,13 +142,17 @@ export async function checkPermission(
     requestCache?.set(cacheKey, cachedResult);
     return cachedResult;
   }
+
   const allowed = await circuitBreaker.execute(async () => {
-    const response = await fetch(`${authzProviderUrl}/check`, {
+    const response = await fetchFn(`${apiUrl.replace(/\/$/, "")}/check`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "x-service-key": serviceKey,
+      },
       body: JSON.stringify({
-        user: `user:${userId}`,
-        relation: permission,
+        user: `user:${subjectId}`,
+        relation,
         object: `${resourceType}:${resourceId}`,
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -139,7 +162,10 @@ export async function checkPermission(
       throw new Error(`AuthZ check failed: ${response.status}`);
     }
 
-    const result = (await response.json()) as { allowed: boolean };
+    const result = (await response.json()) as { allowed?: unknown };
+    if (typeof result.allowed !== "boolean") {
+      throw new Error("AuthZ check answered without a decision");
+    }
     return result.allowed;
   });
 

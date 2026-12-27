@@ -42,6 +42,9 @@ export const verificationCheckTable = pgTable(
     // machine-readable result summary
     summary: text(),
     detailsUrl: text(),
+    // the commit the check ran against; a granted product's landing counts
+    // only checks of the commit that lands
+    commitSha: text(),
     createdAt: generateDefaultDate(),
     updatedAt: generateDefaultDate(),
   },

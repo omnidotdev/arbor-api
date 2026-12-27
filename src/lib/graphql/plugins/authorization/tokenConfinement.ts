@@ -302,6 +302,7 @@ export const ROOT_POLICIES: Record<string, Policy> = {
   ),
   "Mutation.renameRepository": repositoryArg(["input", "rowId"], WHOLE),
   "Mutation.updateRepository": repositoryArg(["input", "rowId"], WHOLE),
+  "Mutation.setRepositoryVisibility": repositoryArg(["input", "rowId"], WHOLE),
   "Mutation.deleteRepository": repositoryArg(["input", "rowId"], WHOLE),
   "Mutation.createBranchProtectionRule": createInput(
     "branchProtectionRule",

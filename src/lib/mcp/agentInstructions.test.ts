@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -33,13 +33,19 @@ const state: {
 // carries the real module's other exports: a later file importing any of
 // them still links. Loaded cache-busted so it is the real module even when
 // another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../git/index.ts?real=${"agentInstructions"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../git/index.ts?real=${"agentInstructions"}`)),
+};
 
 mock.module("lib/git", () => ({
   ...realGit,
-  resolveRepositorySummary: async () => state.repo,
+  resolveRepositorySummary: async (owner: string, repo: string) =>
+    state.repo && {
+      ...state.repo,
+      slug: repo,
+      storageKey: null,
+      owner: { username: owner },
+    },
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => false,
   // pulled in transitively by lib/repository and lib/stack, unused here
@@ -53,6 +59,13 @@ mock.module("lib/git", () => ({
     ) => state.files[`${ref}:${path}`] ?? null,
   },
 }));
+
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+});
 
 mock.module("lib/db/db", () => ({
   dbPool: {
@@ -201,7 +214,13 @@ describe("AGENTS.md recognition", () => {
 
     mock.module("lib/git", () => ({
       ...realGit,
-      resolveRepositorySummary: async () => state.repo,
+      resolveRepositorySummary: async (owner: string, repo: string) =>
+        state.repo && {
+          ...state.repo,
+          slug: repo,
+          storageKey: null,
+          owner: { username: owner },
+        },
       canReadRepository: async () => state.canRead,
       canWriteRepository: async () => false,
       gitService: {

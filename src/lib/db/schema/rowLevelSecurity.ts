@@ -31,17 +31,23 @@ const observerId = sql`nullif(current_setting('app.user_id', true), '')::uuid`;
 /**
  * Visibility for a repository row.
  *
- * Mirrors `visibleRepositoryIds` in `RepositoryRead.plugin.ts` and
+ * Mirrors `repositoryVisibleTo` in `RepositoryRead.plugin.ts` and
  * `canReadRepository` in `lib/git/gitAccess.ts`: public to everyone, otherwise
- * owner, collaborator at any permission, or a member of the owning
- * organization.
+ * owner of a personal repository, collaborator at any permission, a member of
+ * the owning organization, or a product holding an active grant on it.
  */
 export const repositoryVisible = sql`
   visibility = 'public'
-  or owner_id = ${observerId}
+  or (owner_id = ${observerId} and organization_id is null)
   or exists (
     select 1 from repository_collaborator rc
     where rc.repository_id = repository.id and rc.user_id = ${observerId}
+  )
+  or exists (
+    select 1 from product_repository_grant prg
+    where prg.repository_id = repository.id
+      and prg.service_user_id = ${observerId}
+      and prg.revoked_at is null
   )
   or exists (
     select 1 from organization_member om

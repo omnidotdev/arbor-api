@@ -2,40 +2,31 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
+import {
+  loadRepositoryStanding,
+  standingWrites,
+} from "lib/auth/repositoryAuthority";
 import { authorizeRelationshipCreate } from "./generatedMutationAuthorization";
 import { guardMutation } from "./guardMutation";
 
+import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { InsertRepositoryRelationshipMetadata } from "lib/db/schema";
 import type { PlanWrapperFn } from "postgraphile/utils";
 import type { MutationScope } from "./types";
 
 /**
- * Check if user has write access to a repository.
+ * Whether a user may write a repository: administer it (see
+ * `administersRepository`), or collaborate with write or admin
  */
 const hasWriteAccess = async (
   db: typeof import("lib/db/db").dbPool,
   repositoryId: string,
   userId: string,
-): Promise<boolean> => {
-  const repository = await db.query.repositoryTable.findFirst({
-    where: (table, { eq }) => eq(table.id, repositoryId),
-    with: {
-      collaborators: {
-        where: (table, { eq }) => eq(table.userId, userId),
-      },
-    },
-  });
-
-  if (!repository) return false;
-
-  const isOwner = repository.ownerId === userId;
-  const collaborator = repository.collaborators[0];
-  const hasWritePermission =
-    collaborator?.permission === "write" ||
-    collaborator?.permission === "admin";
-
-  return isOwner || hasWritePermission;
-};
+  organizations: RoleClaim[] | null | undefined,
+): Promise<boolean> =>
+  standingWrites(
+    await loadRepositoryStanding(db, repositoryId, userId, organizations),
+  );
 
 /**
  * Validate repository relationship update and delete permissions: write access
@@ -50,25 +41,30 @@ const validatePermissions = (propName: string) =>
       (plan, _, fieldArgs) => {
         const $input = fieldArgs.getRaw(["input", propName]);
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
         const $db = context().get("db");
 
-        sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-          if (!observer) throw new Error("Unauthorized");
+        sideEffect(
+          [$input, $observer, $organizations, $db],
+          async ([input, observer, organizations, db]) => {
+            if (!observer) throw new Error("Unauthorized");
 
-          const relationship =
-            await db.query.repositoryRelationshipTable.findFirst({
-              where: (table, { eq }) => eq(table.id, input),
-            });
+            const relationship =
+              await db.query.repositoryRelationshipTable.findFirst({
+                where: (table, { eq }) => eq(table.id, input),
+              });
 
-          if (!relationship) throw new Error("Unauthorized");
+            if (!relationship) throw new Error("Unauthorized");
 
-          const canWrite = await hasWriteAccess(
-            db,
-            relationship.sourceRepositoryId,
-            observer.id,
-          );
-          if (!canWrite) throw new Error("Unauthorized");
-        });
+            const canWrite = await hasWriteAccess(
+              db,
+              relationship.sourceRepositoryId,
+              observer.id,
+              organizations,
+            );
+            if (!canWrite) throw new Error("Unauthorized");
+          },
+        );
 
         return plan();
       },
@@ -92,48 +88,53 @@ const validateMetadataPermissions = (propName: string, scope: MutationScope) =>
       (plan, _, fieldArgs) => {
         const $input = fieldArgs.getRaw(["input", propName]);
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
         const $db = context().get("db");
 
-        sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-          if (!observer) throw new Error("Unauthorized");
+        sideEffect(
+          [$input, $observer, $organizations, $db],
+          async ([input, observer, organizations, db]) => {
+            if (!observer) throw new Error("Unauthorized");
 
-          // Resolve the parent relationship: from the create input's
-          // relationshipId, or from the existing metadatum on update/delete
-          let sourceRepositoryId: string | undefined;
+            // Resolve the parent relationship: from the create input's
+            // relationshipId, or from the existing metadatum on update/delete
+            let sourceRepositoryId: string | undefined;
 
-          if (scope === "create") {
-            const { relationshipId } =
-              input as InsertRepositoryRelationshipMetadata;
+            if (scope === "create") {
+              const { relationshipId } =
+                input as InsertRepositoryRelationshipMetadata;
 
-            if (!relationshipId) throw new Error("Unauthorized");
+              if (!relationshipId) throw new Error("Unauthorized");
 
-            const relationship =
-              await db.query.repositoryRelationshipTable.findFirst({
-                where: (table, { eq }) => eq(table.id, relationshipId),
-              });
+              const relationship =
+                await db.query.repositoryRelationshipTable.findFirst({
+                  where: (table, { eq }) => eq(table.id, relationshipId),
+                });
 
-            if (!relationship) throw new Error("Unauthorized");
+              if (!relationship) throw new Error("Unauthorized");
 
-            sourceRepositoryId = relationship.sourceRepositoryId;
-          } else {
-            const metadatum =
-              await db.query.repositoryRelationshipMetadataTable.findFirst({
-                where: (table, { eq }) => eq(table.id, input),
-                with: { relationship: true },
-              });
+              sourceRepositoryId = relationship.sourceRepositoryId;
+            } else {
+              const metadatum =
+                await db.query.repositoryRelationshipMetadataTable.findFirst({
+                  where: (table, { eq }) => eq(table.id, input),
+                  with: { relationship: true },
+                });
 
-            if (!metadatum?.relationship) throw new Error("Unauthorized");
+              if (!metadatum?.relationship) throw new Error("Unauthorized");
 
-            sourceRepositoryId = metadatum.relationship.sourceRepositoryId;
-          }
+              sourceRepositoryId = metadatum.relationship.sourceRepositoryId;
+            }
 
-          const canWrite = await hasWriteAccess(
-            db,
-            sourceRepositoryId,
-            observer.id,
-          );
-          if (!canWrite) throw new Error("Unauthorized");
-        });
+            const canWrite = await hasWriteAccess(
+              db,
+              sourceRepositoryId,
+              observer.id,
+              organizations,
+            );
+            if (!canWrite) throw new Error("Unauthorized");
+          },
+        );
 
         return plan();
       },
@@ -243,38 +244,44 @@ const validateExternalDependencyPermissions = (
       (plan, _, fieldArgs) => {
         const $input = fieldArgs.getRaw(["input", propName]);
         const $observer = context().get("observer");
+        const $organizations = context().get("organizations");
         const $db = context().get("db");
 
-        sideEffect([$input, $observer, $db], async ([input, observer, db]) => {
-          if (!observer) throw new Error("Unauthorized");
+        sideEffect(
+          [$input, $observer, $organizations, $db],
+          async ([input, observer, organizations, db]) => {
+            if (!observer) throw new Error("Unauthorized");
 
-          if (scope === "create") {
-            const { repositoryId } = input as { repositoryId: string };
+            if (scope === "create") {
+              const { repositoryId } = input as { repositoryId: string };
 
-            if (!repositoryId) throw new Error("Unauthorized");
+              if (!repositoryId) throw new Error("Unauthorized");
 
-            const canWrite = await hasWriteAccess(
-              db,
-              repositoryId,
-              observer.id,
-            );
-            if (!canWrite) throw new Error("Unauthorized");
-          } else {
-            // Update or delete
-            const dep = await db.query.externalDependencyTable.findFirst({
-              where: (table, { eq }) => eq(table.id, input),
-            });
+              const canWrite = await hasWriteAccess(
+                db,
+                repositoryId,
+                observer.id,
+                organizations,
+              );
+              if (!canWrite) throw new Error("Unauthorized");
+            } else {
+              // Update or delete
+              const dep = await db.query.externalDependencyTable.findFirst({
+                where: (table, { eq }) => eq(table.id, input),
+              });
 
-            if (!dep) throw new Error("Unauthorized");
+              if (!dep) throw new Error("Unauthorized");
 
-            const canWrite = await hasWriteAccess(
-              db,
-              dep.repositoryId,
-              observer.id,
-            );
-            if (!canWrite) throw new Error("Unauthorized");
-          }
-        });
+              const canWrite = await hasWriteAccess(
+                db,
+                dep.repositoryId,
+                observer.id,
+                organizations,
+              );
+              if (!canWrite) throw new Error("Unauthorized");
+            }
+          },
+        );
 
         return plan();
       },

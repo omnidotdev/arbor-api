@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 
 /**
  * Route-level authorization tests for the Smart-HTTP git endpoints.
@@ -35,7 +35,10 @@ const state: {
   scope: {
     permission: "read" | "write";
     repositories: ReturnType<typeof repos> | null;
+    boundOrganizationId?: string;
   };
+  // The credential scope each read check was handed
+  readScopes: unknown[];
   // Whether the closed-beta gate blocks the caller (stubbed at the lib/git
   // boundary; the gate's own decision logic is unit-tested in betaGate.plugin)
   betaBlocked: boolean;
@@ -54,6 +57,7 @@ const state: {
   canWrite: false,
   authedUser: null,
   scope: { permission: "write", repositories: null },
+  readScopes: [],
   betaBlocked: false,
   headBefore: "head-sha",
   headAfter: "head-sha",
@@ -77,15 +81,18 @@ const noopResult = { success: true, data: new Uint8Array([1, 2, 3]) };
 // carries the real module's other exports: a later file importing any of
 // them still links. Loaded cache-busted so it is the real module even when
 // another file mocked the specifier first
-const realGit: typeof import("lib/git") = await import(
-  `../lib/git/index.ts?real=${"git.routes"}`
-);
-const realEntitlements: typeof import("lib/entitlements") = await import(
-  `../lib/entitlements/index.ts?real=${"git.routes"}`
-);
-const realProviders: typeof import("lib/providers") = await import(
-  `../lib/providers/index.ts?real=${"git.routes"}`
-);
+const realGit: typeof import("lib/git") = {
+  ...(await import(`../lib/git/index.ts?real=${"git.routes"}`)),
+};
+const realEntitlements: typeof import("lib/entitlements") = {
+  ...(await import(`../lib/entitlements/index.ts?real=${"git.routes"}`)),
+};
+const realProviders: typeof import("lib/providers") = {
+  ...(await import(`../lib/providers/index.ts?real=${"git.routes"}`)),
+};
+const realDependencies: typeof import("lib/dependencies") = {
+  ...(await import(`../lib/dependencies/index.ts?real=${"git.routes"}`)),
+};
 
 mock.module("lib/git", () => ({
   ...realGit,
@@ -114,7 +121,14 @@ mock.module("lib/git", () => ({
   // git access boundary
   resolveRepositorySummary: async (owner: string, repo: string) => {
     state.paths.push(`${owner}/${repo}`);
-    return state.repo;
+    return (
+      state.repo && {
+        ...state.repo,
+        slug: repo,
+        storageKey: null,
+        owner: { username: owner },
+      }
+    );
   },
   resolveRepositoryRedirect: async (owner: string, repo: string) =>
     state.redirect && state.redirect.from === `${owner}/${repo}`
@@ -122,7 +136,15 @@ mock.module("lib/git", () => ({
       : null,
   authenticateGitRequest: async () =>
     state.authedUser ? { user: state.authedUser, scope: state.scope } : null,
-  canReadRepository: async () => state.canRead,
+  canReadRepository: async (
+    _user: unknown,
+    _repo: unknown,
+    _db: unknown,
+    scope: unknown,
+  ) => {
+    state.readScopes.push(scope);
+    return state.canRead;
+  },
   canWriteRepository: async () => state.canWrite,
   isGitCallerBetaBlocked: async () => state.betaBlocked,
 }));
@@ -191,6 +213,16 @@ mock.module("lib/providers", () => ({
   billing: {},
 }));
 
+// Bun module mocks are process-wide and outlive this file, so put the real
+// exports back for the files that run after it. They are copied before any
+// mock, since a mock also rewrites an already loaded module's live exports
+afterAll(() => {
+  mock.module("lib/git", () => realGit);
+  mock.module("lib/dependencies", () => realDependencies);
+  mock.module("lib/entitlements", () => realEntitlements);
+  mock.module("lib/providers", () => realProviders);
+});
+
 mock.module("lib/db/db", () => ({
   dbPool: {
     query: {
@@ -217,6 +249,7 @@ const reset = () => {
   state.canWrite = false;
   state.authedUser = null;
   state.scope = { permission: "write", repositories: null };
+  state.readScopes = [];
   state.betaBlocked = false;
   // Default: HEAD unchanged by a push, so discovery is not auto-triggered
   state.headBefore = "head-sha";
@@ -779,6 +812,52 @@ describe("git routes token scope enforcement", () => {
         "http://localhost/git/alice/repo/info/refs?service=git-receive-pack",
         { headers: { authorization: "Bearer arbor_pat_x" } },
       ),
+    );
+
+    expect(res.status).toBe(403);
+  });
+
+  test("the read check sees the credential's scope, so a bound token can read", async () => {
+    state.repo = { ...repo, organizationId: "org-row-1" };
+    state.canRead = true;
+    state.authedUser = { id: "fractal-builds" };
+    state.scope = {
+      permission: "read",
+      repositories: repos(["r1"]),
+      boundOrganizationId: "org-row-1",
+    };
+
+    const res = await makeApp().handle(
+      new Request(
+        "http://localhost/git/alice/repo.git/info/refs?service=git-upload-pack",
+        {
+          headers: {
+            authorization: `Basic ${Buffer.from("x-access-token:arbor_pat_minted").toString("base64")}`,
+          },
+        },
+      ),
+    );
+
+    expect(res.status).toBe(200);
+    expect(state.readScopes).toEqual([state.scope]);
+  });
+
+  test("a bound read token cannot push => 403", async () => {
+    state.repo = { ...repo, organizationId: "org-row-1" };
+    state.canWrite = true;
+    state.authedUser = { id: "fractal-builds" };
+    state.scope = {
+      permission: "read",
+      repositories: repos(["r1"]),
+      boundOrganizationId: "org-row-1",
+    };
+
+    const res = await makeApp().handle(
+      new Request("http://localhost/git/alice/repo/git-receive-pack", {
+        method: "POST",
+        body: new Uint8Array([0]),
+        headers: { authorization: "Bearer arbor_pat_minted" },
+      }),
     );
 
     expect(res.status).toBe(403);

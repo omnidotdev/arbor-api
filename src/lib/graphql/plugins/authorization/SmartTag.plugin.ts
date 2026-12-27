@@ -1,3 +1,4 @@
+import { deletedIdentitySmartTags } from "@omnidotdev/providers/deleted-identity";
 import { jsonPgSmartTags } from "postgraphile/utils";
 
 /**
@@ -34,9 +35,12 @@ const SmartTagPlugin = jsonPgSmartTags({
           behavior: "-insert -query:resource:single -node",
         },
         attribute: {
+          // Changed only through setRepositoryVisibility, where making a
+          // workspace repository private is the mutation's only write (it is
+          // committed under the workspace's private-limit lock)
           visibility: {
             tags: {
-              behavior: "+orderBy",
+              behavior: "+orderBy -update",
             },
           },
           // Ownership is fixed at creation. Patching either column moved a
@@ -52,6 +56,41 @@ const SmartTagPlugin = jsonPgSmartTags({
             tags: {
               behavior: "-update",
             },
+          },
+          // Where the git storage lives. Written by the server only, and
+          // nothing a caller needs to know
+          storage_key: {
+            tags: {
+              behavior: "-*",
+            },
+          },
+          // The slug is part of the clone path and may be part of the storage
+          // path, so it changes only through renameRepository, which validates
+          // it and moves the storage when it has to. The updateRepository
+          // wrapper refuses it as a backstop
+          slug: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+        },
+      },
+      product_repository_grant: {
+        tags: {
+          // Which first-party products hold a repository, and what they may
+          // do there. Read and changed only through the product grant plugin,
+          // which checks the caller administers the repository
+          behavior: "-*",
+        },
+        constraint: {
+          product_repository_grant_repository_id_repository_id_fk: {
+            tags: { behavior: "-*" },
+          },
+          product_repository_grant_service_user_id_user_id_fk: {
+            tags: { behavior: "-*" },
+          },
+          product_repository_grant_granted_by_id_user_id_fk: {
+            tags: { behavior: "-*" },
           },
         },
       },
@@ -72,6 +111,28 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      // Deleted accounts are recorded only by the identity webhook, and read only
+      // when a user would be created
+      ...deletedIdentitySmartTags.class,
+      repository_storage_task: {
+        tags: {
+          // Git storage the server still has to remove
+          // (lib/repository/storagePurge), not for any caller to list or change
+          behavior: "-*",
+        },
+      },
+      // Records the next versions keep for the server alone. Named here first, so
+      // that going back to this version keeps them out of the API as well
+      deleted_organization: {
+        tags: {
+          behavior: "-*",
+        },
+      },
+      purged_organization: {
+        tags: {
+          behavior: "-*",
+        },
+      },
       organization_member: {
         tags: {
           // The membership mirror is written only by the server, from a
@@ -83,8 +144,24 @@ const SmartTagPlugin = jsonPgSmartTags({
           // (RepositoryRead.plugin.ts scopes them)
           behavior: "-insert -update -delete",
         },
+        attribute: {
+          // Server bookkeeping for how long the workspace directory may
+          // re-confirm the row, not part of the membership
+          session_confirmed_at: {
+            tags: { behavior: "-*" },
+          },
+        },
       },
       organization: {
+        tags: {
+          // A workspace is deleted only through the identity service
+          // (`organization.deleted`, lib/idp/deletion.ts), which removes its
+          // storage and search entries too. ServerOnlyMutations.plugin.ts
+          // refuses it as well.
+          // The node-id removals are restated because a class behavior tag
+          // replaces the ones NoNodeIdMutations.plugin.ts adds
+          behavior: "-delete -nodeId:resource:update -nodeId:resource:delete",
+        },
         attribute: {
           // The identity-provider id is what membership and roles are matched
           // on, so repointing it would hand this organization's repositories to
@@ -94,6 +171,17 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-update",
             },
           },
+          // Written by the server only
+          created_at: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
+          updated_at: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
           // Billing linkage is server-managed. A client value could attach
           // another workspace's subscription to this organization
           subscription_id: {
@@ -101,9 +189,24 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-insert -update",
             },
           },
+          // Kept out of the API entirely. An organization row is readable by
+          // anyone who can see one of its repositories (so a public repository
+          // shows its workspace), and which billing account pays for it, or
+          // whether and why it was deleted, is not for them. Only the server
+          // reads these, through Drizzle
           billing_account_id: {
             tags: {
-              behavior: "-insert -update",
+              behavior: "-*",
+            },
+          },
+          deleted_at: {
+            tags: {
+              behavior: "-*",
+            },
+          },
+          deletion_reason: {
+            tags: {
+              behavior: "-*",
             },
           },
           // Mirrored from the identity provider's claims; it decides which
@@ -181,6 +284,18 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      pull_request_review: {
+        attribute: {
+          // The commit a review was given on is recorded by the server
+          // (ReviewedCommit.plugin.ts); a client value would let an approval
+          // claim code its reviewer never saw
+          commit_sha: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
+        },
+      },
       pull_request_comment: {
         attribute: {
           // A reply belongs to its thread. The column carries no foreign key, so
@@ -227,8 +342,13 @@ const SmartTagPlugin = jsonPgSmartTags({
           // createUser was dead surface that User.plugin.ts rejected on every
           // call; its wrapper stays as defence in depth if this tag is ever
           // dropped, the way createRepository does
+          //
+          // `-delete` because accounts are deleted only through the identity
+          // service (`user.deleted`, lib/idp/deletion.ts), which keeps what
+          // workspaces and other people still have. A row delete would
+          // cascade it away. ServerOnlyMutations.plugin.ts refuses it as well
           behavior:
-            "-insert -query:resource:single -query:resource:connection -query:resource:list -node",
+            "-insert -delete -query:resource:single -query:resource:connection -query:resource:list -node",
         },
         attribute: {
           // Exposing these leaked the email address and IDP subject of every
@@ -245,6 +365,27 @@ const SmartTagPlugin = jsonPgSmartTags({
           identity_provider_id: {
             tags: {
               behavior: "-*",
+            },
+          },
+          // The username is the owner segment of every storage path, set
+          // only from identity provider claims at sign-in. The updateUser
+          // wrapper refuses it as a backstop
+          username: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          // Written by the server only. Former repository paths are matched
+          // against when an account was created (lib/repository/formerPath).
+          // The updateUser wrapper refuses both as a backstop
+          created_at: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          updated_at: {
+            tags: {
+              behavior: "-update",
             },
           },
         },
@@ -265,8 +406,23 @@ const SmartTagPlugin = jsonPgSmartTags({
               behavior: "-*",
             },
           },
+          // Set only on a build read token minted through the internal route,
+          // never by a client. Which workspace a service token reads for is
+          // not API surface, and it must never be writable
+          bound_organization_id: {
+            tags: {
+              behavior: "-*",
+            },
+          },
         },
         constraint: {
+          // Hide the Organization -> bound tokens reverse relation for the same
+          // reason: a workspace's members must not enumerate service tokens
+          personal_access_token_bound_organization_id_organization_id_fk: {
+            tags: {
+              behavior: "-*",
+            },
+          },
           // Hide the User -> personalAccessTokens reverse relation. Users read
           // their own tokens only through the observer-scoped root connection;
           // without this a caller could read another user's token metadata via

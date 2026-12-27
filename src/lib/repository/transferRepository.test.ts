@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { stubSelect } from "./select.harness";
 import { transferRepository } from "./transferRepository";
 import { TRANSFER_ROLE_MESSAGE } from "./transferWorkspaceRepository";
 
@@ -27,6 +28,7 @@ const tableName = (table: unknown) =>
 const makeDb = (
   repository: Row | null,
   writes: Array<{ op: string; table: string; values?: Row }>,
+  grants: Row[] = [],
 ) => {
   let repoReads = 0;
   const writer = (op: string) => (table: unknown) => ({
@@ -58,9 +60,18 @@ const makeDb = (
         findFirst: async () => ({ id: "org-b", slug: "b-slug" }),
       },
     },
+    select: stubSelect(),
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) =>
       fn({
+        query: {
+          repositoryTable: { findMany: async () => [] },
+          productRepositoryGrantTable: { findMany: async () => grants },
+        },
+        // the target workspace's private-repository lock
+        execute: async () => undefined,
+        // the moving repository's row, locked for the move
+        select: stubSelect(() => repository),
         update: writer("update"),
         delete: writer("delete"),
         insert: writer("insert"),
@@ -71,6 +82,7 @@ const makeDb = (
 const orgRepo = (overrides: Row = {}): Row => ({
   id: "repo-1",
   slug: "site-x",
+  storageKey: null,
   ownerId: "user-alice",
   visibility: "public",
   owner: { username: "alice" },
@@ -85,6 +97,8 @@ const run = (
     dryRun?: boolean;
     who?: { id: string; username: string };
     checkStorage?: Parameters<typeof transferRepository>[0]["checkStorage"];
+    claimsSource?: Parameters<typeof transferRepository>[0]["claimsSource"];
+    grants?: Row[];
   } = {},
 ) => {
   const writes: Array<{ op: string; table: string; values?: Row }> = [];
@@ -92,12 +106,14 @@ const run = (
   const result = transferRepository({
     observer: opts.who ?? { id: "user-bob", username: "bob" },
     organizations,
+    claimsSource:
+      opts.claimsSource === undefined ? "identity" : opts.claimsSource,
     input: {
       rowId: "repo-1",
       toIdpOrganizationId: "idp-b",
       dryRun: opts.dryRun,
     },
-    db: makeDb(repository, writes),
+    db: makeDb(repository, writes, opts.grants),
     relocate: async (owner, slug, newOwner) => {
       moves.push(`${owner}/${slug} -> ${newOwner}/${slug}`);
       return true;
@@ -134,6 +150,82 @@ describe("transferRepository", () => {
       repositoryId: "repo-1",
     });
   });
+
+  test("a repository stored under its id changes owner without moving storage", async () => {
+    const { result, moves } = run(orgRepo({ storageKey: "repo-1" }), [
+      claim("idp-a"),
+      claim("idp-b"),
+    ]);
+    expect(await result).toMatchObject({ error: null, ownerUsername: "bob" });
+    expect(moves).toEqual([]);
+  });
+
+  test("revokes the repository's product grants with the move", async () => {
+    const { result, writes } = run(
+      orgRepo(),
+      [claim("idp-a", ["admin"]), claim("idp-b")],
+      {
+        grants: [
+          { id: "grant-1", serviceUserId: "halcyon", revokedAt: null },
+          { id: "grant-0", serviceUserId: "halcyon", revokedAt: "earlier" },
+        ],
+      },
+    );
+    expect((await result).error).toBeNull();
+
+    const revoked = writes.filter(
+      (w) => w.op === "update" && w.table === "product_repository_grant",
+    );
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0]?.values).toMatchObject({ landWhenChecksPass: false });
+    expect(revoked[0]?.values?.revokedAt).toBeString();
+  });
+
+  test("a repository with no grants writes no grant change", async () => {
+    const { result, writes } = run(orgRepo(), [
+      claim("idp-a", ["admin"]),
+      claim("idp-b"),
+    ]);
+    expect((await result).error).toBeNull();
+    expect(writes.some((w) => w.table === "product_repository_grant")).toBe(
+      false,
+    );
+  });
+
+  test("mirrors the mover's memberships when a session vouched for them", async () => {
+    const { result, writes } = run(orgRepo(), [
+      claim("idp-a", ["admin"]),
+      claim("idp-b"),
+    ]);
+    expect((await result).error).toBeNull();
+
+    const mirrored = writes.filter(
+      (w) => w.op === "insert" && w.table === "organization_member",
+    );
+    expect(mirrored.map((w) => w.values?.userId)).toEqual([
+      "user-bob",
+      "user-bob",
+    ]);
+  });
+
+  // An access token's claims are read from the mirror itself, so writing
+  // them back could re-create a membership a removal just deleted
+  for (const claimsSource of ["mirror", null] as const) {
+    test(`claims from ${claimsSource ?? "an unknown source"} move it but mirror no membership`, async () => {
+      const { result, writes, moves } = run(
+        orgRepo(),
+        [claim("idp-a", ["admin"]), claim("idp-b")],
+        { claimsSource },
+      );
+      expect((await result).error).toBeNull();
+      expect(moves).toEqual(["alice/site-x -> bob/site-x"]);
+      expect(
+        writes.filter(
+          (w) => w.op === "insert" && w.table === "organization_member",
+        ),
+      ).toEqual([]);
+    });
+  }
 
   test("a member without the role on either side cannot", async () => {
     for (const orgs of [
@@ -208,7 +300,12 @@ describe("transferRepository", () => {
     expect(checked).toEqual([
       {
         organizationId: "org-b",
-        repo: { ownerUsername: "alice", slug: "site-x" },
+        repo: {
+          id: "repo-1",
+          slug: "site-x",
+          storageKey: null,
+          owner: { username: "alice" },
+        },
       },
     ]);
   });

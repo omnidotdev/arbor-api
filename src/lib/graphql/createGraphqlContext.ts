@@ -4,6 +4,7 @@ import { dbPool, graphqlPgPool } from "lib/db/db";
 import { pgSubscriber } from "lib/db/pubsub";
 
 import type { YogaInitialContext } from "graphql-yoga";
+import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
 import type { WithPgClient } from "postgraphile/@dataplan/pg";
@@ -35,6 +36,11 @@ declare global {
       db: typeof dbPool;
       /** Organization claims from IDP JWT, resolved by authentication plugin */
       organizations: OrganizationClaim[];
+      /**
+       * Where `organizations` came from, null when no credential was
+       * resolved. Only identity claims may be written to the membership mirror
+       */
+      claimsSource: ClaimsSource | null;
       /** Request-scoped authz permission cache to avoid duplicate PDP calls */
       authzCache: Map<string, boolean>;
       /** Postgres subscription client, read by the grafast `listen` step */
@@ -67,6 +73,8 @@ export interface GraphQLContext {
   pgSubscriber: PgSubscriber | null;
   /** Organization claims from IDP JWT, resolved by authentication plugin */
   organizations: OrganizationClaim[];
+  /** Where `organizations` came from, null when no credential was resolved */
+  claimsSource: ClaimsSource | null;
   /** Request-scoped authz permission cache to avoid duplicate PDP calls */
   authzCache: Map<string, boolean>;
 }
@@ -78,7 +86,10 @@ export interface GraphQLContext {
 const createGraphqlContext = async ({
   request,
 }: Omit<YogaInitialContext, "waitUntil">): Promise<
-  Omit<GraphQLContext, "observer" | "organizations" | "pgSettings">
+  Omit<
+    GraphQLContext,
+    "observer" | "organizations" | "claimsSource" | "pgSettings"
+  >
 > => ({
   request,
   db: dbPool,

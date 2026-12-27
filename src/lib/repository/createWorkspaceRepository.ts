@@ -1,16 +1,17 @@
+import { confirmMembership } from "lib/auth/organizationMembership";
 import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
-import {
-  organizationMemberTable,
-  organizationTable,
-  repositoryCollaboratorTable,
-} from "lib/db/schema";
+import { isServiceUserWith } from "lib/auth/serviceUsers";
+import { repositoryCollaboratorTable } from "lib/db/schema";
+import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { createRepository } from "./createRepository";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  ensureOrganization,
+} from "./purgedOrganization";
 
-import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
@@ -75,48 +76,7 @@ const failure = (error: string): WorkspaceRepositoryResult => ({
 /** Whether a user is a first-party product that may act for members */
 export const isFirstPartyServiceUser = (
   user: Pick<SelectUser, "identityProviderId"> | null,
-): boolean =>
-  !!user &&
-  FIRST_PARTY_SERVICE_USERS.some(
-    (def) =>
-      def.actsForMembers && def.identityProviderId === user.identityProviderId,
-  );
-
-/**
- * Find or create the Arbor organization row for a workspace. Organization
- * identity is owned by the identity provider, so the row only caches the
- * claimed name and slug
- */
-const ensureOrganization = async (
-  db: typeof dbPool,
-  claim: OrganizationClaim,
-): Promise<{ id: string; slug: string | null }> => {
-  const existing = await db.query.organizationTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
-    columns: { id: true, slug: true },
-  });
-  if (existing) return existing;
-
-  const [created] = await db
-    .insert(organizationTable)
-    .values({
-      idpOrganizationId: claim.id,
-      name: claim.name,
-      slug: claim.slug,
-      isPersonal: claim.type === "personal",
-    })
-    .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
-    .returning({ id: organizationTable.id, slug: organizationTable.slug });
-  if (created) return created;
-
-  // Lost a race with a concurrent create: read the winner
-  const raced = await db.query.organizationTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
-    columns: { id: true, slug: true },
-  });
-  if (!raced) throw new Error("organization row missing after create");
-  return raced;
-};
+): boolean => isServiceUserWith(user, "actsForMembers");
 
 export const createWorkspaceRepository = async ({
   observer,
@@ -131,6 +91,9 @@ export const createWorkspaceRepository = async ({
     return failure("Unauthorized");
   }
   if (!memberToken) return failure("A member token is required");
+
+  // The slug builds the storage path, so it is checked before anything else
+  if (!isValidRepositorySlug(input.slug)) return failure("Invalid slug");
 
   const member = await resolveMember(memberToken);
   if (!member) return failure("Unauthorized");
@@ -155,23 +118,24 @@ export const createWorkspaceRepository = async ({
   }
 
   const organization = await ensureOrganization(db, claim);
+  if (!organization) return failure(WORKSPACE_GONE_MESSAGE);
 
   // Mirror this membership now, so the member's later token or git access
-  // resolves the new organization without waiting for the next sign-in
-  await db
-    .insert(organizationMemberTable)
-    .values({
-      userId: member.user.id,
-      organizationId: organization.id,
-      roles: claim.roles,
-    })
-    .onConflictDoUpdate({
-      target: [
-        organizationMemberTable.userId,
-        organizationMemberTable.organizationId,
-      ],
-      set: { roles: claim.roles, syncedAt: new Date().toISOString() },
-    });
+  // resolves the new organization without waiting for the next sign-in. The
+  // member token's claims confirm it, as a session sync's would, but only when
+  // the identity provider vouched for them: claims read from the mirror must
+  // never be written back into it
+  if (member.claimsSource === "identity")
+    await confirmMembership(
+      db,
+      {
+        userId: member.user.id,
+        organizationId: organization.id,
+        roles: claim.roles,
+        syncedAt: new Date().toISOString(),
+      },
+      { refresh: true },
+    );
 
   // Re-publish: the workspace already has this repository
   const existing = await db.query.repositoryTable.findFirst({
@@ -207,6 +171,7 @@ export const createWorkspaceRepository = async ({
   const result = await create({
     observer: member.user,
     organizations: member.organizations,
+    claimsSource: member.claimsSource,
     input: {
       name: input.name,
       slug: input.slug,

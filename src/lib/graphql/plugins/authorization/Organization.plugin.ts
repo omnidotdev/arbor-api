@@ -8,16 +8,19 @@ import type { PlanWrapperFn } from "postgraphile/utils";
 import type { MutationScope } from "./types";
 
 /**
- * Validate organization permissions via PDP.
+ * Validate organization permissions.
  *
  * - Create: User must belong to the specified organization in IDP
- * - Update: Admin+ permission required
- * - Delete: Owner permission required
+ * - Update: Admin+ of the workspace in Warden (see lib/authz/organizationChange)
+ * - Delete: not in the API (see ServerOnlyMutations.plugin)
  *
  * NOTE: Functions that use native globals (fetch, AbortSignal) are imported
  * dynamically inside sideEffect to avoid graphile-export serialization issues.
  */
-const validatePermissions = (propName: string, scope: MutationScope) =>
+const validatePermissions = (
+  propName: string,
+  scope: Exclude<MutationScope, "delete">,
+) =>
   EXPORTABLE(
     (
       context,
@@ -27,14 +30,20 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       scope,
     ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
-        const $input = fieldArgs.getRaw(["input", propName]);
+        // An update reads the whole input for the row id naming the
+        // organization. The deletion marker is not in the API (see
+        // SmartTag.plugin), so a patch cannot soft-delete it
+        const $input = fieldArgs.getRaw(
+          scope === "create" ? ["input", propName] : ["input"],
+        );
         const $observer = context().get("observer");
         const $organizations = context().get("organizations");
         const $authzCache = context().get("authzCache");
+        const $db = context().get("db");
 
         sideEffect(
-          [$input, $observer, $organizations, $authzCache],
-          async ([input, observer, organizations, authzCache]) => {
+          [$input, $observer, $organizations, $authzCache, $db],
+          async ([input, observer, organizations, authzCache, db]) => {
             if (!observer) throw new Error("Unauthorized");
 
             if (scope === "create") {
@@ -59,6 +68,14 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
               );
               if (!isMember) throw new Error("Unauthorized");
 
+              // A workspace deleted for good is never registered again from a
+              // claim minted before its deletion. Checked here because the
+              // identity provider check below fails open
+              const { WORKSPACE_GONE_MESSAGE, isOrganizationPurged } =
+                await import("lib/repository/purgedOrganization");
+              if (await isOrganizationPurged(db, targetOrgId))
+                throw new Error(WORKSPACE_GONE_MESSAGE);
+
               // Validate org exists in IDP (fail-open if IDP unavailable)
               // Dynamic import to avoid graphile-export serialization issues
               const { validateOrgExists } = await import("lib/idp/validateOrg");
@@ -69,20 +86,24 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
 
               // Org ID is valid, allow organization record creation
             } else {
-              // For update/delete, check PDP permissions via dynamic import
-              // (checkPermission uses native globals that can't be serialized by graphile-export)
-              const { checkPermission, AUTHZ_API_URL } = await import(
-                "lib/authz"
+              // Dynamic import: the Warden check uses native globals that
+              // graphile-export cannot serialize
+              const { mayChangeOrganization } = await import(
+                "lib/authz/organizationChange"
               );
-              const requiredPermission = scope === "delete" ? "owner" : "admin";
-              const allowed = await checkPermission(
-                AUTHZ_API_URL,
-                observer.id,
-                "organization",
-                input as string,
-                requiredPermission,
+              const { [propName]: organizationId } = (input ?? {}) as Record<
+                string,
+                unknown
+              >;
+
+              const allowed = await mayChangeOrganization({
+                db,
+                observer,
+                organizations,
+                organizationId:
+                  typeof organizationId === "string" ? organizationId : "",
                 authzCache,
-              );
+              });
               if (!allowed) throw new Error("Unauthorized");
             }
           },
@@ -98,13 +119,11 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
  *
  * - Create: Any authenticated user (with org membership validation)
  * - Update: Admin+ role required
- * - Delete: Owner only
  */
 const OrganizationPlugin = wrapPlans({
   Mutation: {
     createOrganization: validatePermissions("organization", "create"),
     updateOrganization: validatePermissions("rowId", "update"),
-    deleteOrganization: validatePermissions("rowId", "delete"),
   },
 });
 

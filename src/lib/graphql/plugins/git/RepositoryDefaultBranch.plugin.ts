@@ -2,8 +2,7 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
-import { gitService, resolveStorageOwner } from "lib/git";
-import { logSafeError } from "lib/logging/logSafeError";
+import { gitService, storageKeyFor } from "lib/git";
 
 import type { Step } from "postgraphile/grafast";
 import type { PlanWrapperFn } from "postgraphile/utils";
@@ -21,11 +20,11 @@ import type { PlanWrapperFn } from "postgraphile/utils";
  * gitService.setDefaultBranch, which also refuses a nonexistent branch).
  *
  * The schema is built at boot with makeSchema, so the plan closes over
- * gitService and resolveStorageOwner directly.
+ * gitService and storageKeyFor directly.
  */
 const syncDefaultBranchOnUpdate = (): PlanWrapperFn =>
   EXPORTABLE(
-    (context, sideEffect, gitService, resolveStorageOwner): PlanWrapperFn =>
+    (context, sideEffect, gitService, storageKeyFor): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
         const $rowId = fieldArgs.getRaw([
           "input",
@@ -55,12 +54,12 @@ const syncDefaultBranchOnUpdate = (): PlanWrapperFn =>
 
               if (!repository) return;
 
-              const owner = await resolveStorageOwner(repository, db);
-              if (!owner) return;
+              const storage = await storageKeyFor(repository, db);
+              if (!storage) return;
 
               await gitService.setDefaultBranch(
-                owner,
-                repository.slug,
+                storage.owner,
+                storage.name,
                 defaultBranch,
               );
             } catch (error) {
@@ -74,7 +73,7 @@ const syncDefaultBranchOnUpdate = (): PlanWrapperFn =>
 
         return $result;
       },
-    [context, sideEffect, gitService, resolveStorageOwner],
+    [context, sideEffect, gitService, storageKeyFor],
   );
 
 /**

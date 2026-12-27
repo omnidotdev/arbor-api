@@ -12,6 +12,7 @@ service GitService {
   rpc DeleteRepository(DeleteRepositoryRequest) returns (DeleteRepositoryResponse);
   rpc RepositoryExists(RepositoryExistsRequest) returns (RepositoryExistsResponse);
   rpc RenameRepository(RenameRepositoryRequest) returns (RenameRepositoryResponse);
+  rpc MoveRepositoryStorage(MoveRepositoryStorageRequest) returns (MoveRepositoryStorageResponse);
   rpc GetRepositoryInfo(GetRepositoryInfoRequest) returns (RepositoryInfo);
   rpc GetRepositorySize(GetRepositorySizeRequest) returns (GetRepositorySizeResponse);
   rpc CloneRepository(CloneRepositoryRequest) returns (CloneRepositoryResponse);
@@ -25,6 +26,7 @@ service GitService {
   rpc CreateTag(CreateTagRequest) returns (CreateTagResponse);
   rpc DeleteTag(DeleteTagRequest) returns (DeleteTagResponse);
   rpc RecordMergeIntent(RecordMergeIntentRequest) returns (RecordMergeIntentResponse);
+  rpc CommitFiles(CommitFilesRequest) returns (CommitFilesResponse);
 
   // Commits
   rpc GetCommit(GetCommitRequest) returns (Commit);
@@ -99,6 +101,27 @@ message RenameRepositoryRequest {
 
 message RenameRepositoryResponse {
   bool renamed = 1;
+}
+
+// Move a repository between its owner path and its id path (owner "_id", name
+// its UUID). Exactly one side must be the id path. Safe to repeat
+message MoveRepositoryStorageRequest {
+  RepositoryPath from = 1;
+  RepositoryPath to = 2;
+  bool dry_run = 3;                // answer what a move would do, changing nothing
+}
+
+enum MoveRepositoryStorageOutcome {
+  MOVE_REPOSITORY_STORAGE_OUTCOME_UNSPECIFIED = 0;
+  MOVE_REPOSITORY_STORAGE_OUTCOME_MOVED = 1;
+  MOVE_REPOSITORY_STORAGE_OUTCOME_ALREADY_MOVED = 2;   // only `to` exists
+  MOVE_REPOSITORY_STORAGE_OUTCOME_SOURCE_MISSING = 3;  // neither path exists
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BOTH_EXIST = 4;      // refused, nothing touched
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BUSY = 5;            // in use, try again
+}
+
+message MoveRepositoryStorageResponse {
+  MoveRepositoryStorageOutcome outcome = 1;
 }
 
 message GetRepositoryInfoRequest {
@@ -240,6 +263,34 @@ message RecordMergeIntentResponse {
   // True when the intent now points at oid (newly written, or already there);
   // false when an intent for change_id already points at another commit
   bool recorded = 1;
+}
+
+// One file change in a CommitFiles request
+message CommitFileChange {
+  string path = 1;      // repo-relative POSIX path, already normalized
+  oneof change {
+    bytes content = 2;  // the file's full new content
+    bool delete = 3;    // remove the file (must be true when set)
+  }
+}
+
+// Write one commit of file changes onto a branch, with a compare-and-swap on the ref
+message CommitFilesRequest {
+  RepositoryPath repository = 1;
+  string branch = 2;                     // short branch name (no refs/heads/)
+  string parent_oid = 3;                 // commit the new tree is built on
+  optional string expected_ref_oid = 4;  // unset: create the branch (refused if it exists); set: the branch must point here
+  string message = 5;
+  GitSignature author = 6;               // also used as committer
+  repeated CommitFileChange files = 7;
+}
+
+message CommitFilesResponse {
+  string commit_oid = 1;  // the new commit (empty when refused or unchanged)
+  // "committed", or a refusal that wrote no ref: "ref-moved" (branch is not at
+  // expected_ref_oid, or vanished), "ref-exists" (create requested but the
+  // branch exists), "unchanged" (the changes leave the parent's tree as is)
+  string status = 2;
 }
 
 // ============================================================================

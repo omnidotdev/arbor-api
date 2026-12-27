@@ -2,17 +2,10 @@ import { EXPORTABLE } from "graphile-export";
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { readMemberToken, resolveProductMember } from "lib/auth/memberToken";
 import { createWorkspaceRepository } from "lib/repository";
 
 import type { FieldArgs } from "postgraphile/grafast";
-
-/**
- * Header carrying the member's own access token on a workspace repository
- * create. A header rather than an input field, so the token never sits in
- * GraphQL variables
- */
-const MEMBER_TOKEN_HEADER = "x-arbor-member-token";
 
 /**
  * `createWorkspaceRepository`: a first-party product (e.g. Keystone) creates a
@@ -72,8 +65,8 @@ const WorkspaceRepositoryCreatePlugin = extendSchema(() => ({
             object,
             context,
             createWorkspaceRepository,
-            resolveUserFromToken,
-            MEMBER_TOKEN_HEADER,
+            resolveProductMember,
+            readMemberToken,
           ) =>
             (_$root: any, fieldArgs: FieldArgs) => {
               const $input = fieldArgs.getRaw("input");
@@ -93,14 +86,13 @@ const WorkspaceRepositoryCreatePlugin = extendSchema(() => ({
 
                   return await createWorkspaceRepository({
                     observer,
-                    memberToken:
-                      (request as Request | undefined)?.headers
-                        .get(MEMBER_TOKEN_HEADER)
-                        ?.replace(/^Bearer\s+/i, "")
-                        .trim() || null,
+                    memberToken: readMemberToken(
+                      request as Request | undefined,
+                    ),
                     input,
                     db,
-                    resolveMember: (token) => resolveUserFromToken(token),
+                    resolveMember: (token) =>
+                      resolveProductMember(observer, token),
                   });
                 },
               );
@@ -110,8 +102,8 @@ const WorkspaceRepositoryCreatePlugin = extendSchema(() => ({
             object,
             context,
             createWorkspaceRepository,
-            resolveUserFromToken,
-            MEMBER_TOKEN_HEADER,
+            resolveProductMember,
+            readMemberToken,
           ],
         ),
       },

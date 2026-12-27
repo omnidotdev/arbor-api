@@ -1,7 +1,7 @@
 import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
-import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import { gitService, repositoryService, storageKeyFor } from "lib/git";
 
 import type { ChangedFile, FileDiffContent } from "lib/git";
 import type { ExecutableStep, FieldArgs } from "postgraphile/grafast";
@@ -17,7 +17,7 @@ interface PrRefs {
 }
 
 /**
- * Resolve a pull request row to the owner/slug plus the base and head shas its
+ * Resolve a pull request row to its storage key plus the base and head shas its
  * diff should be computed against.
  *
  * base = merge-base(target, source) so the diff shows only what the source
@@ -38,9 +38,9 @@ async function resolvePrRefs(
   });
   if (!pr?.repository) return null;
 
-  const owner = await resolveStorageOwner(pr.repository, db);
-  if (!owner) return null;
-  const repo = pr.repository.slug;
+  const storage = await storageKeyFor(pr.repository, db);
+  if (!storage) return null;
+  const { owner, name: repo } = storage;
 
   const exists = await repositoryService.exists(owner, repo);
   if (!exists) return null;

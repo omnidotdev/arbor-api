@@ -54,7 +54,7 @@ export const repositoryBlastRadius = async (args: {
       ).map((row) => row.id)
     : [];
 
-  // Every repository visible to the caller: public, owned, in one of their
+  // Every repository visible to the caller: public, owned (personal), in one of their
   // organizations, or collaborated on. This is the same visibility the graph
   // read wrappers enforce, applied here so the traversal cannot cross into a
   // repository the caller may not see
@@ -64,10 +64,13 @@ export const repositoryBlastRadius = async (args: {
       owner: { columns: { username: true } },
       organization: { columns: { slug: true } },
     },
-    where: (table, { or, eq: equals, inArray: within }) =>
+    where: (table, { and, or, eq: equals, inArray: within, isNull }) =>
       or(
         equals(table.visibility, "public"),
-        userId ? equals(table.ownerId, userId) : undefined,
+        // A workspace repository's owner sees it as a member, below
+        userId
+          ? and(equals(table.ownerId, userId), isNull(table.organizationId))
+          : undefined,
         orgIds.length ? within(table.organizationId, orgIds) : undefined,
         collaboratorRepoIds.length
           ? within(table.id, collaboratorRepoIds)
