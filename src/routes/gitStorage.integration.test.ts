@@ -4,6 +4,8 @@ import { existsSync, rmSync } from "node:fs";
 import { eq, inArray } from "drizzle-orm";
 
 import * as schema from "lib/db/schema";
+import { deleteUserByIdentity } from "lib/idp/deletion";
+import { NAME_UNAVAILABLE_MESSAGE } from "lib/repository/formerPath";
 import {
   availableBackends,
   startGitStorageHarness,
@@ -428,6 +430,80 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
             ).toBe(false);
         });
 
+        test(`a ${kind} keeps its URL when its creator's account is deleted`, async () => {
+          const creator = await h.createUser();
+          const team = await h.createWorkspace([creator, teammate]);
+          const repository = await h.createRepository({
+            owner: creator,
+            organizationId: team.id,
+            visibility,
+            keyed,
+          });
+          const path = `${creator.username}/${repository.slug}`;
+          const usernameOf = async () =>
+            (
+              await h.db
+                .select({ username: schema.userTable.username })
+                .from(schema.userTable)
+                .where(eq(schema.userTable.id, creator.id))
+            )[0]?.username as string;
+          const [account] = await h.db
+            .select()
+            .from(schema.userTable)
+            .where(eq(schema.userTable.id, creator.id));
+
+          await deleteUserByIdentity(
+            h.db,
+            account?.identityProviderId as string,
+          );
+
+          const username = await usernameOf();
+          const at = storageAt(
+            repository,
+            keyed,
+            creator.username,
+            repository.slug,
+          );
+          expect(h.roundTrip(path, teammate)).toBe(h.headOf(at));
+          if (!keyed) {
+            // Its storage needs the username until it has moved
+            expect(username).toBe(creator.username);
+            return;
+          }
+          expect(username).toMatch(/^deleted-/);
+          expect(h.roundTrip(`${username}/${repository.slug}`, teammate)).toBe(
+            h.headOf(at),
+          );
+
+          // Whoever has the username next cannot put a repository there, by
+          // renaming one or by taking one over
+          const next = await h.createUser(creator.username);
+          const own = await h.createRepository({ owner: next, keyed: true });
+          const renamed = await h.graphql(next, RENAME, {
+            input: { rowId: own.id, newSlug: repository.slug },
+          });
+          expect(renamed.renameRepository.error).toBe(NAME_UNAVAILABLE_MESSAGE);
+
+          const [from, to] = [
+            await h.createWorkspace([owner, next]),
+            await h.createWorkspace([next]),
+          ];
+          const namesake = await h.createRepository({
+            owner,
+            organizationId: from.id,
+            slug: repository.slug,
+            keyed: true,
+          });
+          const moved = await h.graphql(next, TRANSFER, {
+            input: {
+              rowId: namesake.id,
+              toIdpOrganizationId: to.idpOrganizationId,
+            },
+          });
+          expect(moved.transferRepository.error).toBe(NAME_UNAVAILABLE_MESSAGE);
+          expect(h.roundTrip(path, teammate)).toBe(h.headOf(at));
+        });
+
         test(`deleting a ${kind} removes its storage and nothing else`, async () => {
           const repository = await h.createRepository({
             owner,
@@ -593,6 +669,52 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
             .set({ storageKey: theirs.id })
             .where(eq(schema.repositoryTable.id, mine.id)))(),
       ).rejects.toThrow();
+    });
+
+    test("a person changes their profile, and nothing else about their account", async () => {
+      const person = await h.createUser();
+      const update = (patch: Record<string, unknown>) =>
+        h.graphql(
+          person,
+          /* GraphQL */ `
+            mutation ($input: UpdateUserInput!) {
+              updateUser(input: $input) {
+                user {
+                  rowId
+                }
+              }
+            }
+          `,
+          { input: { rowId: person.id, patch } },
+        );
+      const row = async () => {
+        const [found] = await h.db
+          .select()
+          .from(schema.userTable)
+          .where(eq(schema.userTable.id, person.id));
+        return found!;
+      };
+      const before = await row();
+
+      const moment = "2001-01-01T00:00:00.000Z";
+      for (const patch of [
+        { createdAt: moment },
+        { updatedAt: moment },
+        { rowId: crypto.randomUUID() },
+        { identityProviderId: "someone-else" },
+        { email: "someone-else@example.com" },
+        { username: "someone-else" },
+      ])
+        await expect(update({ bio: "x", ...patch })).rejects.toThrow(
+          /is not defined by type/,
+        );
+      expect(await row()).toEqual(before);
+
+      await update({ bio: "Hello" });
+      expect(await row()).toMatchObject({
+        bio: "Hello",
+        createdAt: before.createdAt,
+      });
     });
 
     test("where a repository is stored is not in the API", async () => {

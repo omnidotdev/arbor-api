@@ -4,6 +4,7 @@ import {
   createWorkspaceRepository,
   isFirstPartyServiceUser,
 } from "./createWorkspaceRepository";
+import { stubSelect } from "./select.harness";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -52,7 +53,7 @@ const makeDb = (opts: {
       (table as Record<symbol, string>)[Symbol.for("drizzle:Name")] ?? "?",
     );
 
-  return {
+  const db = {
     query: {
       organizationTable: {
         findFirst: async () => opts.organization ?? null,
@@ -73,7 +74,10 @@ const makeDb = (opts: {
         };
       },
     }),
-  } as unknown as Parameters<typeof createWorkspaceRepository>[0]["db"];
+    select: stubSelect(),
+    transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
+  };
+  return db as unknown as Parameters<typeof createWorkspaceRepository>[0]["db"];
 };
 
 const input = {

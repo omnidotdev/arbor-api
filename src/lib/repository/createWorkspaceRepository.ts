@@ -1,13 +1,10 @@
+import { confirmMembership } from "lib/auth/organizationMembership";
 import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
 import { isServiceUserWith } from "lib/auth/serviceUsers";
-import {
-  organizationMemberTable,
-  organizationTable,
-  repositoryCollaboratorTable,
-} from "lib/db/schema";
+import { organizationTable, repositoryCollaboratorTable } from "lib/db/schema";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { createRepository } from "./createRepository";
 
@@ -160,28 +157,17 @@ export const createWorkspaceRepository = async ({
   // member token's claims confirm it, as a session sync's would, but only when
   // the identity provider vouched for them: claims read from the mirror must
   // never be written back into it
-  const confirmedAt = new Date().toISOString();
   if (member.claimsSource === "identity")
-    await db
-      .insert(organizationMemberTable)
-      .values({
+    await confirmMembership(
+      db,
+      {
         userId: member.user.id,
         organizationId: organization.id,
         roles: claim.roles,
-        syncedAt: confirmedAt,
-        sessionConfirmedAt: confirmedAt,
-      })
-      .onConflictDoUpdate({
-        target: [
-          organizationMemberTable.userId,
-          organizationMemberTable.organizationId,
-        ],
-        set: {
-          roles: claim.roles,
-          syncedAt: confirmedAt,
-          sessionConfirmedAt: confirmedAt,
-        },
-      });
+        syncedAt: new Date().toISOString(),
+      },
+      { refresh: true },
+    );
 
   // Re-publish: the workspace already has this repository
   const existing = await db.query.repositoryTable.findFirst({

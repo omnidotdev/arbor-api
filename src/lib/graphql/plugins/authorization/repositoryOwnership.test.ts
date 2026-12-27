@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { repositoryPatchChangesSlug } from "./Repository.plugin";
 import { repositoryPatchChangesOwnership } from "./repositoryOwnership";
-import { userPatchChangesUsername } from "./User.plugin";
+import { userPatchChangesServerColumn } from "./User.plugin";
 
 describe("repositoryPatchChangesOwnership", () => {
   test("an ordinary edit does not change ownership", () => {
@@ -51,6 +51,27 @@ describe("generated schema", () => {
     expect(patch).not.toMatch(/\borganizationId\b/);
   });
 
+  /** The fields an input type takes */
+  const fieldsOf = (input: string) => {
+    const body = schema.match(
+      new RegExp(`^input ${input} \\{([^}]*)\\}`, "m"),
+    )?.[1];
+    return [...(body ?? "").matchAll(/^ {2}(\w+):/gm)].map(([, name]) => name);
+  };
+
+  test("a person may change only their profile", () => {
+    expect(fieldsOf("UserPatch").sort()).toEqual(["avatarUrl", "bio", "name"]);
+  });
+
+  test("a workspace's timestamps are the server's", () => {
+    for (const input of ["OrganizationInput", "OrganizationPatch"]) {
+      const fields = fieldsOf(input);
+      expect(fields).toContain("slug");
+      expect(fields).not.toContain("createdAt");
+      expect(fields).not.toContain("updatedAt");
+    }
+  });
+
   test("the hidden raw createRepository stays hidden", () => {
     expect(schema).not.toMatch(/^\s+createRepository\(/m);
   });
@@ -68,14 +89,24 @@ describe("repositoryPatchChangesSlug", () => {
   });
 });
 
-describe("userPatchChangesUsername", () => {
-  test("flags a patch naming the username, whatever its value", () => {
-    for (const username of ["someone", "", null])
-      expect(userPatchChangesUsername({ username })).toBe(true);
+describe("userPatchChangesServerColumn", () => {
+  test("flags a patch naming a server-owned column, whatever its value", () => {
+    for (const column of [
+      "rowId",
+      "identityProviderId",
+      "username",
+      "email",
+      "createdAt",
+      "updatedAt",
+    ])
+      for (const value of ["someone", "", null])
+        expect(userPatchChangesServerColumn({ [column]: value })).toBe(true);
   });
 
   test("leaves other patches alone", () => {
-    expect(userPatchChangesUsername({ bio: "x" })).toBe(false);
-    expect(userPatchChangesUsername(undefined)).toBe(false);
+    expect(
+      userPatchChangesServerColumn({ name: "n", bio: "x", avatarUrl: null }),
+    ).toBe(false);
+    expect(userPatchChangesServerColumn(undefined)).toBe(false);
   });
 });

@@ -1,10 +1,8 @@
 import { and, eq } from "drizzle-orm";
 
-import {
-  organizationMemberTable,
-  repositoryRedirectTable,
-  repositoryTable,
-} from "lib/db/schema";
+import { lockActiveUser } from "lib/auth/activeUser";
+import { confirmMembership } from "lib/auth/organizationMembership";
+import { repositoryRedirectTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import {
   getOrganizationStorageBytes,
@@ -20,6 +18,7 @@ import {
   revokeProductGrantsOnMove,
 } from "lib/productGrant/revokeOnMove";
 import events from "lib/providers";
+import { NAME_UNAVAILABLE_MESSAGE, isAnothersFormerPath } from "./formerPath";
 import {
   lockWorkspacePrivateRepositories,
   roomForPrivateRepository,
@@ -35,6 +34,9 @@ const TARGET_PRIVATE_LIMIT_MESSAGE =
 
 /** Thrown inside the move's transaction to roll it back at the private limit */
 class TargetPrivateLimitReached extends Error {}
+
+/** Thrown to roll the move back when the member's account was deleted */
+class MemberGone extends Error {}
 
 /** Thrown to roll the move back when the storage moved since it was read */
 class StorageKeyChanged extends Error {}
@@ -149,6 +151,9 @@ export const moveRepositoryInto = async ({
         "You already have a repository with this name. Rename it first, then move this one.",
       );
     }
+    if (await isAnothersFormerPath(db, member.id, repository.slug)) {
+      return moveFailure(NAME_UNAVAILABLE_MESSAGE);
+    }
   }
 
   // The slug must be free in the target workspace
@@ -223,21 +228,11 @@ export const moveRepositoryInto = async ({
   const confirmedAt = new Date().toISOString();
   const mirrored = claimsSource === "identity" ? memberships : [];
   for (const { organizationId, roles } of mirrored) {
-    await db
-      .insert(organizationMemberTable)
-      .values({
-        userId: member.id,
-        organizationId,
-        roles,
-        syncedAt: confirmedAt,
-        sessionConfirmedAt: confirmedAt,
-      })
-      .onConflictDoNothing({
-        target: [
-          organizationMemberTable.userId,
-          organizationMemberTable.organizationId,
-        ],
-      });
+    await confirmMembership(
+      db,
+      { userId: member.id, organizationId, roles, syncedAt: confirmedAt },
+      { refresh: false },
+    );
   }
 
   const ownerChanges = previousOwner !== newOwner;
@@ -253,6 +248,9 @@ export const moveRepositoryInto = async ({
   let revokedGrants: Awaited<ReturnType<typeof revokeProductGrantsOnMove>> = [];
   try {
     await db.transaction(async (tx) => {
+      // An account deleted meanwhile takes nothing over (see `lockActiveUser`)
+      if (!(await lockActiveUser(tx, member.id))) throw new MemberGone();
+
       // Count the target's private repositories and move under its lock, so
       // racing moves, creations, or make-privates cannot together pass the
       // plan. The workspace lock comes first and the repository's row lock
@@ -328,6 +326,7 @@ export const moveRepositoryInto = async ({
     if (error instanceof TargetPrivateLimitReached) {
       return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
     }
+    if (error instanceof MemberGone) return moveFailure("Unauthorized");
     if (error instanceof StorageKeyChanged) {
       return moveFailure(
         "The move is temporarily unavailable, try again shortly",

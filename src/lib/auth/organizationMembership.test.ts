@@ -190,15 +190,27 @@ const render = (condition: SQL) => new PgDialect().sqlToQuery(condition);
  */
 const syncDb = (known: Array<{ id: string; idpOrganizationId: string }>) => {
   const calls = { upserts: [] as unknown[], deletes: [] as SQL[] };
-  const db = {
-    query: { organizationTable: { findMany: async () => known } },
-    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  const tx = {
+    // the account, active
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          for: async () => [{ username: "u", email: "u@example.com" }],
+        }),
+      }),
+    }),
     insert: () => ({
       values: (values: unknown) => {
         calls.upserts.push(values);
         return { onConflictDoUpdate: async () => undefined };
       },
     }),
+  };
+  const db = {
+    query: { organizationTable: { findMany: async () => known } },
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+    transaction: async (work: (target: typeof tx) => Promise<unknown>) =>
+      work(tx),
     delete: () => ({
       where: async (condition: SQL) => {
         calls.deletes.push(condition);

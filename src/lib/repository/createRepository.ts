@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
+import { lockActiveUser } from "lib/auth/activeUser";
+import { confirmMembership } from "lib/auth/organizationMembership";
 import {
   INSUFFICIENT_ROLE_MESSAGE,
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
-import { organizationMemberTable, repositoryTable } from "lib/db/schema";
+import { repositoryRedirectTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { idStorageKey, repositoryService } from "lib/git";
 import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
@@ -15,6 +17,7 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import events from "lib/providers";
+import { NAME_UNAVAILABLE_MESSAGE, isAnothersFormerPath } from "./formerPath";
 import {
   PRIVATE_REPOSITORY_LIMIT_MESSAGE,
   lockWorkspacePrivateRepositories,
@@ -162,22 +165,16 @@ export const createRepository = async ({
     if (claim) {
       // Only a missing row is added; an existing one is left to the session
       // sync, which keeps its roles and timestamps current
-      const confirmedAt = new Date().toISOString();
-      await db
-        .insert(organizationMemberTable)
-        .values({
+      await confirmMembership(
+        db,
+        {
           userId: observer.id,
           organizationId,
           roles: claim.roles,
-          syncedAt: confirmedAt,
-          sessionConfirmedAt: confirmedAt,
-        })
-        .onConflictDoNothing({
-          target: [
-            organizationMemberTable.userId,
-            organizationMemberTable.organizationId,
-          ],
-        });
+          syncedAt: new Date().toISOString(),
+        },
+        { refresh: false },
+      );
     }
   }
 
@@ -190,6 +187,12 @@ export const createRepository = async ({
   // the row says so from the start
   const id = randomUUID();
   const repository = await db.transaction(async (tx) => {
+    // An account deleted meanwhile gets no repository (see `lockActiveUser`)
+    if (!(await lockActiveUser(tx, observer.id))) return "owner_gone" as const;
+    if (await isAnothersFormerPath(tx, observer.id, slug)) {
+      return "name_unavailable" as const;
+    }
+
     if (organizationId && visibility === "private") {
       await lockWorkspacePrivateRepositories(tx, organizationId);
       if (!(await roomForPrivateRepository(tx, organizationId, checkLimit))) {
@@ -214,6 +217,10 @@ export const createRepository = async ({
     return row ?? null;
   });
 
+  if (repository === "owner_gone") return failure("Unauthorized");
+  if (repository === "name_unavailable") {
+    return failure(NAME_UNAVAILABLE_MESSAGE);
+  }
   if (repository === "limit_reached") {
     return failure(PRIVATE_REPOSITORY_LIMIT_MESSAGE);
   }
@@ -241,6 +248,22 @@ export const createRepository = async ({
     });
 
     return failure("Failed to initialize git repository");
+  }
+
+  // The path is this repository's now. A redirect left there by an earlier one
+  // would lead back to that one if this were ever renamed or deleted
+  if (fullRepository.owner) {
+    await db
+      .delete(repositoryRedirectTable)
+      .where(
+        and(
+          eq(
+            repositoryRedirectTable.ownerUsername,
+            fullRepository.owner.username,
+          ),
+          eq(repositoryRedirectTable.slug, slug),
+        ),
+      );
   }
 
   events

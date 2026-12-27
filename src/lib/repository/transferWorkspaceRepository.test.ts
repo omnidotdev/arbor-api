@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { stubSelect } from "./select.harness";
 import {
   TRANSFER_ROLE_MESSAGE,
   transferWorkspaceRepository,
@@ -49,7 +50,7 @@ interface World {
   organizations: Row[];
   repositories: Row[];
   writes: Array<{ op: string; table: string; values?: Row }>;
-  failTransaction?: boolean;
+  failMove?: boolean;
 }
 
 const tableName = (table: unknown) =>
@@ -114,26 +115,19 @@ const makeDb = (world: World) => {
   };
   return {
     query,
+    select: stubSelect(),
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) => {
-      if (world.failTransaction) throw new Error("db down");
       await fn({
         query,
         // the target workspace's private-repository lock
         execute: async () => undefined,
         // the moving repository's row, locked for the move
-        select: () => ({
-          from: () => ({
-            where: () => ({
-              for: async () =>
-                world.repositories.slice(0, 1).map((r) => ({
-                  visibility: r.visibility,
-                  storageKey: r.storageKey,
-                })),
-            }),
-          }),
-        }),
-        update: writer("update"),
+        select: stubSelect(() => world.repositories[0]),
+        update: (table: unknown) => {
+          if (world.failMove) throw new Error("db down");
+          return writer("update")(table);
+        },
         delete: writer("delete"),
         insert: writer("insert"),
       });
@@ -360,7 +354,7 @@ describe("transferWorkspaceRepository", () => {
   });
 
   test("a failed write puts storage back", async () => {
-    const w = world({ failTransaction: true });
+    const w = world({ failMove: true });
     const { result, moves } = run(w);
     expect((await result).error).toBe("Failed to move the repository");
     expect(moves).toEqual([

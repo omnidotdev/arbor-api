@@ -9,17 +9,25 @@ import { makeSchema } from "postgraphile";
 import { createWithPgClient, makePgService } from "postgraphile/adaptors/pg";
 import { grafast } from "postgraphile/grafast";
 
+import { confirmMembership } from "lib/auth/organizationMembership";
 import {
   generatePersonalAccessToken,
   resolveUserFromPatOrThrow,
 } from "lib/auth/personalAccessToken";
 import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
 import * as schema from "lib/db/schema";
-import { canReadRepository, resolveRepositorySummary } from "lib/git/gitAccess";
+import {
+  canReadRepository,
+  resolveRepositoryRedirect,
+  resolveRepositorySummary,
+} from "lib/git/gitAccess";
+import { createRepository } from "lib/repository/createRepository";
+import { NAME_UNAVAILABLE_MESSAGE } from "lib/repository/formerPath";
 import {
   DELETED_USER_NAME,
   deleteUserByIdentity,
   markWorkspaceDeleted,
+  sweepDeletedAccounts,
 } from "./deletion";
 
 /**
@@ -73,11 +81,20 @@ const insertOrganization = async (isPersonal = false) => {
 const insertRepository = async (
   ownerId: string,
   organizationId: string | null,
+  { keyed = true, slug = `repo-${suffix()}` } = {},
 ) => {
-  const slug = `repo-${suffix()}`;
+  const id = randomUUID();
   const [repository] = await db
     .insert(schema.repositoryTable)
-    .values({ ownerId, organizationId, name: slug, slug })
+    .values({
+      id,
+      ownerId,
+      organizationId,
+      name: slug,
+      slug,
+      // Storage under its id, or still at `{username}/{slug}`
+      storageKey: keyed ? id : null,
+    })
     .returning();
   if (!repository) throw new Error("repository not inserted");
   return repository;
@@ -108,6 +125,24 @@ const countRows = async (table: string, column: string, id: string) =>
         [id],
       )
     ).rows[0].count,
+  );
+
+/**
+ * Sweep until `done`, since a pass takes a batch in random order and rows of
+ * other tests may be waiting too
+ */
+const sweepUntil = async (done: () => Promise<boolean>) => {
+  for (let pass = 0; pass < 40; pass++) {
+    await sweepDeletedAccounts(db);
+    if (await done()) return;
+  }
+  throw new Error("the sweep never got to it");
+};
+
+/** Sweep until the account's old username is replaced */
+const sweepAccount = (id: string) =>
+  sweepUntil(
+    async () => (await findUser(id))?.username.startsWith("deleted-") ?? false,
   );
 
 /** Sign in as `claims` the way a session token does, against the test database */
@@ -232,16 +267,15 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
         rows: await countRows(table, "user_id", member.id),
       }).toEqual({ table, rows: 0 });
 
-    // The row no longer names them or resolves to them. The username stays,
-    // as the team repository's storage path is under it
+    // The row no longer names them or resolves to them
     const row = await findUser(member.id);
     expect(row).toMatchObject({
       name: DELETED_USER_NAME,
-      username: member.username,
       avatarUrl: null,
       bio: null,
     });
-    expect(row?.email).toMatch(/^deleted-[0-9a-f]{24}@users\.invalid$/);
+    expect(row?.username).toMatch(/^deleted-[0-9a-f]{24}$/);
+    expect(row?.email).toBe(`${row?.username}@users.invalid`);
     expect(row?.identityProviderId).not.toBe(member.identityProviderId);
 
     // The teammate is untouched
@@ -734,6 +768,275 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       workspaceProjectsKept: 0,
     });
     expect(await findUser(member.id)).toEqual(after);
+  });
+
+  describe("the username of a deleted account", () => {
+    /** Where a clone URL's path leads: a live path, then a redirect */
+    const leadsTo = async (owner: string, slug: string) => {
+      const live = await resolveRepositorySummary(owner, slug, db);
+      if (live) return live.id;
+      const moved = await resolveRepositoryRedirect(owner, slug, db);
+      if (!moved) return null;
+      return (await resolveRepositorySummary(moved.owner, moved.repo, db))?.id;
+    };
+    const redirectsFor = (ownerUsername: string) =>
+      db
+        .select()
+        .from(schema.repositoryRedirectTable)
+        .where(eq(schema.repositoryRedirectTable.ownerUsername, ownerUsername));
+    const create = (
+      user: { id: string },
+      slug: string,
+      initStorage = async () => true,
+    ) =>
+      createRepository({
+        observer: user,
+        organizations: [],
+        claimsSource: null,
+        input: { name: slug, slug },
+        db,
+        initStorage,
+      });
+
+    test("is freed, and old clone paths still lead to what they left", async () => {
+      const member = await insertUser();
+      const team = await insertOrganization();
+      const kept = await insertRepository(member.id, team.id);
+      await deleteUserByIdentity(db, member.identityProviderId);
+
+      expect(await leadsTo(member.username, kept.slug)).toBe(kept.id);
+      const row = await findUser(member.id);
+      expect(await leadsTo(row?.username as string, kept.slug)).toBe(kept.id);
+
+      // The next account with the handle gets it, not a suffix, and cannot
+      // take over the path of a repository it never had
+      const next = await signIn({
+        sub: randomUUID(),
+        email: `${suffix()}@example.com`,
+        preferred_username: member.username,
+      });
+      expect(next?.user.username).toBe(member.username);
+      const user = next?.user as { id: string };
+      expect(await create(user, kept.slug)).toMatchObject({
+        rowId: null,
+        error: NAME_UNAVAILABLE_MESSAGE,
+      });
+      expect(await leadsTo(member.username, kept.slug)).toBe(kept.id);
+      // Any other name is theirs to use
+      const own = await create(user, `own-${suffix()}`);
+      expect(own.error).toBeNull();
+      expect(own.ownerUsername).toBe(member.username);
+    });
+
+    test("stays while storage is still at its path, and goes once it is not", async () => {
+      const member = await insertUser();
+      const team = await insertOrganization();
+      const legacy = await insertRepository(member.id, team.id, {
+        keyed: false,
+      });
+      await insertRepository(member.id, team.id);
+
+      await deleteUserByIdentity(db, member.identityProviderId);
+      await sweepDeletedAccounts(db);
+      const before = await findUser(member.id);
+      expect(before).toMatchObject({
+        name: DELETED_USER_NAME,
+        username: member.username,
+      });
+      expect(await leadsTo(member.username, legacy.slug)).toBe(legacy.id);
+
+      // The storage migration keys it on its id
+      await db
+        .update(schema.repositoryTable)
+        .set({ storageKey: legacy.id })
+        .where(eq(schema.repositoryTable.id, legacy.id));
+      await sweepAccount(member.id);
+      const after = await findUser(member.id);
+      expect(after?.username).toMatch(/^deleted-[0-9a-f]{24}$/);
+      expect(after?.email).toBe(`${after?.username}@users.invalid`);
+      expect(await leadsTo(member.username, legacy.slug)).toBe(legacy.id);
+
+      // Done once, never again
+      await sweepDeletedAccounts(db);
+      expect((await findUser(member.id))?.username).toBe(
+        after?.username as string,
+      );
+    });
+
+    test("is not kept anywhere when it is an email address", async () => {
+      const address = `${suffix()}@example.com`;
+      const earlier = `${suffix()}@example.com`;
+      const member = await insertUser(address);
+      const friend = await insertUser();
+      const team = await insertOrganization();
+      const kept = await insertRepository(member.id, team.id);
+      const theirs = await insertRepository(friend.id, team.id);
+      const redirect = (ownerUsername: string, repositoryId: string) => ({
+        ownerUsername,
+        slug: `old-${suffix()}`,
+        repositoryId,
+      });
+      const plain = redirect(`plain-${suffix()}`, kept.id);
+      await db
+        .insert(schema.repositoryRedirectTable)
+        .values([
+          redirect(address, theirs.id),
+          redirect(earlier, kept.id),
+          plain,
+        ]);
+
+      await deleteUserByIdentity(db, member.identityProviderId);
+
+      expect((await findUser(member.id))?.username).toMatch(/^deleted-/);
+      expect(await redirectsFor(address)).toEqual([]);
+      expect(await redirectsFor(earlier)).toEqual([]);
+      expect(await redirectsFor(plain.ownerUsername)).toHaveLength(1);
+    });
+
+    test("a creation that takes a path of one's own ends the redirect there", async () => {
+      const member = await insertUser();
+      const team = await insertOrganization();
+      const moved = await insertRepository((await insertUser()).id, team.id);
+      const slug = `was-${suffix()}`;
+      await db.insert(schema.repositoryRedirectTable).values({
+        ownerUsername: member.username,
+        slug,
+        repositoryId: moved.id,
+      });
+
+      // A creation that fails leaves the old URL working
+      expect((await create(member, slug, async () => false)).error).toBe(
+        "Failed to initialize git repository",
+      );
+      expect(await leadsTo(member.username, slug)).toBe(moved.id);
+
+      const created = await create(member, slug);
+      expect(created.error).toBeNull();
+      expect(await redirectsFor(member.username)).toEqual([]);
+    });
+  });
+
+  describe("writes that arrive while the account is being deleted", () => {
+    /**
+     * Start `write` while a deletion holds the account, then let the deletion
+     * finish
+     */
+    const during = async <T>(
+      member: { id: string; identityProviderId: string },
+      write: () => Promise<T>,
+    ) => {
+      const name = `hold_${suffix()}`;
+      // The deletion stops for a moment after it took the account's row
+      await db.execute(
+        sql.raw(`create function ${name}() returns trigger language plpgsql as $$ begin perform pg_sleep(0.6); return new; end $$;
+          create trigger ${name} before update on "user" for each row when (old.id = '${member.id}' and old.name <> '${DELETED_USER_NAME}') execute function ${name}()`),
+      );
+      try {
+        const deleting = deleteUserByIdentity(db, member.identityProviderId);
+        await Bun.sleep(250);
+        const [written] = await Promise.all([write(), deleting]);
+        return written;
+      } finally {
+        await db.execute(
+          sql.raw(
+            `drop trigger ${name} on "user"; drop function ${name}() cascade`,
+          ),
+        );
+      }
+    };
+
+    test("a repository is refused", async () => {
+      const member = await insertUser();
+      const team = await insertOrganization();
+      await insertRepository(member.id, team.id);
+      const created = await during(member, () =>
+        createRepository({
+          observer: member,
+          organizations: [],
+          claimsSource: null,
+          input: { name: "late", slug: "late" },
+          db,
+          initStorage: async () => true,
+        }),
+      );
+      expect(created.error).toBe("Unauthorized");
+      expect(await countRows("repository", "owner_id", member.id)).toBe(1);
+    });
+
+    test("a membership is not written", async () => {
+      const member = await insertUser();
+      const team = await insertOrganization();
+      await insertRepository(member.id, team.id);
+      await during(member, () =>
+        confirmMembership(
+          db,
+          {
+            userId: member.id,
+            organizationId: team.id,
+            roles: ["owner"],
+            syncedAt: now(),
+          },
+          { refresh: true },
+        ),
+      );
+      expect(await countRows("organization_member", "user_id", member.id)).toBe(
+        0,
+      );
+    });
+  });
+
+  describe("the deleted account sweep", () => {
+    test("finishes the cleanup of a deleted workspace that failed", async () => {
+      const member = await insertUser();
+      const teammate = await insertUser();
+      const team = await insertOrganization();
+      const left = await insertRepository(member.id, team.id);
+      const theirs = await insertRepository(teammate.id, team.id);
+      const project = await insertProject(member.id, team.id);
+      await deleteUserByIdentity(db, member.identityProviderId);
+      // Marked deleted, and nothing after that went through
+      await db
+        .update(schema.organizationTable)
+        .set({ deletedAt: new Date() })
+        .where(eq(schema.organizationTable.id, team.id));
+
+      await sweepUntil(async () => !(await findUser(member.id)));
+
+      expect(await countRows("repository", "id", left.id)).toBe(0);
+      expect(await countRows("project", "id", project.id)).toBe(0);
+      expect(await countRows("repository", "id", theirs.id)).toBe(1);
+      expect(
+        await countRows("repository_storage_task", "repository_id", left.id),
+      ).toBe(1);
+    });
+
+    test("removes a row once the last work kept for others is gone, not before", async () => {
+      const member = await insertUser();
+      const friend = await insertUser();
+      const repository = await insertRepository(friend.id, null);
+      const [pullRequest] = await db
+        .insert(schema.pullRequestTable)
+        .values({
+          number: 1,
+          repositoryId: repository.id,
+          authorId: member.id,
+          title: "Change",
+          sourceBranch: "feature",
+          targetBranch: "master",
+        })
+        .returning();
+      await deleteUserByIdentity(db, member.identityProviderId);
+
+      await sweepDeletedAccounts(db);
+      expect(await findUser(member.id)).toBeDefined();
+      expect(await findUser(friend.id)).toEqual(friend);
+
+      await db
+        .delete(schema.pullRequestTable)
+        .where(eq(schema.pullRequestTable.id, pullRequest?.id as string));
+      await sweepUntil(async () => !(await findUser(member.id)));
+      expect(await findUser(friend.id)).toEqual(friend);
+    });
   });
 
   test("a new account whose handle is taken signs in under a suffix that stays", async () => {

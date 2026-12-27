@@ -3,6 +3,7 @@ import { asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { repositoryStorageTaskTable, repositoryTable } from "lib/db/schema";
 import { repositoryService } from "lib/git/repository.service";
 import { invalidateRepositorySizeCache } from "lib/git/storage.config";
+import { describeError } from "lib/idp/deletionTransaction";
 
 import type { SQL } from "drizzle-orm";
 import type { dbPool } from "lib/db/db";
@@ -32,16 +33,6 @@ export const STUCK_PURGE_ATTEMPTS = 6;
 
 /** Most records one sweep pass works through */
 const SWEEP_BATCH_SIZE = 25;
-
-const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
-
-/** What can be logged about an error: never its message, which can carry values */
-const describeError = (err: unknown) => ({
-  error: err instanceof Error ? err.name : typeof err,
-  code:
-    (err as { code?: unknown } | null)?.code ??
-    (err as { cause?: { code?: unknown } } | null)?.cause?.code,
-});
 
 /**
  * Record that a repository's storage must go once its row has. Recorded before
@@ -206,38 +197,4 @@ export const sweepStoragePurges = async (
   for (const task of await claim(db, due()))
     if (await runPurge(db, task, purge, "forget-record")) removed++;
   return removed;
-};
-
-/**
- * Sweep now and then on an interval, in process, on every replica. A failed
- * pass is logged and retried on the next tick, a tick never starts while the
- * previous pass still runs, and the timer never holds the process open
- * @returns A function that stops the sweep
- */
-export const startStoragePurgeSweep = (
-  sweep: () => Promise<number>,
-  intervalMs: number = SWEEP_INTERVAL_MS,
-): (() => void) => {
-  let running = false;
-  const run = async () => {
-    if (running) return;
-    running = true;
-    try {
-      const removed = await sweep();
-      if (removed)
-        console.info(
-          `[Storage] Removed storage of ${removed} deleted repositories`,
-        );
-    } catch (err) {
-      console.warn("[Storage] Purge sweep failed:", describeError(err));
-    } finally {
-      running = false;
-    }
-  };
-
-  void run();
-  const timer = setInterval(run, intervalMs);
-  timer.unref?.();
-
-  return () => clearInterval(timer);
 };

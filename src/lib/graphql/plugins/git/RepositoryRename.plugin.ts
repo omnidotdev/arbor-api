@@ -7,6 +7,10 @@ import { repositoryService, storageKeyFor } from "lib/git";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { legacyStorageKey } from "lib/git/storageKey";
 import { describeError } from "lib/idp/deletionTransaction";
+import {
+  NAME_UNAVAILABLE_MESSAGE,
+  isAnothersFormerPath,
+} from "lib/repository/formerPath";
 import { payloadRepository } from "./payloadRepository";
 
 import type { Transaction } from "lib/idp/deletionTransaction";
@@ -169,6 +173,15 @@ const RepositoryRenamePlugin = extendSchema((build) => {
                     return {
                       repository: null,
                       error: "A repository with that slug already exists",
+                    };
+                  }
+
+                  if (
+                    await isAnothersFormerPath(db, repository.ownerId, newSlug)
+                  ) {
+                    return {
+                      repository: null,
+                      error: NAME_UNAVAILABLE_MESSAGE,
                     };
                   }
                 }

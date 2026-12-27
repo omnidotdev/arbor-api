@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { createRepository } from "./createRepository";
+import { stubSelect } from "./select.harness";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 
@@ -63,6 +64,7 @@ const makeDb = (opts: {
           ),
       },
     },
+    select: stubSelect(),
     execute: async () => {
       if (opts.captured) opts.captured.locked = true;
     },

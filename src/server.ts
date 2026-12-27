@@ -53,14 +53,13 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
+import { sweepDeletedAccounts } from "lib/idp/deletion";
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
-import {
-  startStoragePurgeSweep,
-  sweepStoragePurges,
-} from "lib/repository/storagePurge";
+import { sweepStoragePurges } from "lib/repository/storagePurge";
 import { initializeSearchIndexes, search } from "lib/search";
+import { startSweep } from "lib/sweep";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
@@ -338,7 +337,19 @@ startRepositoryReadTokenSweep(
 startStaleMembershipSweep();
 
 // Finish removing git storage of repositories that are gone
-startStoragePurgeSweep(() => sweepStoragePurges(dbPool));
+startSweep("Storage", async () => {
+  const removed = await sweepStoragePurges(dbPool);
+  return removed ? `Removed storage of ${removed} deleted repositories` : null;
+});
+
+// Finish what account deletions left behind. A sweep of its own, so neither
+// one failing holds up the other
+startSweep("IDP Deletion", async () => {
+  const swept = await sweepDeletedAccounts(dbPool);
+  return Object.values(swept).some(Boolean)
+    ? `Finished deleted accounts: ${JSON.stringify(swept)}`
+    : null;
+});
 
 // Initialize search indexes if search is enabled
 if (search) {

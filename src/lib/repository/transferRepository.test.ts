@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { stubSelect } from "./select.harness";
 import { transferRepository } from "./transferRepository";
 import { TRANSFER_ROLE_MESSAGE } from "./transferWorkspaceRepository";
 
@@ -59,6 +60,7 @@ const makeDb = (
         findFirst: async () => ({ id: "org-b", slug: "b-slug" }),
       },
     },
+    select: stubSelect(),
     insert: writer("insert"),
     transaction: async (fn: (tx: unknown) => Promise<void>) =>
       fn({
@@ -69,21 +71,7 @@ const makeDb = (
         // the target workspace's private-repository lock
         execute: async () => undefined,
         // the moving repository's row, locked for the move
-        select: () => ({
-          from: () => ({
-            where: () => ({
-              for: async () =>
-                repository
-                  ? [
-                      {
-                        visibility: repository.visibility,
-                        storageKey: repository.storageKey,
-                      },
-                    ]
-                  : [],
-            }),
-          }),
-        }),
+        select: stubSelect(() => repository),
         update: writer("update"),
         delete: writer("delete"),
         insert: writer("insert"),
