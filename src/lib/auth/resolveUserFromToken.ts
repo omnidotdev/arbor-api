@@ -21,6 +21,7 @@ import {
 } from "lib/config/env.config";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
+import { describeError } from "lib/idp/deletionTransaction";
 
 import type {
   AccessTokenVerifier,
@@ -281,6 +282,28 @@ export const userFromClaims = (
   };
 };
 
+/**
+ * What an access token is made of: visible ASCII. Anything else (a password
+ * typed where a token belongs) was never issued, and cannot even be sent to
+ * the identity provider in a header
+ */
+const ACCESS_TOKEN_PATTERN = /^[\x21-\x7e]+$/;
+
+/**
+ * Whether the database answered that it cannot store a row's values (SQLSTATE
+ * classes 22 and 23), such as an email another account still holds. An answer,
+ * unlike an outage: trying again gives the same one
+ */
+const isValueRefused = (err: unknown): boolean =>
+  /^2[23]/.test(String(describeError(err).code ?? ""));
+
+/** The refusal of a sign-in whose claims cannot be stored as an account */
+const accountConflict = () =>
+  new AuthenticationError(
+    "The account's details conflict with another account",
+    "ACCOUNT_CONFLICT",
+  );
+
 /** Whether a database error is the username's unique index refusing a value */
 const isUsernameConflict = (err: unknown): boolean => {
   const error = err as {
@@ -328,6 +351,7 @@ const usernameFallbacks = (handle: string, identityProviderId: string) => [
  * Every path that creates a user row must go through `upsertActiveUser`, or
  * this lookup would let a deleted account back in
  * @returns The user, or null when the account was deleted
+ * @throws AuthenticationError when no username is free for the account
  */
 const upsertUser = async (
   db: UserUpsertDb,
@@ -380,7 +404,7 @@ const upsertUser = async (
     }
   }
 
-  throw new Error("No username is free for the account");
+  throw accountConflict();
 };
 
 /**
@@ -405,6 +429,12 @@ export const resolveUserFromToken = async (
   try {
     if (!accessToken) return null;
 
+    if (!ACCESS_TOKEN_PATTERN.test(accessToken))
+      throw new AuthenticationError(
+        "Not an access token",
+        "MALFORMED_ACCESS_TOKEN",
+      );
+
     const claims = await verify(accessToken);
 
     if (!claims.email)
@@ -417,7 +447,15 @@ export const resolveUserFromToken = async (
 
     const insertedUser = userFromClaims({ ...claims, email: claims.email });
 
-    const user = await upsertUser(db, insertedUser);
+    const user = await upsertUser(db, insertedUser).catch((err: unknown) => {
+      if (!isValueRefused(err)) throw err;
+      // The code only: the error's message can hold row values
+      console.warn("[Auth] The account's details could not be stored", {
+        identityProviderId: insertedUser.identityProviderId,
+        ...describeError(err),
+      });
+      throw accountConflict();
+    });
 
     if (!user) {
       console.warn("[Auth] Sign-in refused: the account was deleted");
