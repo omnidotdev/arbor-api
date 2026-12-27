@@ -16,7 +16,7 @@ try {
 } catch (err) {
   console.error(
     [
-      "[Migrate] Migration failed: " + describeError(err),
+      `[Migrate] Migration failed: ${describeError(err)}`,
       ...stackFrames(err),
     ].join("\n"),
   );
