@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
+import { withDeletedIdentityGuard } from "./guardedDb.stub";
 import { seedServiceUsers } from "./serviceUserSeed";
 
 import type { ServiceUserDef } from "lib/auth/serviceUsers";
@@ -64,7 +65,7 @@ const usersTable = (
     }),
   };
 
-  return { db: db as never, rows };
+  return { db: withDeletedIdentityGuard(db) as never, rows };
 };
 
 describe("seedServiceUsers", () => {

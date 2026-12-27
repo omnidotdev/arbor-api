@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
+import { recordDeletedIdentity } from "@omnidotdev/providers/deleted-identity";
 import {
   and,
   asc,
@@ -172,7 +173,10 @@ const whatKeepsRow = async (tx: Transaction, userId: string) => {
  * nobody else can take the path either. With nothing to keep, the row is
  * deleted outright, as before.
  *
- * One transaction, locking the account first. Idempotent: the identity
+ * One transaction. The deletion is recorded first, also when Arbor never saw
+ * the account: that takes the identity's lock ahead of any row lock, so a
+ * request creating the user (`upsertActiveUser`) either commits before the user
+ * is read here, and is deleted, or waits and is refused. Idempotent: the identity
  * provider can deliver `user.deleted` twice, and the second delivery finds no
  * account with that identity (an anonymized row has a fresh random one)
  * @param db - Database to delete from
@@ -183,7 +187,9 @@ export const deleteUserByIdentity = async (
   identityProviderId: string,
 ): Promise<UserDeletionResult> =>
   inDeletionTransaction(db, async (tx) => {
-    // Locked first, and only this one row, as the workspace cleanup in
+    await recordDeletedIdentity(tx, identityProviderId);
+
+    // The first row locked, and only this one, as the workspace cleanup in
     // `markWorkspaceDeleted` locks accounts before anything else too. It
     // makes a repository being created for the account either count below or
     // wait for this to finish. A write for the account already waiting on

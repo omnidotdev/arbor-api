@@ -10,6 +10,7 @@ import {
 
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 
+import { withDeletedIdentityGuard } from "./guardedDb.stub";
 import {
   createArborTokenChecks,
   resolveUserFromToken,
@@ -28,13 +29,13 @@ const user = {
 } as SelectUser;
 
 /** Stub db whose user upsert resolves to the test user */
-const db = {
+const db = withDeletedIdentityGuard({
   insert: () => ({
     values: () => ({
       onConflictDoUpdate: () => ({ returning: async () => [user] }),
     }),
   }),
-} as unknown as Parameters<typeof resolveUserFromToken>[1];
+}) as unknown as Parameters<typeof resolveUserFromToken>[1];
 
 const originalFetch = globalThis.fetch;
 
@@ -121,7 +122,7 @@ describe("resolveUserFromToken", () => {
   test("stores the person's Omni name and photo, refreshed on each sign-in", async () => {
     let written: Record<string, unknown> | undefined;
     let refreshed: Record<string, unknown> | undefined;
-    const capturing = {
+    const capturing = withDeletedIdentityGuard({
       insert: () => ({
         values: (values: Record<string, unknown>) => {
           written = values;
@@ -133,7 +134,7 @@ describe("resolveUserFromToken", () => {
           };
         },
       }),
-    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+    }) as unknown as Parameters<typeof resolveUserFromToken>[1];
 
     globalThis.fetch = (async () =>
       Response.json({
@@ -160,7 +161,7 @@ describe("resolveUserFromToken", () => {
 
   test("signs in under a suffixed handle when another account still holds it", async () => {
     const attempts: { username: unknown; set: Record<string, unknown> }[] = [];
-    const conflicting = {
+    const conflicting = withDeletedIdentityGuard({
       insert: () => ({
         values: (values: Record<string, unknown>) => ({
           onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => ({
@@ -176,7 +177,7 @@ describe("resolveUserFromToken", () => {
           }),
         }),
       }),
-    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+    }) as unknown as Parameters<typeof resolveUserFromToken>[1];
     const warn = spyOn(console, "warn").mockImplementation(() => {});
 
     globalThis.fetch = (async () =>
@@ -201,7 +202,7 @@ describe("resolveUserFromToken", () => {
 
   test("a changed handle never rewrites the username a sign-in finds", async () => {
     let refreshed: Record<string, unknown> | undefined;
-    const existing = {
+    const existing = withDeletedIdentityGuard({
       insert: () => ({
         values: () => ({
           onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
@@ -210,7 +211,7 @@ describe("resolveUserFromToken", () => {
           },
         }),
       }),
-    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+    }) as unknown as Parameters<typeof resolveUserFromToken>[1];
 
     globalThis.fetch = (async () =>
       Response.json({
@@ -236,7 +237,7 @@ describe("resolveUserFromToken", () => {
 
   test("does not retry a conflict that is not about the username", async () => {
     let tries = 0;
-    const failing = {
+    const failing = withDeletedIdentityGuard({
       insert: () => ({
         values: () => ({
           onConflictDoUpdate: () => ({
@@ -249,7 +250,7 @@ describe("resolveUserFromToken", () => {
           }),
         }),
       }),
-    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+    }) as unknown as Parameters<typeof resolveUserFromToken>[1];
 
     globalThis.fetch = (async () =>
       Response.json({
