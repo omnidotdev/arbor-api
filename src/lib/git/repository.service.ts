@@ -11,6 +11,7 @@ import {
   getRepositoryInfoViaBackend,
   initRepositoryViaBackend,
   isArborGitEnabled,
+  purgeRepositoryViaBackend,
   relocateRepositoryViaBackend,
   renameRepositoryViaBackend,
   repositoryExistsViaBackend,
@@ -21,7 +22,7 @@ import {
   getRepositoryPath,
   gitStorageConfig,
 } from "./storage.config";
-import { storageKeyFor } from "./storageKey";
+import { idStorageKey, storageKeyFor } from "./storageKey";
 
 import type { dbPool } from "lib/db/db";
 
@@ -129,6 +130,23 @@ export const repositoryService = {
       );
       return false;
     }
+  },
+
+  /**
+   * Make sure the storage kept under a repository's id is gone. Takes the id
+   * rather than a path, so it can reach no other repository's storage. Unlike
+   * {@link delete} it throws when the removal fails, so the caller can retry
+   * until it resolves (see `lib/repository/storagePurge`)
+   */
+  async purge(repositoryId: string): Promise<void> {
+    const { owner, name } = idStorageKey(repositoryId);
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client) {
+      await purgeRepositoryViaBackend(client, owner, name);
+      return;
+    }
+
+    await rm(getRepositoryPath(owner, name), { recursive: true, force: true });
   },
 
   /**
@@ -403,16 +421,19 @@ export const repositoryService = {
 };
 
 /**
- * Remove a repository's on-disk git storage given its row id.
+ * Remove the git storage of a repository still kept under its owner and slug,
+ * given its row id.
  *
  * The row is read while it is still present, since it says where the storage
- * lives (see storageKeyFor), then the storage is deleted from disk.
+ * lives (see storageKeyFor), then the storage is deleted from disk. Storage
+ * kept under the repository's id is left alone here: it can be named without
+ * the row, so it goes after the row has (see `lib/repository/storagePurge`).
  *
  * Any failure (repository already gone, storage missing, filesystem error) is
  * logged server-side and swallowed so that repository deletion never fails, and
  * no internal detail leaks to the client, because of a storage-cleanup problem.
  */
-export const deleteRepositoryStorageById = async (
+export const deleteLegacyRepositoryStorage = async (
   rowId: string,
   db: typeof dbPool,
 ): Promise<void> => {
@@ -424,7 +445,7 @@ export const deleteRepositoryStorageById = async (
       with: { owner: { columns: { username: true } } },
     });
 
-    if (!repository) return;
+    if (!repository || repository.storageKey !== null) return;
     const storage = await storageKeyFor(repository, db);
 
     if (!storage) return;

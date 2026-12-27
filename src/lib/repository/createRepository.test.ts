@@ -23,18 +23,20 @@ const makeDb = (opts: {
   insertFails?: boolean;
   /** Username of the repository's owner, its storage path owner */
   ownerUsername?: string;
-  /** The creator's username as read before the insert (defaults to the owner's) */
-  creatorUsername?: string;
   captured?: {
     values?: Record<string, unknown>;
     membership?: Record<string, unknown>;
     deleted?: string[];
+    /** Repository ids whose storage was recorded for removal */
+    purges?: unknown[];
     /** Whether the workspace's private-repository lock was taken */
     locked?: boolean;
   };
 }) => {
   const deleted: string[] = [];
   if (opts.captured) opts.captured.deleted = deleted;
+  // the id the insert chose, as the created row carries it
+  let createdId: unknown;
 
   const db = {
     query: {
@@ -43,14 +45,14 @@ const makeDb = (opts: {
       },
       userTable: {
         findFirst: async () => ({
-          username: opts.creatorUsername ?? opts.ownerUsername ?? "alice",
+          username: opts.ownerUsername ?? "alice",
         }),
       },
       repositoryTable: {
         findFirst: async () => ({
-          id: "repo-1",
+          id: createdId,
           slug: "my-repo",
-          storageKey: null,
+          storageKey: createdId,
           owner: { username: opts.ownerUsername ?? "alice" },
           organization: null,
         }),
@@ -71,10 +73,16 @@ const makeDb = (opts: {
           if (opts.captured) opts.captured.membership = values;
           return { onConflictDoNothing: async () => {} };
         }
+        // the storage removal record, not the repository insert
+        if ("repositoryId" in values) {
+          if (opts.captured) opts.captured.purges = [values.repositoryId];
+          return { onConflictDoNothing: async () => {} };
+        }
+        createdId = values.id;
         if (opts.captured) opts.captured.values = values;
         return {
           returning: async () =>
-            opts.insertFails ? [] : [{ id: "repo-1", slug: values.slug }],
+            opts.insertFails ? [] : [{ id: values.id, slug: values.slug }],
         };
       },
     }),
@@ -129,10 +137,14 @@ describe("createRepository", () => {
     });
 
     expect(result.error).toBeNull();
-    expect(result.rowId).toBe("repo-1");
+    // stored under its id from the start, never under its owner and slug
+    const id = captured.values?.id as string;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(captured.values?.storageKey).toBe(id);
+    expect(result.rowId).toBe(id);
     // ownership is pinned to the observer, never taken from input
     expect(captured.values?.ownerId).toBe("user-1");
-    expect(initialized).toEqual(["alice", "my-repo"]);
+    expect(initialized).toEqual(["_id", id]);
   });
 
   test("refuses an organization the caller is not a member of", async () => {
@@ -389,8 +401,11 @@ describe("createRepository", () => {
   });
 
   test("removes the row when storage initialization fails", async () => {
-    const captured: { values?: Record<string, unknown>; deleted?: string[] } =
-      {};
+    const captured: {
+      values?: Record<string, unknown>;
+      deleted?: string[];
+      purges?: unknown[];
+    } = {};
 
     const result = await createRepository({
       claimsSource: "identity",
@@ -405,9 +420,12 @@ describe("createRepository", () => {
     // without this the row survives with no storage behind it, and the slug
     // stays taken by a repository that can never be cloned
     expect(captured.deleted?.length).toBe(1);
+    // storage may have been set up all the same (the answer came too late),
+    // so it is recorded for removal
+    expect(captured.purges).toEqual([captured.values?.id]);
   });
 
-  describe("storage path safety", () => {
+  describe("path safety", () => {
     for (const slug of [
       "../victim/site",
       "..",
@@ -440,7 +458,7 @@ describe("createRepository", () => {
     }
 
     for (const ownerUsername of ["..", "a/..", "a\\b", ".arbor-hooks"]) {
-      test(`refuses an owner ${JSON.stringify(ownerUsername)} that is no safe storage path, before any write`, async () => {
+      test(`refuses an owner ${JSON.stringify(ownerUsername)} that is no safe clone path, before any write`, async () => {
         const captured: {
           values?: Record<string, unknown>;
           deleted?: string[];
@@ -465,44 +483,17 @@ describe("createRepository", () => {
       });
     }
 
-    test("rolls back a created row whose owner turns out unsafe", async () => {
-      const captured: { deleted?: string[] } = {};
-      const initialized: string[] = [];
-
-      const result = await createRepository({
-        claimsSource: "identity",
-        observer: { id: "user-1" },
-        organizations: [],
-        input: baseInput,
-        db: makeDb({ captured, creatorUsername: "alice", ownerUsername: ".." }),
-        initStorage: async (owner, repoSlug) => {
-          initialized.push(owner, repoSlug);
-          return true;
-        },
-      });
-
-      expect(result.error).toBe("Invalid owner");
-      expect(initialized).toHaveLength(0);
-      expect(captured.deleted).toHaveLength(1);
-    });
-
     test("accepts an email address as the owner path", async () => {
-      const initialized: string[] = [];
-
       const result = await createRepository({
         claimsSource: "identity",
         observer: { id: "user-1" },
         organizations: [],
         input: baseInput,
         db: makeDb({ ownerUsername: "someone+tag@example.com" }),
-        initStorage: async (owner, repoSlug) => {
-          initialized.push(owner, repoSlug);
-          return true;
-        },
+        initStorage: async () => true,
       });
 
       expect(result.error).toBeNull();
-      expect(initialized).toEqual(["someone+tag@example.com", "my-repo"]);
     });
   });
 });

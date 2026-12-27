@@ -149,9 +149,9 @@ jobs:
           IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
       # Clone, fetch and push by URL against real bare repositories, stored at
-      # the legacy path and under the repository's id
+      # the legacy path and under the repository's id, and removal records
       - name: Git storage against Postgres
-        run: bun test --timeout 30000 src/routes/gitStorage.integration.test.ts
+        run: bun test --timeout 30000 src/routes/gitStorage.integration.test.ts src/lib/repository/storagePurge.integration.test.ts
         env:
           GIT_STORAGE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 

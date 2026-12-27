@@ -1,6 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -92,6 +98,7 @@ export const startGitStorageHarness = async ({
   const logs = { api: [] as string[], arborGit: [] as string[] };
 
   let grpcUrl = "";
+  let arborGit: ChildProcess | undefined;
   if (backend === "arbor-git") {
     const [grpcPort, httpPort] = [await freePort(), await freePort()];
     const child = spawn(process.env.ARBOR_GIT_BIN as string, {
@@ -103,6 +110,7 @@ export const startGitStorageHarness = async ({
       },
     });
     children.push(child);
+    arborGit = child;
     logs.arborGit = collect(child);
     await waitFor(`http://127.0.0.1:${httpPort}/ready`, child, logs.arborGit);
     grpcUrl = `127.0.0.1:${grpcPort}`;
@@ -112,6 +120,24 @@ export const startGitStorageHarness = async ({
     GIT_REPOS_PATH: localRoot,
     USE_ARBOR_GIT: String(backend === "arbor-git"),
     GIT_SERVICE_URL: grpcUrl,
+  };
+
+  /**
+   * Make storage fail until the returned function is called: arbor-git stops
+   * answering without closing its connections, and the local volume refuses
+   * new repositories
+   */
+  const breakStorage = async () => {
+    if (arborGit) {
+      arborGit.kill("SIGSTOP");
+      return async () => {
+        arborGit?.kill("SIGCONT");
+      };
+    }
+    const ids = join(storageRoot, "_id");
+    mkdirSync(ids, { recursive: true });
+    chmodSync(ids, 0o500);
+    return async () => chmodSync(ids, 0o700);
   };
 
   /** Boot an API process against the shared database and storage */
@@ -327,7 +353,9 @@ export const startGitStorageHarness = async ({
     get apiUrl() {
       return apiUrl;
     },
+    apiDir,
     startApi,
+    breakStorage,
     /** Send everything after this to another booted API */
     useApi: (url: string) => {
       apiUrl = url;

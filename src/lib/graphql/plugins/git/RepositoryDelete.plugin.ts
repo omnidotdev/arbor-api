@@ -2,26 +2,48 @@ import { EXPORTABLE } from "graphile-export";
 import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
-import { deleteRepositoryStorageById } from "lib/git";
+import { deleteLegacyRepositoryStorage } from "lib/git";
+import {
+  purgeDeletedRepository,
+  recordStoragePurge,
+} from "lib/repository/storagePurge";
 
+import type { dbPool } from "lib/db/db";
 import type { Step } from "postgraphile/grafast";
 import type { PlanWrapperFn } from "postgraphile/utils";
+
+/** Record a removal; the sweep or an operator can finish what is not recorded */
+const recordRemoval = async (rowId: string, db: typeof dbPool) => {
+  try {
+    await recordStoragePurge(db, rowId);
+  } catch (error) {
+    console.error("[Git] Failed to record a storage removal:", error);
+  }
+};
 
 /**
  * Remove a repository's on-disk git storage on delete.
  *
  * The deleteRepository mutation removes the database row (cascading to related
  * tables) and the search index entry, but leaves the bare repository orphaned
- * on disk. This side effect resolves the owner and slug and removes the storage
- * so nothing is left behind. It mirrors the search plugin's removeOnDelete
- * mechanism, and initialization of storage in RepositoryCreate.plugin.
+ * on disk. Before the row goes, the removal is recorded and storage still kept
+ * under the owner and slug is removed, since only the row says where that is.
+ * After it has gone, storage kept under the repository's id is removed, so a
+ * deletion that fails never costs a live repository its storage. That runs for
+ * every repository: one may be moved to its id while it is being deleted.
  *
- * Storage-cleanup failures are logged server-side and never fail the mutation
- * (see deleteRepositoryStorageById).
+ * Storage-cleanup failures are logged server-side and never fail the mutation;
+ * the recorded removal is retried.
  */
 const removeStorageOnDelete = (): PlanWrapperFn =>
   EXPORTABLE(
-    (context, sideEffect, deleteRepositoryStorageById): PlanWrapperFn =>
+    (
+      context,
+      sideEffect,
+      deleteLegacyRepositoryStorage,
+      recordRemoval,
+      purgeDeletedRepository,
+    ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
         const $rowId = fieldArgs.getRaw([
           "input",
@@ -30,12 +52,26 @@ const removeStorageOnDelete = (): PlanWrapperFn =>
         const $db = context().get("db");
 
         sideEffect([$rowId, $db], async ([rowId, db]) => {
-          await deleteRepositoryStorageById(rowId, db);
+          await recordRemoval(rowId, db);
+          await deleteLegacyRepositoryStorage(rowId, db);
         });
 
-        return plan();
+        const $deleted = plan();
+
+        // Side effects run in the order they are planned, so the row is gone
+        sideEffect([$rowId, $db], async ([rowId, db]) => {
+          await purgeDeletedRepository(db, rowId);
+        });
+
+        return $deleted;
       },
-    [context, sideEffect, deleteRepositoryStorageById],
+    [
+      context,
+      sideEffect,
+      deleteLegacyRepositoryStorage,
+      recordRemoval,
+      purgeDeletedRepository,
+    ],
   );
 
 /**
