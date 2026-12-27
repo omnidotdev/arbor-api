@@ -1,11 +1,16 @@
 import path from "node:path";
 
-import { credentials, loadPackageDefinition, status } from "@grpc/grpc-js";
+import {
+  InterceptingCall,
+  credentials,
+  loadPackageDefinition,
+  status,
+} from "@grpc/grpc-js";
 import { loadSync } from "@grpc/proto-loader";
 
 import { GIT_SERVICE_URL, useArborGit } from "lib/config/env.config";
 
-import type { Client } from "@grpc/grpc-js";
+import type { Client, Interceptor } from "@grpc/grpc-js";
 import type { ScopeBounds } from "./receivePackGuard";
 
 /**
@@ -53,10 +58,56 @@ export const CHANNEL_OPTIONS = {
   "grpc.max_send_message_length": MAX_GRPC_SEND_BYTES,
 };
 
+/**
+ * How long a unary call may take before it fails, in milliseconds. Longer than
+ * the 10 seconds arbor-git waits for running pushes before a rename
+ */
+export const UNARY_DEADLINE_MS = 30_000;
+
+/**
+ * Unary calls that need longer. Each outlasts arbor-git's own limit where it
+ * has one (10 minutes for a clone), so its answer arrives instead of a timeout
+ */
+export const LONG_DEADLINES_MS: Readonly<Record<string, number>> = {
+  CloneRepository: 11 * 60_000,
+  CommitFiles: 2 * 60_000,
+};
+
+/**
+ * Give every unary call a deadline, so a backend that stops answering fails
+ * requests instead of holding them open. Applied to the whole client, so a new
+ * call cannot be added without one. Packs and other streams are left alone:
+ * their length depends on the repository and the connection
+ */
+export const createDeadlineInterceptor =
+  (
+    unaryMs = UNARY_DEADLINE_MS,
+    longMs: Readonly<Record<string, number>> = LONG_DEADLINES_MS,
+  ): Interceptor =>
+  (options, nextCall) => {
+    const { path, requestStream, responseStream } = options.method_definition;
+    if (requestStream || responseStream || options.deadline !== undefined)
+      return new InterceptingCall(nextCall(options));
+
+    const method = path.slice(path.lastIndexOf("/") + 1);
+    return new InterceptingCall(
+      nextCall({
+        ...options,
+        deadline: Date.now() + (longMs[method] ?? unaryMs),
+      }),
+    );
+  };
+
 /** Create a GitService client for a `host:port` address (insecure, cluster-internal). */
-export const createGitServiceClient = (url: string): Client => {
+export const createGitServiceClient = (
+  url: string,
+  deadlines: Interceptor = createDeadlineInterceptor(),
+): Client => {
   const GitService = loadGitServiceCtor();
-  return new GitService(url, credentials.createInsecure(), CHANNEL_OPTIONS);
+  return new GitService(url, credentials.createInsecure(), {
+    ...CHANNEL_OPTIONS,
+    interceptors: [deadlines],
+  });
 };
 
 /**
