@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
@@ -444,6 +444,46 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
 
       expect(runs).toBe(OFFSETS_MS.length * RUNS_PER_OFFSET);
     }, 60_000);
+  });
+
+  test("the storage of every repository it deletes is recorded for removal, and no other", async () => {
+    const recorded = async (ids: string[]) =>
+      (
+        await db
+          .select({ id: schema.repositoryStorageTaskTable.repositoryId })
+          .from(schema.repositoryStorageTaskTable)
+          .where(inArray(schema.repositoryStorageTaskTable.repositoryId, ids))
+      )
+        .map(({ id }) => id)
+        .sort();
+    const member = await insertUser();
+    const team = await insertOrganization();
+    const own = [
+      await insertRepository(member.id, null),
+      await insertRepository(member.id, null),
+    ].map(({ id }) => id);
+    const kept = (await insertRepository(member.id, team.id)).id;
+    const all = [...own, kept];
+
+    // A deletion that does not go through records nothing
+    await db.execute(
+      sql.raw(`create or replace function refuse() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+        create trigger refuse_update before update on "user" for each row when (old.id = '${member.id}') execute function refuse()`),
+    );
+    await expect(
+      deleteUserByIdentity(db, member.identityProviderId),
+    ).rejects.toThrow();
+    await db.execute(
+      sql.raw(`drop trigger refuse_update on "user"; drop function refuse()`),
+    );
+    expect(await recorded(all)).toEqual([]);
+
+    await deleteUserByIdentity(db, member.identityProviderId);
+    expect(await recorded(all)).toEqual([...own].sort());
+
+    // The workspace's own deletion removes what was kept for it
+    await markWorkspaceDeleted(db, team.idpOrganizationId, now());
+    expect(await recorded(all)).toEqual([...all].sort());
   });
 
   test("a repository being created during the deletion is counted, not lost", async () => {
