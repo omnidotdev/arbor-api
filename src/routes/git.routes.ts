@@ -33,6 +33,7 @@ import {
   declaresOverLimit,
   readCappedBuffer,
 } from "lib/git/cappedBody";
+import { headAfterWrite } from "lib/git/headAfterWrite";
 import {
   getOrganizationStorageBytes,
   getRepositorySize,
@@ -837,9 +838,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       // branch, re-scan the repository's manifests and its project descriptor.
       // Both are best-effort and fire-and-forget, so they never delay or fail
       // the push, and each re-checks write access
-      const headAfter = await gitService
-        .getHead(storage.owner, storage.name)
-        .catch(() => null);
+      const headAfter = await headAfterWrite(repository.id, storage, dbPool);
       const advancedDefaultBranch = Boolean(
         headAfter && headAfter !== headBefore,
       );
