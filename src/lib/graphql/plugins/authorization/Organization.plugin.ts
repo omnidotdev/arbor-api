@@ -12,12 +12,15 @@ import type { MutationScope } from "./types";
  *
  * - Create: User must belong to the specified organization in IDP
  * - Update: Admin+ of the workspace in Warden (see lib/authz/organizationChange)
- * - Delete: Owner in Warden
+ * - Delete: not in the API (see ServerOnlyMutations.plugin)
  *
  * NOTE: Functions that use native globals (fetch, AbortSignal) are imported
  * dynamically inside sideEffect to avoid graphile-export serialization issues.
  */
-const validatePermissions = (propName: string, scope: MutationScope) =>
+const validatePermissions = (
+  propName: string,
+  scope: Exclude<MutationScope, "delete">,
+) =>
   EXPORTABLE(
     (
       context,
@@ -27,7 +30,7 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       scope,
     ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
-        // Update and delete read the whole input for the row id naming the
+        // An update reads the whole input for the row id naming the
         // organization. The deletion marker is not in the API (see
         // SmartTag.plugin), so a patch cannot soft-delete it
         const $input = fieldArgs.getRaw(
@@ -99,7 +102,6 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
                 organizations,
                 organizationId:
                   typeof organizationId === "string" ? organizationId : "",
-                change: scope === "delete" ? "delete" : "update",
                 authzCache,
               });
               if (!allowed) throw new Error("Unauthorized");
@@ -117,13 +119,11 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
  *
  * - Create: Any authenticated user (with org membership validation)
  * - Update: Admin+ role required
- * - Delete: Owner only
  */
 const OrganizationPlugin = wrapPlans({
   Mutation: {
     createOrganization: validatePermissions("organization", "create"),
     updateOrganization: validatePermissions("rowId", "update"),
-    deleteOrganization: validatePermissions("rowId", "delete"),
   },
 });
 

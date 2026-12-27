@@ -153,6 +153,15 @@ const SmartTagPlugin = jsonPgSmartTags({
         },
       },
       organization: {
+        tags: {
+          // A workspace is deleted only through the identity service
+          // (`organization.deleted`, lib/idp/deletion.ts), which removes its
+          // storage and search entries too. ServerOnlyMutations.plugin.ts
+          // refuses it as well.
+          // The node-id removals are restated because a class behavior tag
+          // replaces the ones NoNodeIdMutations.plugin.ts adds
+          behavior: "-delete -nodeId:resource:update -nodeId:resource:delete",
+        },
         attribute: {
           // The identity-provider id is what membership and roles are matched
           // on, so repointing it would hand this organization's repositories to
