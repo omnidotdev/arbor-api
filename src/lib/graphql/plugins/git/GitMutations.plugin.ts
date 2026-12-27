@@ -17,6 +17,7 @@ import {
   storageKeyFor,
 } from "lib/git";
 import events from "lib/providers";
+import { payloadRepository } from "./payloadRepository";
 
 import type { FieldArgs } from "postgraphile/grafast";
 
@@ -28,7 +29,7 @@ import type { FieldArgs } from "postgraphile/grafast";
  * - createRef: Create a new branch or tag
  * - deleteRef: Delete a branch or tag
  */
-const GitMutationsPlugin = extendSchema((_build) => {
+const GitMutationsPlugin = extendSchema((build) => {
   return {
     typeDefs: /* GraphQL */ `
       """
@@ -197,12 +198,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
             },
             [lambda],
           ),
-          repository: EXPORTABLE(
-            (lambda) => ($payload: any) => {
-              return lambda($payload, (p) => (p as any)?.repository ?? null);
-            },
-            [lambda],
-          ),
+          repository: payloadRepository(build),
           error: EXPORTABLE(
             (lambda) => ($payload: any) => {
               return lambda($payload, (p) => (p as any)?.error ?? null);
