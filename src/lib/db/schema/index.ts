@@ -1,5 +1,6 @@
 export * from "./agent.table";
 export * from "./branchProtectionRule.table";
+export * from "./deletedIdentity.table";
 export * from "./mergeQueue.table";
 export * from "./organization.table";
 export * from "./personalAccessToken.table";

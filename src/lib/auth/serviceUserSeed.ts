@@ -1,3 +1,4 @@
+import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
 import { eq } from "drizzle-orm";
 
 import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
@@ -14,6 +15,8 @@ export type ServiceUserSeedOutcome =
   | { username: string; status: "present"; localId: string }
   /** Another account already holds its username or email, so it was skipped */
   | { username: string; status: "conflict" }
+  /** Its Gatekeeper account was deleted, so it was not created again */
+  | { username: string; status: "deleted" }
   /** The database refused or failed; logged and skipped */
   | { username: string; status: "failed" };
 
@@ -28,24 +31,34 @@ export type ServiceUserSeedOutcome =
  * row never stops the rest from being seeded. Mints no credential. Never throws
  */
 export const seedServiceUsers = async (
-  db: Pick<typeof dbPool, "insert" | "select"> = dbPool,
+  db: Pick<typeof dbPool, "transaction" | "select"> = dbPool,
   users: readonly ServiceUserDef[] = FIRST_PARTY_SERVICE_USERS,
 ): Promise<ServiceUserSeedOutcome[]> => {
   const outcomes: ServiceUserSeedOutcome[] = [];
 
   for (const def of users) {
     try {
-      const [inserted] = await db
-        .insert(userTable)
-        .values({
-          identityProviderId: def.identityProviderId,
-          username: def.username,
-          name: def.name,
-          email: def.email,
-        })
-        .onConflictDoNothing()
-        .returning({ id: userTable.id });
+      const rows = await upsertActiveUser(
+        db as typeof dbPool,
+        def.identityProviderId,
+        (tx) =>
+          tx
+            .insert(userTable)
+            .values({
+              identityProviderId: def.identityProviderId,
+              username: def.username,
+              name: def.name,
+              email: def.email,
+            })
+            .onConflictDoNothing()
+            .returning({ id: userTable.id }),
+      );
+      if (!rows) {
+        outcomes.push({ username: def.username, status: "deleted" });
+        continue;
+      }
 
+      const [inserted] = rows;
       if (inserted) {
         outcomes.push({
           username: def.username,
@@ -77,6 +90,10 @@ export const seedServiceUsers = async (
     if (outcome.status === "conflict") {
       console.error(
         `[SeedServiceUsers] ${outcome.username} not seeded: another account holds its username or email. Reserve the handle in Gatekeeper and rename that account, then restart`,
+      );
+    } else if (outcome.status === "deleted") {
+      console.error(
+        `[SeedServiceUsers] ${outcome.username} not seeded: its Gatekeeper account was deleted`,
       );
     } else if (outcome.status !== "failed") {
       console.info(

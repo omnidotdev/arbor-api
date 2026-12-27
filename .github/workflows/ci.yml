@@ -144,7 +144,7 @@ jobs:
       # Account deletions from the identity provider, including a run under
       # forced row-level security
       - name: Identity provider deletions against Postgres
-        run: bun test src/lib/idp/deletion.integration.test.ts
+        run: bun test src/lib/idp/deletion.integration.test.ts src/lib/idp/deletedIdentity.integration.test.ts
         env:
           IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 

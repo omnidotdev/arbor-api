@@ -44,10 +44,14 @@ export const inDeletionTransaction = async <T>(
 ): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await db.transaction(async (tx) => {
-        await tx.execute(sql`set local row_security = off`);
-        return work(tx);
-      });
+      return await db.transaction(
+        async (tx) => {
+          await tx.execute(sql`set local row_security = off`);
+          return work(tx);
+        },
+        // The deletion record's lock needs it, whatever the database default
+        { isolationLevel: "read committed" },
+      );
     } catch (err) {
       const code = errorCode(err);
       const retryable = code === "40P01" || code === "40001";

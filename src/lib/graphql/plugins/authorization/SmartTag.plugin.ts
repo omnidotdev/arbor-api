@@ -1,3 +1,4 @@
+import { deletedIdentitySmartTags } from "@omnidotdev/providers/deleted-identity";
 import { jsonPgSmartTags } from "postgraphile/utils";
 
 /**
@@ -110,6 +111,9 @@ const SmartTagPlugin = jsonPgSmartTags({
           },
         },
       },
+      // Deleted accounts are recorded only by the identity webhook, and read only
+      // when a user would be created
+      ...deletedIdentitySmartTags.class,
       repository_storage_task: {
         tags: {
           // Git storage the server still has to remove
@@ -119,11 +123,6 @@ const SmartTagPlugin = jsonPgSmartTags({
       },
       // Records the next versions keep for the server alone. Named here first, so
       // that going back to this version keeps them out of the API as well
-      deleted_identity: {
-        tags: {
-          behavior: "-*",
-        },
-      },
       deleted_organization: {
         tags: {
           behavior: "-*",

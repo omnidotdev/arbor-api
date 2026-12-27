@@ -6,6 +6,8 @@ import {
   extractOrgClaims,
   resolveAccessTokenMode,
 } from "@omnidotdev/providers";
+import { upsertActiveUser } from "@omnidotdev/providers/deleted-identity";
+import { eq } from "drizzle-orm";
 import { createRemoteJWKSet, decodeJwt } from "jose";
 
 import { syncOrganizationMemberships } from "lib/auth/organizationMembership";
@@ -31,7 +33,7 @@ import type { InsertUser, SelectUser } from "lib/db/schema";
  * Database surface required to upsert a user.
  * Kept minimal so callers (and tests) can inject a stub.
  */
-type UserUpsertDb = Pick<typeof dbPool, "insert">;
+type UserUpsertDb = Pick<typeof dbPool, "update" | "transaction">;
 
 interface UserInfoClaims extends JWTPayload {
   sub: string;
@@ -317,26 +319,54 @@ const usernameFallbacks = (handle: string, identityProviderId: string) => [
  * someone else has claimed. Refusing the sign-in would lock the new holder
  * out for good, so a new account whose handle is taken is created under a
  * suffix from its own id. Logged (ids only), since it means a handle needs a
- * look
+ * look.
+ *
+ * An existing user is refreshed with no identity lock: `user.deleted` records
+ * the account and removes (or anonymizes, under a new identity) its user in one
+ * transaction, so a user found here belongs to an account not yet deleted.
+ * Every path that creates a user row must go through `upsertActiveUser`, or
+ * this lookup would let a deleted account back in
+ * @returns The user, or null when the account was deleted
  */
-const upsertUser = async (db: UserUpsertDb, insertedUser: InsertUser) => {
+const upsertUser = async (
+  db: UserUpsertDb,
+  insertedUser: InsertUser,
+): Promise<SelectUser | null> => {
   const { identityProviderId, username, ...rest } = insertedUser;
+  // Never the username, see above
+  const refreshed = () => ({ ...rest, updatedAt: new Date().toISOString() });
+
+  const [existing] = await db
+    .update(userTable)
+    .set(refreshed())
+    .where(eq(userTable.identityProviderId, identityProviderId))
+    .returning();
+  if (existing) return existing;
 
   for (const candidate of [
     username,
     ...usernameFallbacks(username, identityProviderId),
   ]) {
     try {
-      const [user] = await db
-        .insert(userTable)
-        .values({ ...insertedUser, username: candidate })
-        .onConflictDoUpdate({
-          target: userTable.identityProviderId,
-          // Never the username, see above
-          set: { ...rest, updatedAt: new Date().toISOString() },
-        })
-        .returning();
-      return user;
+      // Created under the identity lock shared with `user.deleted`, and refused
+      // once the account was deleted, since its token can outlive the deletion.
+      // A taken username is caught out here, after the transaction rolled back
+      return await upsertActiveUser(
+        db as typeof dbPool,
+        identityProviderId,
+        async (tx) => {
+          const [user] = await tx
+            .insert(userTable)
+            .values({ ...insertedUser, username: candidate })
+            .onConflictDoUpdate({
+              target: userTable.identityProviderId,
+              set: refreshed(),
+            })
+            .returning();
+          if (!user) throw new Error("The user was not written");
+          return user;
+        },
+      );
     } catch (err) {
       if (!isUsernameConflict(err)) throw err;
       console.warn(
@@ -349,7 +379,7 @@ const upsertUser = async (db: UserUpsertDb, insertedUser: InsertUser) => {
     }
   }
 
-  return undefined;
+  throw new Error("No username is free for the account");
 };
 
 /**
@@ -387,7 +417,10 @@ export const resolveUserFromToken = async (
 
     const user = await upsertUser(db, insertedUser);
 
-    if (!user) return null;
+    if (!user) {
+      console.warn("[Auth] Sign-in refused: the account was deleted");
+      return null;
+    }
 
     // Mirror membership so a personal access token, which carries no claims,
     // can still act on this user's organization repositories, and drop the
