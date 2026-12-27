@@ -9,7 +9,7 @@ import { isWithinLimit } from "lib/entitlements";
 import {
   getOrganizationStorageBytes,
   getRepositorySize,
-  invalidateRepositorySizeCache,
+  storageKeyFor,
 } from "lib/git";
 import {
   FEATURE_KEYS,
@@ -27,6 +27,7 @@ import {
 
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
+import type { StorageKeyRepository } from "lib/git";
 
 /** Shown when the target workspace's plan has no room for a private repository */
 const TARGET_PRIVATE_LIMIT_MESSAGE =
@@ -65,6 +66,8 @@ export interface MoveRepositoryIntoArgs {
     ownerId: string;
     visibility: "public" | "private";
     ownerUsername: string | null;
+    /** Null while git storage is at `{owner}/{slug}` (see `storageKeyFor`) */
+    storageKey: string | null;
   };
   /** The member moving it, who becomes its owner */
   member: { id: string; username: string | null };
@@ -94,7 +97,7 @@ export interface MoveRepositoryIntoArgs {
    */
   checkStorage: (
     organizationId: string,
-    repository: { ownerUsername: string; slug: string },
+    repository: StorageKeyRepository,
   ) => Promise<boolean>;
 }
 
@@ -103,8 +106,9 @@ export interface MoveRepositoryIntoArgs {
  * owner. Callers have checked who may move it; this applies the move.
  *
  * The repository keeps its id, history and collaborators. A new owner changes
- * the storage and clone path (`{owner}/{slug}`), so the bare repository moves
- * on disk and moves back if the database write fails. The old path is kept as
+ * the clone path (`{owner}/{slug}`). Storage keyed on the repository's id stays
+ * where it is; storage still at the legacy `{owner}/{slug}` path moves with
+ * it, and moves back if the database write fails. The old path is kept as
  * a redirect (for clone, fetch and push, and for links into the old
  * workspace), and a repository that actually lives at a path always wins over
  * a redirect for it. A dry run makes every check and changes nothing
@@ -178,8 +182,10 @@ export const moveRepositoryInto = async ({
     let fits: boolean;
     try {
       fits = await checkStorage(target.id, {
-        ownerUsername: previousOwner,
+        id: repository.id,
         slug: repository.slug,
+        storageKey: repository.storageKey,
+        owner: { username: previousOwner },
       });
     } catch (error) {
       console.error("[arbor] transfer storage check failed", error);
@@ -232,8 +238,10 @@ export const moveRepositoryInto = async ({
   }
 
   const ownerChanges = previousOwner !== newOwner;
+  // Storage keyed on the repository's id is already where it stays
+  const storageMoves = ownerChanges && repository.storageKey === null;
   if (
-    ownerChanges &&
+    storageMoves &&
     !(await relocate(previousOwner, repository.slug, newOwner))
   ) {
     return moveFailure("Failed to move the repository");
@@ -306,16 +314,12 @@ export const moveRepositoryInto = async ({
     });
   } catch (error) {
     // Put storage back where the unchanged row says it is
-    if (ownerChanges) await relocate(newOwner, repository.slug, previousOwner);
+    if (storageMoves) await relocate(newOwner, repository.slug, previousOwner);
     if (error instanceof TargetPrivateLimitReached) {
       return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
     }
     console.error("[arbor] repository transfer failed", error);
     return moveFailure("Failed to move the repository");
-  }
-
-  if (ownerChanges) {
-    invalidateRepositorySizeCache(previousOwner, repository.slug);
   }
 
   emitProductGrantsRevokedOnMove(revokedGrants, {
@@ -350,11 +354,15 @@ export const moveRepositoryInto = async ({
 export const targetStorageFits = async (
   db: typeof dbPool,
   organizationId: string,
-  repository: { ownerUsername: string; slug: string },
+  repository: StorageKeyRepository,
 ): Promise<boolean> => {
+  const storage = await storageKeyFor(repository, db);
+  // Unknown storage cannot be measured, so the move is refused, not guessed
+  if (!storage) throw new Error("Repository has no storage path");
+
   const [stored, incoming] = await Promise.all([
     getOrganizationStorageBytes(organizationId, db),
-    getRepositorySize(repository.ownerUsername, repository.slug),
+    getRepositorySize(repository.id, storage),
   ]);
 
   return isWithinLimit(

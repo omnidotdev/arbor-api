@@ -1,0 +1,2 @@
+ALTER TABLE "repository" ADD COLUMN "storage_key" uuid;--> statement-breakpoint
+ALTER TABLE "repository" ADD CONSTRAINT "repository_storage_key_is_id" CHECK ("repository"."storage_key" is null or "repository"."storage_key" = "repository"."id");

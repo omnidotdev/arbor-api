@@ -6,7 +6,7 @@ import {
 } from "lib/auth/organizationRoles";
 import { organizationMemberTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
-import { repositoryService, resolveStorageOwner } from "lib/git";
+import { repositoryService, storageKeyFor } from "lib/git";
 import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
 import {
   FEATURE_KEYS,
@@ -59,7 +59,7 @@ export interface CreateRepositoryArgs {
   input: CreateRepositoryInput;
   db: typeof dbPool;
   /** Seam for tests; defaults to real on-disk initialization */
-  initStorage?: (owner: string, slug: string) => Promise<boolean>;
+  initStorage?: (owner: string, name: string) => Promise<boolean>;
   /** Seam for tests; defaults to the real entitlement check */
   checkLimit?: (
     organizationId: string,
@@ -90,7 +90,7 @@ export const createRepository = async ({
   claimsSource,
   input,
   db,
-  initStorage = (owner, slug) => repositoryService.init(owner, slug),
+  initStorage = (owner, name) => repositoryService.init(owner, name),
   checkLimit = (organizationId, currentCount) =>
     isWithinLimit(
       { organizationId },
@@ -217,10 +217,8 @@ export const createRepository = async ({
 
   if (!fullRepository) return failure("Failed to fetch repository");
 
-  // Storage is keyed by the owning user's username: an organization repository
-  // is still addressed as {ownerUsername}/{slug}
-  const ownerSlug = await resolveStorageOwner(fullRepository, db);
-  if (!ownerSlug || !isSafePathSegment(ownerSlug)) {
+  const storage = await storageKeyFor(fullRepository, db);
+  if (!storage) {
     // Roll the row back: an owner with no safe storage path can never hold
     // this repository's storage
     await db
@@ -230,7 +228,7 @@ export const createRepository = async ({
     return failure("Invalid owner");
   }
 
-  if (!(await initStorage(ownerSlug, fullRepository.slug))) {
+  if (!(await initStorage(storage.owner, storage.name))) {
     // Roll the row back rather than leaving a repository that cannot be cloned
     // and a slug that stays taken
     await db

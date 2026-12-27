@@ -10,7 +10,7 @@ import {
   resolveRepositorySummary,
 } from "lib/git";
 
-import type { RepositorySummary } from "lib/git";
+import type { LocatedRepository, RepositorySummary } from "lib/git";
 import type { McpCaller } from "./auth";
 
 /**
@@ -54,7 +54,7 @@ export const gateRead = async (
   caller: McpCaller,
   owner: string,
   repo: string,
-): Promise<RepositorySummary | null> => {
+): Promise<LocatedRepository | null> => {
   const repository = await resolveRepositorySummary(owner, repo);
   if (!repository) return null;
 
@@ -74,7 +74,7 @@ export const gateWrite = async (
   caller: McpCaller,
   owner: string,
   repo: string,
-): Promise<RepositorySummary | null> => {
+): Promise<LocatedRepository | null> => {
   const repository = await resolveRepositorySummary(owner, repo);
   if (!repository) return null;
 

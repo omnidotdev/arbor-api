@@ -10,6 +10,10 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
 export const isValidRepositorySlug = (slug: unknown): slug is string =>
   typeof slug === "string" && SLUG_PATTERN.test(slug);
 
+/** A repository id in its canonical lowercase form */
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
  * The git backend keeps its hooks beside the owner directories, under this
  * name, so no owner may be called it (arbor-git `HOOKS_DIR`)
@@ -31,6 +35,22 @@ export const isSafePathSegment = (segment: unknown): segment is string =>
   segment !== GIT_BACKEND_HOOKS_DIR &&
   !/[/\\\0]/.test(segment);
 
+/**
+ * The owner segment that holds repositories stored under their id
+ * (`_id/<repository id>.git`, arbor-git `ID_OWNER`)
+ */
+export const ID_STORAGE_OWNER = "_id";
+
+/**
+ * Whether an owner and name can address repository storage: two safe path
+ * segments, and under `_id` only a repository id, so nothing but a repository
+ * keyed on its id is ever read or written there
+ */
+export const isSafeRepositoryPath = (owner: unknown, repo: unknown): boolean =>
+  isSafePathSegment(owner) &&
+  isSafePathSegment(repo) &&
+  (owner !== ID_STORAGE_OWNER || UUID_PATTERN.test(repo));
+
 /** A repository path that would leave its owner's directory */
 export class InvalidRepositoryPathError extends Error {
   constructor() {
@@ -45,7 +65,7 @@ export class InvalidRepositoryPathError extends Error {
  * path. Throws `InvalidRepositoryPathError` otherwise
  */
 export const assertRepositoryPathSegments = (owner: string, repo: string) => {
-  if (!isSafePathSegment(owner) || !isSafePathSegment(repo)) {
+  if (!isSafeRepositoryPath(owner, repo)) {
     throw new InvalidRepositoryPathError();
   }
 };

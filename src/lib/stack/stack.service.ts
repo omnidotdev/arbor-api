@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import { evaluateBranchProtection } from "lib/branchProtection/branchProtection";
 import { dbPool } from "lib/db/db";
 import { changeTable, stackTable } from "lib/db/schema";
-import { gitService, repositoryService, resolveStorageOwner } from "lib/git";
+import { gitService, repositoryService, storageKeyFor } from "lib/git";
 import {
   grantedApprovals,
   grantedCheckVerdict,
@@ -281,13 +281,13 @@ export const stackService = {
       return { ok: false, reason: "head-moved" };
     }
 
-    const ownerSlug = await resolveStorageOwner(change.repository, dbPool);
-    if (!ownerSlug) {
+    const storage = await storageKeyFor(change.repository, dbPool);
+    if (!storage) {
       return { ok: false, reason: "repository-unavailable" };
     }
-    const repoSlug = change.repository.slug;
+    const { owner: storageOwner, name: storageName } = storage;
 
-    const exists = await repositoryService.exists(ownerSlug, repoSlug);
+    const exists = await repositoryService.exists(storageOwner, storageName);
     if (!exists) {
       return { ok: false, reason: "repository-unavailable" };
     }
@@ -295,8 +295,8 @@ export const stackService = {
     // Verify the base branch resolves before attempting the landing
     const baseBranch = change.stack.baseBranch;
     const baseTip = await gitService.resolveRef(
-      ownerSlug,
-      repoSlug,
+      storageOwner,
+      storageName,
       `refs/heads/${baseBranch}`,
     );
     if (!baseTip) {
@@ -344,8 +344,8 @@ export const stackService = {
         // Land the change onto the base branch by fast-forward only, never
         // rewriting history or dropping work the base has
         const merged = await gitService.mergeChangeIntoBranch(
-          ownerSlug,
-          repoSlug,
+          storageOwner,
+          storageName,
           headOid,
           baseBranch,
           author,

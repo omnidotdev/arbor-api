@@ -14,7 +14,7 @@ import {
   gitService,
   parseRefName,
   repositoryService,
-  resolveStorageOwner,
+  storageKeyFor,
 } from "lib/git";
 import events from "lib/providers";
 
@@ -280,7 +280,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               object,
               context,
               repositoryService,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ) =>
@@ -355,9 +355,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return {
                         success: false,
                         repository: null,
@@ -366,8 +366,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const success = await repositoryService.init(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
 
                     if (!success) {
@@ -387,7 +387,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               object,
               context,
               repositoryService,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ],
@@ -402,7 +402,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ) =>
@@ -476,15 +476,15 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return { ref: null, error: "Invalid owner" };
                     }
 
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return { ref: null, error: "Repository not initialized" };
@@ -500,8 +500,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     const shortName = parsed.shortName;
 
                     const success = await gitService.createRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                       oid,
                     );
@@ -511,8 +511,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     }
 
                     const sha = await gitService.resolveRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                     );
 
@@ -537,8 +537,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                         prefix,
                         name: shortName,
                         sha: sha || oid,
-                        owner: ownerSlug,
-                        repo: repository.slug,
+                        owner: storage.owner,
+                        repo: storage.name,
                       },
                       error: null,
                     };
@@ -553,7 +553,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ],
@@ -568,7 +568,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ) =>
@@ -642,15 +642,15 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return { success: false, error: "Invalid owner" };
                     }
 
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return {
@@ -677,8 +677,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
                     // A refs/tags/* name deletes only the tag, never a
                     // same-named branch
                     const success = await gitService.deleteRef(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       name,
                     );
 
@@ -710,7 +710,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               gitService,
               events,
               parseRefName,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ],
@@ -727,7 +727,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               pullRequestTable,
               eq,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               evaluatePullRequestMergeGate,
               administersRepository,
               toRepositoryOwnership,
@@ -820,9 +820,9 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Storage is keyed by the owning user's username, for
                     // organization repositories too
-                    const ownerSlug = await resolveStorageOwner(repository, db);
+                    const storage = await storageKeyFor(repository, db);
 
-                    if (!ownerSlug) {
+                    if (!storage) {
                       return {
                         success: false,
                         mergeCommitSha: null,
@@ -832,8 +832,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Check repository exists on disk
                     const exists = await repositoryService.exists(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     if (!exists) {
                       return {
@@ -865,8 +865,8 @@ const GitMutationsPlugin = extendSchema((_build) => {
 
                     // Perform the merge
                     const mergeResult = await gitService.merge(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                       pullRequest.sourceBranch,
                       pullRequest.targetBranch,
                       {
@@ -933,7 +933,7 @@ const GitMutationsPlugin = extendSchema((_build) => {
               pullRequestTable,
               eq,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               evaluatePullRequestMergeGate,
               administersRepository,
               toRepositoryOwnership,

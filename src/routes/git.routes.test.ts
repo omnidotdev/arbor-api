@@ -121,7 +121,14 @@ mock.module("lib/git", () => ({
   // git access boundary
   resolveRepositorySummary: async (owner: string, repo: string) => {
     state.paths.push(`${owner}/${repo}`);
-    return state.repo;
+    return (
+      state.repo && {
+        ...state.repo,
+        slug: repo,
+        storageKey: null,
+        owner: { username: owner },
+      }
+    );
   },
   resolveRepositoryRedirect: async (owner: string, repo: string) =>
     state.redirect && state.redirect.from === `${owner}/${repo}`

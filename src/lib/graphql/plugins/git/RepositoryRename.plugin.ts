@@ -3,7 +3,7 @@ import { context, lambda, object } from "postgraphile/grafast";
 import { extendSchema } from "postgraphile/utils";
 
 import { repositoryTable } from "lib/db/schema";
-import { repositoryService, resolveStorageOwner } from "lib/git";
+import { repositoryService, storageKeyFor } from "lib/git";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 
 import type { ExecutableStep, FieldArgs } from "postgraphile/grafast";
@@ -17,8 +17,9 @@ const prop =
 /**
  * Custom renameRepository mutation plugin.
  *
- * A repository's on-disk bare storage is keyed by slug, so the generic
- * updateRepository mutation can change the slug in the database while leaving
+ * Storage keyed on the repository's id never moves, so a rename is a row update.
+ * Storage still at the legacy path is keyed by slug, so the generic
+ * updateRepository mutation could change the slug in the database while leaving
  * the storage stranded at the old path. This mutation keeps the two in lockstep:
  * it updates the row and moves the storage as a single transactional operation.
  *
@@ -130,9 +131,9 @@ const RepositoryRenamePlugin = extendSchema(() => {
                   return { repository: null, error: "Repository not found" };
                 }
 
-                const owner = await resolveStorageOwner(repository, db);
+                const storage = await storageKeyFor(repository, db);
 
-                if (!owner) {
+                if (!storage) {
                   return { repository: null, error: "Invalid owner" };
                 }
 
@@ -188,11 +189,11 @@ const RepositoryRenamePlugin = extendSchema(() => {
                   };
                 }
 
-                // Move the storage. A slug change moves the bare directory; a
-                // name-only change leaves the slug (and path) untouched
-                if (oldSlug !== newSlug) {
+                // Move storage that is still keyed by slug. Storage keyed on
+                // the repository's id, or a name-only change, moves nothing
+                if (oldSlug !== newSlug && repository.storageKey === null) {
                   const moved = await repositoryService.rename(
-                    owner,
+                    storage.owner,
                     oldSlug,
                     newSlug,
                   );

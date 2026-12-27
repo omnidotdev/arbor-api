@@ -87,6 +87,7 @@ const makeDb = (
 const orgRepo = (overrides: Row = {}): Row => ({
   id: "repo-1",
   slug: "site-x",
+  storageKey: null,
   ownerId: "user-alice",
   visibility: "public",
   owner: { username: "alice" },
@@ -153,6 +154,15 @@ describe("transferRepository", () => {
       organizationId: "org-a",
       repositoryId: "repo-1",
     });
+  });
+
+  test("a repository stored under its id changes owner without moving storage", async () => {
+    const { result, moves } = run(orgRepo({ storageKey: "repo-1" }), [
+      claim("idp-a"),
+      claim("idp-b"),
+    ]);
+    expect(await result).toMatchObject({ error: null, ownerUsername: "bob" });
+    expect(moves).toEqual([]);
   });
 
   test("revokes the repository's product grants with the move", async () => {
@@ -295,7 +305,12 @@ describe("transferRepository", () => {
     expect(checked).toEqual([
       {
         organizationId: "org-b",
-        repo: { ownerUsername: "alice", slug: "site-x" },
+        repo: {
+          id: "repo-1",
+          slug: "site-x",
+          storageKey: null,
+          owner: { username: "alice" },
+        },
       },
     ]);
   });

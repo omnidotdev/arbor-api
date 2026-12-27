@@ -178,6 +178,8 @@ const SCRIPT = `
       repositoryTable: {
         findMany: async () => [
           {
+            id: "repo-r",
+            storageKey: null,
             slug: "r",
             ownerId: "u1",
             organizationId: "org1",
@@ -202,8 +204,8 @@ const SCRIPT = `
     getBlobRawByOidMissing: await run(() =>
       gitService.getBlobRawByOid("o", "r", "${MISSING_BLOB}"),
     ),
-    getRepositorySize: await run(() => getRepositorySize("o", "r")),
-    getRepositorySizeMissing: await run(() => getRepositorySize("o", "missing")),
+    getRepositorySize: await run(() => getRepositorySize("repo-r", { owner: "o", name: "r" })),
+    getRepositorySizeMissing: await run(() => getRepositorySize("repo-missing", { owner: "o", name: "missing" })),
     getOrganizationStorageBytes: await run(() =>
       getOrganizationStorageBytes("org1", orgDb),
     ),

@@ -21,7 +21,7 @@ import {
   getRepositoryPath,
   gitStorageConfig,
 } from "./storage.config";
-import { resolveStorageOwner } from "./storageOwner";
+import { storageKeyFor } from "./storageKey";
 
 import type { dbPool } from "lib/db/db";
 
@@ -405,12 +405,8 @@ export const repositoryService = {
 /**
  * Remove a repository's on-disk git storage given its row id.
  *
- * The on-disk owner directory is the owning user's username, for personal and
- * organization repositories alike: organization identity (name, slug) lives in
- * the IDP rather than the database, and the Smart-HTTP routes resolve a
- * repository from its owner username (see resolveRepositorySummary), so bare
- * repositories are always stored under {username}/{slug}.git. The row is
- * resolved while it is still present, then the storage is deleted from disk.
+ * The row is read while it is still present, since it says where the storage
+ * lives (see storageKeyFor), then the storage is deleted from disk.
  *
  * Any failure (repository already gone, storage missing, filesystem error) is
  * logged server-side and swallowed so that repository deletion never fails, and
@@ -429,11 +425,11 @@ export const deleteRepositoryStorageById = async (
     });
 
     if (!repository) return;
-    const ownerUsername = await resolveStorageOwner(repository, db);
+    const storage = await storageKeyFor(repository, db);
 
-    if (!ownerUsername) return;
+    if (!storage) return;
 
-    await repositoryService.delete(ownerUsername, repository.slug);
+    await repositoryService.delete(storage.owner, storage.name);
   } catch (error) {
     console.error(
       "[Git] Failed to remove repository storage on delete:",

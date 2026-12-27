@@ -39,7 +39,13 @@ const realGit: typeof import("lib/git") = {
 
 mock.module("lib/git", () => ({
   ...realGit,
-  resolveRepositorySummary: async () => state.repo,
+  resolveRepositorySummary: async (owner: string, repo: string) =>
+    state.repo && {
+      ...state.repo,
+      slug: repo,
+      storageKey: null,
+      owner: { username: owner },
+    },
   canReadRepository: async () => state.canRead,
   canWriteRepository: async () => false,
   // pulled in transitively by lib/repository and lib/stack, unused here
@@ -208,7 +214,13 @@ describe("AGENTS.md recognition", () => {
 
     mock.module("lib/git", () => ({
       ...realGit,
-      resolveRepositorySummary: async () => state.repo,
+      resolveRepositorySummary: async (owner: string, repo: string) =>
+        state.repo && {
+          ...state.repo,
+          slug: repo,
+          storageKey: null,
+          owner: { username: owner },
+        },
       canReadRepository: async () => state.canRead,
       canWriteRepository: async () => false,
       gitService: {

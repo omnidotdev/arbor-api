@@ -1,5 +1,6 @@
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import {
+  check,
   index,
   pgEnum,
   pgTable,
@@ -42,6 +43,10 @@ export const repositoryTable = pgTable(
     description: text(),
     visibility: visibility().notNull().default("public"),
     defaultBranch: text().notNull().default("master"),
+    // Where git storage lives: the repository's own id once it is stored at
+    // `_id/<id>.git`, null while it is at `{owner username}/{slug}.git`. Read
+    // through `storageKeyFor` only (lib/git/storageKey)
+    storageKey: uuid(),
     createdAt: generateDefaultDate(),
     updatedAt: generateDefaultDate(),
   },
@@ -53,6 +58,12 @@ export const repositoryTable = pgTable(
     uniqueIndex().on(table.organizationId, table.slug),
     index().on(table.ownerId),
     index().on(table.organizationId),
+    // Storage is keyed on the repository's own id or not at all, so no row can
+    // ever name another repository's storage
+    check(
+      "repository_storage_key_is_id",
+      sql`${table.storageKey} is null or ${table.storageKey} = ${table.id}`,
+    ),
     ...readPolicies("repository", repositoryVisible),
   ],
 );

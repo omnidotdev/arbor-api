@@ -41,11 +41,13 @@ import {
   userTable,
   verificationCheckTable,
 } from "lib/db/schema";
+import { storageKeyWithOwner } from "lib/git/storageKey";
 import { EXPORT_PAGE_SIZE, isoTimestamp, paged } from "./jsonStream";
 
 import type { SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { dbPool } from "lib/db/db";
+import type { StorageKey } from "lib/git/storageKey";
 
 /** The database the export reads (the internal pool: it is not a GraphQL read) */
 export type ExportDb = Pick<typeof dbPool, "select">;
@@ -59,7 +61,7 @@ interface RepositoryRefs {
 export interface ArborExportOptions {
   db: ExportDb;
   /** Reads a repository's branches and tags from git storage */
-  listRefs: (owner: string, slug: string) => Promise<RepositoryRefs>;
+  listRefs: (storage: StorageKey) => Promise<RepositoryRefs>;
   /** Public clone base URL, without a trailing slash */
   gitBaseUrl: string;
   /** Rows per database page */
@@ -236,6 +238,7 @@ export const arborExportDocument = (
     defaultBranch: repositoryTable.defaultBranch,
     createdAt: repositoryTable.createdAt,
     updatedAt: repositoryTable.updatedAt,
+    storageKey: repositoryTable.storageKey,
     ownerUsername: userTable.username,
   };
 
@@ -248,6 +251,7 @@ export const arborExportDocument = (
     defaultBranch: string;
     createdAt: string;
     updatedAt: string;
+    storageKey: string | null;
     ownerUsername: string;
   };
 
@@ -268,7 +272,8 @@ export const arborExportDocument = (
   /** Branches and tags; null when the repository's storage cannot be read */
   const repositoryRefs = async (row: RepositoryRow) => {
     try {
-      return await listRefs(row.ownerUsername, row.slug);
+      const storage = storageKeyWithOwner(row, row.ownerUsername);
+      return storage ? await listRefs(storage) : null;
     } catch (error) {
       logError(
         `[AccountExport] could not list refs of repository ${row.id}:`,

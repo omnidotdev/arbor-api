@@ -148,6 +148,13 @@ jobs:
         env:
           IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
+      # Clone, fetch and push by URL against real bare repositories, stored at
+      # the legacy path and under the repository's id
+      - name: Git storage against Postgres
+        run: bun test --timeout 30000 src/routes/gitStorage.integration.test.ts
+        env:
+          GIT_STORAGE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
       # which the unit suite skips without a database

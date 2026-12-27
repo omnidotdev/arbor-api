@@ -6,7 +6,7 @@ import {
   administersRepository,
   toRepositoryOwnership,
 } from "lib/auth/repositoryAuthority";
-import { gitService, resolveStorageOwner } from "lib/git";
+import { gitService, storageKeyFor } from "lib/git";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 
@@ -119,7 +119,7 @@ const OpenPullRequestPlugin = extendSchema(() => {
               gitService,
               pullRequestService,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ) =>
@@ -213,10 +213,8 @@ const OpenPullRequestPlugin = extendSchema(() => {
                       };
                     }
 
-                    // Bare repositories are stored under the owning user's
-                    // username, for personal and organization repos alike
-                    const ownerSlug = await resolveStorageOwner(repository, db);
-                    if (!ownerSlug) {
+                    const storage = await storageKeyFor(repository, db);
+                    if (!storage) {
                       return {
                         rowId: null,
                         number: null,
@@ -227,8 +225,8 @@ const OpenPullRequestPlugin = extendSchema(() => {
                     // Both branches must exist, so a pull request never
                     // references a branch that is not there
                     const branches = await gitService.listBranches(
-                      ownerSlug,
-                      repository.slug,
+                      storage.owner,
+                      storage.name,
                     );
                     const branchNames = new Set(
                       branches.map((branch) => branch.name),
@@ -303,7 +301,7 @@ const OpenPullRequestPlugin = extendSchema(() => {
               gitService,
               pullRequestService,
               events,
-              resolveStorageOwner,
+              storageKeyFor,
               administersRepository,
               toRepositoryOwnership,
             ],

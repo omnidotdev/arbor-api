@@ -52,6 +52,14 @@ export interface RepositorySummary {
   organizationId: string | null;
 }
 
+/** A repository resolved from its path, with what its git storage is found by */
+export interface LocatedRepository extends RepositorySummary {
+  slug: string;
+  /** Null while git storage is at `{owner}/{slug}` (see `storageKeyFor`) */
+  storageKey: string | null;
+  owner: { username: string };
+}
+
 /** Database surface required by this module */
 type GitAccessDb = typeof dbPool;
 
@@ -223,13 +231,16 @@ export const resolveRepositorySummary = async (
   owner: string,
   repo: string,
   db: GitAccessDb = dbPool,
-): Promise<RepositorySummary | null> => {
+): Promise<LocatedRepository | null> => {
   const [repository] = await db
     .select({
       id: repositoryTable.id,
       visibility: repositoryTable.visibility,
       ownerId: repositoryTable.ownerId,
       organizationId: repositoryTable.organizationId,
+      slug: repositoryTable.slug,
+      storageKey: repositoryTable.storageKey,
+      owner: { username: userTable.username },
     })
     .from(repositoryTable)
     .innerJoin(userTable, eq(repositoryTable.ownerId, userTable.id))
