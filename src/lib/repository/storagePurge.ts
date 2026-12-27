@@ -60,6 +60,18 @@ export const recordStoragePurge = async (
     .onConflictDoNothing();
 };
 
+/** Record the same for many repositories at once (see `recordStoragePurge`) */
+export const recordStoragePurges = async (
+  db: Pick<Database, "insert">,
+  repositoryIds: string[],
+): Promise<void> => {
+  if (repositoryIds.length === 0) return;
+  await db
+    .insert(repositoryStorageTaskTable)
+    .values(repositoryIds.map((repositoryId) => ({ repositoryId })))
+    .onConflictDoNothing();
+};
+
 /**
  * Whether the repository is still there. Row security is switched off for the
  * read, which makes Postgres raise if a policy would hide the row, so a live

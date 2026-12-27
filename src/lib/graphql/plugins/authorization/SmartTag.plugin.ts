@@ -117,6 +117,23 @@ const SmartTagPlugin = jsonPgSmartTags({
           behavior: "-*",
         },
       },
+      // Records the next versions keep for the server alone. Named here first, so
+      // that going back to this version keeps them out of the API as well
+      deleted_identity: {
+        tags: {
+          behavior: "-*",
+        },
+      },
+      deleted_organization: {
+        tags: {
+          behavior: "-*",
+        },
+      },
+      purged_organization: {
+        tags: {
+          behavior: "-*",
+        },
+      },
       organization_member: {
         tags: {
           // The membership mirror is written only by the server, from a

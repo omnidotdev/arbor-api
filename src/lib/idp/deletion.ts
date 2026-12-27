@@ -29,6 +29,7 @@ import {
   topicTable,
   userTable,
 } from "lib/db/schema";
+import { recordStoragePurges } from "lib/repository/storagePurge";
 import {
   DELETED_ACCOUNT_EMAIL_PATTERN,
   deletedAccountEmail,
@@ -159,7 +160,8 @@ const whatKeepsRow = async (tx: Transaction, userId: string) => {
 /**
  * Delete an account the identity provider deleted.
  *
- * What was the person's alone goes: their repositories, projects, agents and
+ * What was the person's alone goes: their repositories (the storage follows,
+ * recorded in the same transaction), projects, agents and
  * topics outside any workspace or in a workspace already deleted, and their
  * access tokens, workspace memberships, collaborator grants and tester
  * applications. What they created in a live workspace (their personal
@@ -211,7 +213,13 @@ export const deleteUserByIdentity = async (
         .delete(table)
         .where(theirsAlone(tx, table, user.id))
         .returning({ id: table.id });
-      if (table === repositoryTable) repositoriesDeleted = removed.length;
+      if (table !== repositoryTable) continue;
+      repositoriesDeleted = removed.length;
+      // Their storage goes after this commits (see `lib/repository/storagePurge`)
+      await recordStoragePurges(
+        tx,
+        removed.map(({ id }) => id),
+      );
     }
 
     const { kept, keep: keepsRow } = await whatKeepsRow(tx, user.id);
@@ -332,7 +340,13 @@ const deleteDeletedAccountContent = async (
           ),
         )
         .returning({ id: table.id });
-      if (table === repositoryTable) repositoriesDeleted = removed.length;
+      if (table !== repositoryTable) continue;
+      repositoriesDeleted = removed.length;
+      // Their storage goes after this commits (see `lib/repository/storagePurge`)
+      await recordStoragePurges(
+        tx,
+        removed.map(({ id }) => id),
+      );
     }
 
     let accountsRemoved = 0;
