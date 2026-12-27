@@ -2,9 +2,10 @@
  * IDP (Identity Provider) webhook handler.
  *
  * Receives organization, membership, and user lifecycle events from
- * Gatekeeper, delivered by Vortex. Handles cleanup of app data when
- * organizations or users are deleted, and drops a member's mirrored
- * membership the moment they leave a workspace.
+ * Gatekeeper, delivered by Vortex. Deletes a workspace and everything in it
+ * when it is deleted for good, removes a deleted account (see
+ * `lib/idp/deletion`), and drops a member's mirrored membership the moment
+ * they leave a workspace.
  *
  * Note: Member management is handled by Gatekeeper. Arbor keeps only a mirror
  * of membership (see `lib/auth/organizationMembership`), which these events
@@ -19,23 +20,24 @@ import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
 import {
   deleteUserByIdentity,
+  deleteWorkspace,
   describeError,
-  markWorkspaceDeleted,
 } from "lib/idp/deletion";
 
-import type { UserDeletionResult } from "lib/idp/deletion";
+import type {
+  UserDeletionResult,
+  WorkspaceDeletionResult,
+} from "lib/idp/deletion";
 
 interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
   organizationId: string;
-  deletedAt: string;
   timestamp: string;
 }
 
 interface UserDeletedPayload {
   eventType: "user.deleted";
   userId: string;
-  deletedAt: string;
   timestamp: string;
 }
 
@@ -57,8 +59,10 @@ type IdpWebhookPayload =
 export interface IdpWebhookOptions {
   /** Shared signing secret; unset refuses every delivery */
   secret: string | undefined;
-  /** Handle a deleted workspace; must be safe to repeat */
-  onOrganizationDeleted: (payload: OrganizationDeletedPayload) => Promise<void>;
+  /** Delete a deleted workspace; must be safe to repeat */
+  onOrganizationDeleted: (
+    organizationId: string,
+  ) => Promise<WorkspaceDeletionResult>;
   /** Remove a deleted account; must be safe to repeat */
   onUserDeleted: (userId: string) => Promise<UserDeletionResult>;
   /** Drop a departed member's mirrored membership; must be safe to repeat */
@@ -130,13 +134,27 @@ export const createIdpWebhook = ({
 
       try {
         switch (body.eventType) {
-          case "organization.deleted":
+          case "organization.deleted": {
             if (!isId(body.organizationId)) {
               set.status = 400;
               return { error: "Invalid organizationId" };
             }
-            await onOrganizationDeleted(body);
+            const result = await onOrganizationDeleted(body.organizationId);
+            // Receipt line: proves the event arrived and the handler ran
+            // (idempotent, so a redelivery logs `organizationsDeleted: 0`)
+            console.info(
+              JSON.stringify({
+                type: "idp_webhook_processed",
+                event: "organization.deleted",
+                organizationId: body.organizationId,
+                organizationsDeleted: result.deleted,
+                repositoriesDeleted: result.repositoriesDeleted,
+                accountsRemoved: result.accountsRemoved,
+                timestamp: new Date().toISOString(),
+              }),
+            );
             break;
+          }
           case "user.deleted": {
             if (!isUserId(body.userId)) {
               set.status = 400;
@@ -195,46 +213,6 @@ export const createIdpWebhook = ({
       }),
     },
   );
-
-/**
- * Handle organization deleted event.
- * Marks the workspace deleted and drops its memberships (see
- * `markWorkspaceDeleted`)
- */
-async function handleOrganizationDeleted(
-  payload: OrganizationDeletedPayload,
-): Promise<void> {
-  const { organizationId, deletedAt } = payload;
-
-  try {
-    const {
-      organizationsMatched,
-      membershipsRemoved,
-      deletedAccountRepositoriesRemoved,
-      deletedAccountsRemoved,
-    } = await markWorkspaceDeleted(dbPool, organizationId, deletedAt);
-
-    // Receipt line: proves the event arrived and the handler ran
-    console.info(
-      JSON.stringify({
-        type: "idp_webhook_processed",
-        event: "organization.deleted",
-        organizationId,
-        organizationsMatched,
-        membershipsRemoved,
-        deletedAccountRepositoriesRemoved,
-        deletedAccountsRemoved,
-        timestamp: new Date().toISOString(),
-      }),
-    );
-  } catch (err) {
-    console.error(
-      `[IDP Webhook] Failed to soft-delete organization ${organizationId}:`,
-      describeError(err),
-    );
-    throw err;
-  }
-}
 
 /** When an event says it happened, as ISO 8601, or null when it carries no readable time */
 const eventTime = (timestamp: unknown): string | null => {
@@ -307,7 +285,7 @@ async function handleMemberRemoved(
 
 const idpWebhook = createIdpWebhook({
   secret: IDP_WEBHOOK_SECRET,
-  onOrganizationDeleted: handleOrganizationDeleted,
+  onOrganizationDeleted: (id) => deleteWorkspace(dbPool, id),
   onUserDeleted: (userId) => deleteUserByIdentity(dbPool, userId),
   onMemberRemoved: handleMemberRemoved,
 });

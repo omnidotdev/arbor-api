@@ -4,11 +4,14 @@ import {
   organizationRepositoryCreateDenial,
 } from "lib/auth/organizationRoles";
 import { isServiceUserWith } from "lib/auth/serviceUsers";
-import { organizationTable, repositoryCollaboratorTable } from "lib/db/schema";
+import { repositoryCollaboratorTable } from "lib/db/schema";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { createRepository } from "./createRepository";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  ensureOrganization,
+} from "./purgedOrganization";
 
-import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
@@ -75,42 +78,6 @@ export const isFirstPartyServiceUser = (
   user: Pick<SelectUser, "identityProviderId"> | null,
 ): boolean => isServiceUserWith(user, "actsForMembers");
 
-/**
- * Find or create the Arbor organization row for a workspace. Organization
- * identity is owned by the identity provider, so the row only caches the
- * claimed name and slug
- */
-const ensureOrganization = async (
-  db: typeof dbPool,
-  claim: OrganizationClaim,
-): Promise<{ id: string; slug: string | null }> => {
-  const existing = await db.query.organizationTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
-    columns: { id: true, slug: true },
-  });
-  if (existing) return existing;
-
-  const [created] = await db
-    .insert(organizationTable)
-    .values({
-      idpOrganizationId: claim.id,
-      name: claim.name,
-      slug: claim.slug,
-      isPersonal: claim.type === "personal",
-    })
-    .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
-    .returning({ id: organizationTable.id, slug: organizationTable.slug });
-  if (created) return created;
-
-  // Lost a race with a concurrent create: read the winner
-  const raced = await db.query.organizationTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
-    columns: { id: true, slug: true },
-  });
-  if (!raced) throw new Error("organization row missing after create");
-  return raced;
-};
-
 export const createWorkspaceRepository = async ({
   observer,
   memberToken,
@@ -151,6 +118,7 @@ export const createWorkspaceRepository = async ({
   }
 
   const organization = await ensureOrganization(db, claim);
+  if (!organization) return failure(WORKSPACE_GONE_MESSAGE);
 
   // Mirror this membership now, so the member's later token or git access
   // resolves the new organization without waiting for the next sign-in. The

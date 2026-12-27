@@ -49,7 +49,8 @@ export const organizationTable = pgTable(
     isPersonal: boolean().notNull().default(false),
     createdAt: generateDefaultDate(),
     updatedAt: generateDefaultDate(),
-    // Soft delete fields - set when IDP organization is deleted
+    // Marks a workspace deleted before `organization.deleted` removed the row
+    // and everything in it (see `lib/idp/deletion`). Nothing sets these now
     deletedAt: timestamp("deleted_at"),
     deletionReason: text("deletion_reason"),
   },

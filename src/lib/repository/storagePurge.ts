@@ -4,6 +4,7 @@ import { repositoryStorageTaskTable, repositoryTable } from "lib/db/schema";
 import { repositoryService } from "lib/git/repository.service";
 import { invalidateRepositorySizeCache } from "lib/git/storage.config";
 import { describeError } from "lib/idp/deletionTransaction";
+import { deleteRepositoryFromIndex } from "lib/search/indexing";
 
 import type { SQL } from "drizzle-orm";
 import type { dbPool } from "lib/db/db";
@@ -137,6 +138,7 @@ const runPurge = async (
     }
     await purge(task.repositoryId);
     invalidateRepositorySizeCache(task.repositoryId);
+    await deleteRepositoryFromIndex(task.repositoryId);
     await forget(db, task.id);
     return true;
   } catch (err) {

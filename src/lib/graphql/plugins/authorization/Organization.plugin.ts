@@ -65,6 +65,14 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
               );
               if (!isMember) throw new Error("Unauthorized");
 
+              // A workspace deleted for good is never registered again from a
+              // claim minted before its deletion. Checked here because the
+              // identity provider check below fails open
+              const { WORKSPACE_GONE_MESSAGE, isOrganizationPurged } =
+                await import("lib/repository/purgedOrganization");
+              if (await isOrganizationPurged(db, targetOrgId))
+                throw new Error(WORKSPACE_GONE_MESSAGE);
+
               // Validate org exists in IDP (fail-open if IDP unavailable)
               // Dynamic import to avoid graphile-export serialization issues
               const { validateOrgExists } = await import("lib/idp/validateOrg");

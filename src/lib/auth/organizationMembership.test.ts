@@ -17,7 +17,6 @@ import {
   readOrganizationClaims,
   refreshMembershipsFromDirectory,
   removeOrganizationMembership,
-  removeOrganizationMemberships,
   rolesAfterDirectory,
   shouldSync,
   sweepStaleMemberships,
@@ -1083,14 +1082,5 @@ describe.skipIf(!TEST_DATABASE_URL)("membership against Postgres", () => {
       start + 2 * SYNC_THROTTLE_MS + 3000,
     );
     expect(await memberRows(demoted.id)).toEqual([]);
-  });
-
-  test("deleting the workspace removes only its memberships", async () => {
-    expect(await removeOrganizationMemberships(typed(), [ids.workspace])).toBe(
-      1,
-    );
-
-    expect(await reads(ids.member)).toEqual(neither);
-    expect(await memberRows(ids.member)).toEqual([ids.otherWorkspace]);
   });
 });

@@ -16,7 +16,6 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { removeOrganizationMemberships } from "lib/auth/organizationMembership";
 import {
   agentTable,
   organizationMemberTable,
@@ -26,6 +25,7 @@ import {
   pullRequestCommentTable,
   pullRequestReviewTable,
   pullRequestTable,
+  purgedOrganizationTable,
   repositoryCollaboratorTable,
   repositoryRedirectTable,
   repositoryTable,
@@ -38,6 +38,7 @@ import { recordStoragePurges } from "lib/repository/storagePurge";
 import {
   DELETED_ACCOUNT_EMAIL_PATTERN,
   deletedAccountHandle,
+  isDeletedAccount,
 } from "./deletedAccount";
 import { describeError, inDeletionTransaction } from "./deletionTransaction";
 
@@ -447,6 +448,35 @@ const deleteDeletedAccountContent = async (
   });
 };
 
+/**
+ * Finish with an account already deleted: remove its row when nothing
+ * references it any more, or replace a username kept because storage still
+ * used it. Changes nothing for an account that is not deleted
+ */
+const finishDeletedAccount = (
+  db: Database,
+  userId: string,
+): Promise<"removed" | "replaced" | null> =>
+  inDeletionTransaction(db, async (tx) => {
+    const [user] = await tx
+      .select({
+        id: userTable.id,
+        username: userTable.username,
+        email: userTable.email,
+      })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .for("update");
+    if (!user || !isDeletedAccount(user)) return null;
+    if (!(await whatKeepsRow(tx, userId)).keep) {
+      await tx.delete(userTable).where(eq(userTable.id, userId));
+      return "removed";
+    }
+    // An anonymized row's own username is always its email's local part
+    if (user.username === user.email.split("@")[0]) return null;
+    return (await replaceUsername(tx, user)) ? "replaced" : null;
+  });
+
 /** Accounts, and workspaces, one sweep pass works through at most */
 const SWEEP_BATCH_SIZE = 25;
 
@@ -564,24 +594,7 @@ export const sweepDeletedAccounts = async (
     .limit(SWEEP_BATCH_SIZE);
   for (const { id } of accounts) {
     try {
-      const outcome = await inDeletionTransaction(db, async (tx) => {
-        const [user] = await tx
-          .select({
-            id: userTable.id,
-            username: userTable.username,
-            email: userTable.email,
-          })
-          .from(userTable)
-          .where(eq(userTable.id, id))
-          .for("update");
-        if (!user) return null;
-        if (!(await whatKeepsRow(tx, id)).keep) {
-          await tx.delete(userTable).where(eq(userTable.id, id));
-          return "removed" as const;
-        }
-        if (user.username === user.email.split("@")[0]) return null;
-        return (await replaceUsername(tx, user)) ? ("replaced" as const) : null;
-      });
+      const outcome = await finishDeletedAccount(db, id);
       if (outcome === "removed") result.accountsRemoved++;
       if (outcome === "replaced") result.usernamesReplaced++;
     } catch (err) {
@@ -595,43 +608,179 @@ export const sweepDeletedAccounts = async (
   return result;
 };
 
+/** What a workspace deletion removed */
+export interface WorkspaceDeletionResult {
+  /** Workspace rows removed (0 when already gone) */
+  deleted: number;
+  /** Repositories deleted with them, their storage recorded for removal */
+  repositoriesDeleted: number;
+  /** Anonymized accounts removed, kept until now for work in the workspace */
+  accountsRemoved: number;
+}
+
+/** The workspace's repositories, locked in the order every path takes them */
+const lockRepositoriesIn = (tx: Transaction, idpOrganizationId: string) =>
+  tx
+    .select({ id: repositoryTable.id })
+    .from(repositoryTable)
+    .where(
+      inArray(
+        repositoryTable.organizationId,
+        tx
+          .select({ id: organizationTable.id })
+          .from(organizationTable)
+          .where(eq(organizationTable.idpOrganizationId, idpOrganizationId)),
+      ),
+    )
+    .orderBy(asc(repositoryTable.id))
+    .for("update");
+
 /**
- * Handle `organization.deleted`: mark the workspace deleted, drop its
- * mirrored memberships so its repositories stop being visible to former
- * members at once, and remove what deleted accounts left in it. Idempotent
- * @param db - Database to write to
+ * Handle `organization.deleted`: delete the workspace and everything in it,
+ * whoever made it. Its repositories (with their pull requests, stacks, merge
+ * queue, branch protection, collaborators, product grants, relationships and
+ * redirects), agents, projects, topics, memberships and the tokens bound to it
+ * go by cascading foreign keys, the repositories' git storage after commit
+ * (see `lib/repository/storagePurge`), and then anonymized accounts nothing
+ * references any more.
+ *
+ * The identity provider sends the event once the organization is gone from it,
+ * so the id is recorded as purged, and no later claim naming it brings the
+ * workspace back (`purged_organization`). Idempotent: deleting a workspace
+ * that is already gone deletes nothing
+ * @param db - Database to delete from
  * @param idpOrganizationId - Identity provider organization id
- * @param deletedAt - When the identity provider deleted it
  */
-export const markWorkspaceDeleted = async (
+export const deleteWorkspace = async (
   db: Database,
   idpOrganizationId: string,
-  deletedAt: string,
-) => {
-  const marked = await db
-    .update(organizationTable)
-    .set({
-      deletedAt: new Date(deletedAt),
-      deletionReason: "IDP organization deleted",
-      updatedAt: new Date().toISOString(),
+): Promise<WorkspaceDeletionResult> => {
+  // Commits on its own, before the deletion: creating a workspace row checks
+  // it afterwards (`ensureOrganization`), so a creation racing this either
+  // sees it, or wrote its row first and the deletion below removes it. It also
+  // leaves the sweep something to find when the deletion fails
+  await db
+    .insert(purgedOrganizationTable)
+    .values({ idpOrganizationId })
+    .onConflictDoNothing();
+
+  const { ownerIds, ...result } = await inDeletionTransaction(
+    db,
+    async (tx) => {
+      // Repositories before the workspace, as an account deletion takes them
+      // (a redirect it writes holds the workspace). Read again under the
+      // workspace's lock, which no repository can be created in without
+      await lockRepositoriesIn(tx, idpOrganizationId);
+      const organizationIds = (
+        await tx
+          .select({ id: organizationTable.id })
+          .from(organizationTable)
+          .where(eq(organizationTable.idpOrganizationId, idpOrganizationId))
+          .orderBy(asc(organizationTable.id))
+          .for("update")
+      ).map(({ id }) => id);
+      if (organizationIds.length === 0)
+        return { deleted: 0, repositoriesDeleted: 0, ownerIds: [] };
+
+      const repositories = await lockRepositoriesIn(tx, idpOrganizationId);
+      await recordStoragePurges(
+        tx,
+        repositories.map(({ id }) => id),
+      );
+
+      const ownerIds = new Set<string>();
+      for (const table of OWNED_TABLES)
+        for (const { ownerId } of await tx
+          .selectDistinct({ ownerId: table.ownerId })
+          .from(table)
+          .where(inArray(table.organizationId, organizationIds)))
+          ownerIds.add(ownerId);
+
+      await tx
+        .delete(organizationTable)
+        .where(inArray(organizationTable.id, organizationIds));
+
+      return {
+        deleted: organizationIds.length,
+        repositoriesDeleted: repositories.length,
+        ownerIds: [...ownerIds],
+      };
+    },
+  );
+
+  // Accounts are locked before repositories everywhere else, so this waits for
+  // the deletion above to commit. What fails here is the account sweep's
+  let accountsRemoved = 0;
+  for (const userId of ownerIds) {
+    try {
+      if ((await finishDeletedAccount(db, userId)) === "removed")
+        accountsRemoved++;
+    } catch (err) {
+      console.warn(
+        "[IDP Deletion] Could not finish a deleted account, will retry",
+        { userId, ...describeError(err) },
+      );
+    }
+  }
+
+  return { ...result, accountsRemoved };
+};
+
+/** How long after its deletion a workspace that is still there is stuck */
+const STUCK_WORKSPACE_MS = 60 * 60 * 1000;
+
+/**
+ * Delete workspaces recorded as purged whose rows are still there: the
+ * deletion failed and its delivery ran out of retries, or a creation wrote the
+ * row just as the deletion ran. In random order, so any number that keep
+ * failing hold up no others
+ * @returns How many workspaces were deleted
+ */
+export const sweepPurgedWorkspaces = async (db: Database): Promise<number> => {
+  const leftover = await db
+    .select({
+      idpOrganizationId: purgedOrganizationTable.idpOrganizationId,
+      purgedAt: purgedOrganizationTable.purgedAt,
     })
-    .where(eq(organizationTable.idpOrganizationId, idpOrganizationId))
-    .returning({ id: organizationTable.id });
-  const organizationIds = marked.map(({ id }) => id);
+    .from(purgedOrganizationTable)
+    .where(
+      exists(
+        db
+          .select({ id: organizationTable.id })
+          .from(organizationTable)
+          .where(
+            eq(
+              organizationTable.idpOrganizationId,
+              purgedOrganizationTable.idpOrganizationId,
+            ),
+          ),
+      ),
+    )
+    .orderBy(sql`random()`)
+    .limit(SWEEP_BATCH_SIZE);
 
-  const membershipsRemoved = await removeOrganizationMemberships(
-    db,
-    organizationIds,
-  );
-  const deletedAccounts = await deleteDeletedAccountContent(
-    db,
-    organizationIds,
-  );
-
-  return {
-    organizationsMatched: marked.length,
-    membershipsRemoved,
-    deletedAccountRepositoriesRemoved: deletedAccounts.repositoriesDeleted,
-    deletedAccountsRemoved: deletedAccounts.accountsRemoved,
-  };
+  let deleted = 0;
+  for (const { idpOrganizationId, purgedAt } of leftover) {
+    try {
+      deleted += (await deleteWorkspace(db, idpOrganizationId)).deleted;
+    } catch (err) {
+      console.warn(
+        "[IDP Deletion] Could not delete a purged workspace, will retry",
+        { organizationId: idpOrganizationId, ...describeError(err) },
+      );
+      // A stable, structured line for log alerting, like `storage_task_stuck`:
+      // deleted data that keeps failing to go needs a person
+      if (Date.now() - Date.parse(purgedAt) >= STUCK_WORKSPACE_MS)
+        console.error(
+          JSON.stringify({
+            type: "workspace_purge_stuck",
+            organizationId: idpOrganizationId,
+            purgedAt,
+            ...describeError(err),
+            timestamp: new Date().toISOString(),
+          }),
+        );
+    }
+  }
+  return deleted;
 };

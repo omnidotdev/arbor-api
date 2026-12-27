@@ -11,9 +11,11 @@ import {
   targetStorageFits,
 } from "./moveRepository";
 import {
-  TRANSFER_ROLE_MESSAGE,
+  WORKSPACE_GONE_MESSAGE,
   ensureOrganization,
-} from "./transferWorkspaceRepository";
+  isOrganizationPurged,
+} from "./purgedOrganization";
+import { TRANSFER_ROLE_MESSAGE } from "./transferWorkspaceRepository";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
@@ -121,6 +123,9 @@ export const transferRepository = async ({
     return moveFailure(TRANSFER_ROLE_MESSAGE);
   }
 
+  // A workspace deleted for good is no target, previewed or not
+  if (await isOrganizationPurged(db, toClaim.id))
+    return moveFailure(WORKSPACE_GONE_MESSAGE);
   const target = input.dryRun
     ? ((await db.query.organizationTable.findFirst({
         where: (table, { eq: eqOp }) =>
@@ -128,6 +133,7 @@ export const transferRepository = async ({
         columns: { id: true, slug: true },
       })) ?? null)
     : await ensureOrganization(db, toClaim);
+  if (!input.dryRun && !target) return moveFailure(WORKSPACE_GONE_MESSAGE);
 
   const fromClaim = source
     ? organizations.find((o) => o.id === source.idpOrganizationId)

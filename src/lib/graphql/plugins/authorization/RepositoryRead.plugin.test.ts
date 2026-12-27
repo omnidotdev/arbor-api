@@ -58,6 +58,7 @@ const UNSCOPED_TABLES: Record<string, string> = {
   product_repository_grant: "hidden",
   repository_redirect: "hidden",
   deleted_identity: "hidden",
+  purged_organization: "hidden",
   repository_storage_task: "hidden",
 };
 

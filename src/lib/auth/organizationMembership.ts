@@ -505,25 +505,6 @@ export const removeOrganizationMembership = async (
 };
 
 /**
- * Remove every mirrored membership of one organization, for an organization
- * the identity provider deleted. Its repositories stop being visible to its
- * former members at once. Returns the number of rows deleted
- */
-export const removeOrganizationMemberships = async (
-  db: Pick<typeof dbPool, "delete">,
-  organizationIds: string[],
-): Promise<number> => {
-  if (organizationIds.length === 0) return 0;
-
-  const removed = await db
-    .delete(organizationMemberTable)
-    .where(inArray(organizationMemberTable.organizationId, organizationIds))
-    .returning({ id: organizationMemberTable.id });
-
-  return removed.length;
-};
-
-/**
  * Delete mirrored memberships nothing has confirmed within `MEMBERSHIP_TTL_MS`:
  * no session sync, and no directory refresh, which may re-confirm a row only
  * within `DIRECTORY_CONFIRMATION_WINDOW_MS` of its last session confirmation.

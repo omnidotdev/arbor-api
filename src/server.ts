@@ -53,7 +53,7 @@ import {
   betaGatePlugin,
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
-import { sweepDeletedAccounts } from "lib/idp/deletion";
+import { sweepDeletedAccounts, sweepPurgedWorkspaces } from "lib/idp/deletion";
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
@@ -342,8 +342,12 @@ startSweep("Storage", async () => {
   return removed ? `Removed storage of ${removed} deleted repositories` : null;
 });
 
-// Finish what account deletions left behind. A sweep of its own, so neither
-// one failing holds up the other
+// Finish what workspace and account deletions left behind. Each a sweep of its
+// own, so one that fails holds up none of the others
+startSweep("IDP Deletion", async () => {
+  const deleted = await sweepPurgedWorkspaces(dbPool);
+  return deleted ? `Deleted ${deleted} purged workspaces` : null;
+});
 startSweep("IDP Deletion", async () => {
   const swept = await sweepDeletedAccounts(dbPool);
   return Object.values(swept).some(Boolean)
