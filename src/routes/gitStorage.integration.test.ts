@@ -4,6 +4,8 @@ import { existsSync } from "node:fs";
 import { eq, inArray } from "drizzle-orm";
 
 import * as schema from "lib/db/schema";
+import { deleteUserByIdentity } from "lib/idp/deletion";
+import { NAME_UNAVAILABLE_MESSAGE } from "lib/repository/formerPath";
 import {
   availableBackends,
   startGitStorageHarness,
@@ -273,6 +275,80 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
             expect(
               existsSync(h.legacyPath(teammate.username, repository.slug)),
             ).toBe(false);
+        });
+
+        test(`a ${kind} keeps its URL when its creator's account is deleted`, async () => {
+          const creator = await h.createUser();
+          const team = await h.createWorkspace([creator, teammate]);
+          const repository = await h.createRepository({
+            owner: creator,
+            organizationId: team.id,
+            visibility,
+            keyed,
+          });
+          const path = `${creator.username}/${repository.slug}`;
+          const usernameOf = async () =>
+            (
+              await h.db
+                .select({ username: schema.userTable.username })
+                .from(schema.userTable)
+                .where(eq(schema.userTable.id, creator.id))
+            )[0]?.username as string;
+          const [account] = await h.db
+            .select()
+            .from(schema.userTable)
+            .where(eq(schema.userTable.id, creator.id));
+
+          await deleteUserByIdentity(
+            h.db,
+            account?.identityProviderId as string,
+          );
+
+          const username = await usernameOf();
+          const at = storageAt(
+            repository,
+            keyed,
+            creator.username,
+            repository.slug,
+          );
+          expect(h.roundTrip(path, teammate)).toBe(h.headOf(at));
+          if (!keyed) {
+            // Its storage needs the username until it has moved
+            expect(username).toBe(creator.username);
+            return;
+          }
+          expect(username).toMatch(/^deleted-/);
+          expect(h.roundTrip(`${username}/${repository.slug}`, teammate)).toBe(
+            h.headOf(at),
+          );
+
+          // Whoever has the username next cannot put a repository there, by
+          // renaming one or by taking one over
+          const next = await h.createUser(creator.username);
+          const own = await h.createRepository({ owner: next, keyed: true });
+          const renamed = await h.graphql(next, RENAME, {
+            input: { rowId: own.id, newSlug: repository.slug },
+          });
+          expect(renamed.renameRepository.error).toBe(NAME_UNAVAILABLE_MESSAGE);
+
+          const [from, to] = [
+            await h.createWorkspace([owner, next]),
+            await h.createWorkspace([next]),
+          ];
+          const namesake = await h.createRepository({
+            owner,
+            organizationId: from.id,
+            slug: repository.slug,
+            keyed: true,
+          });
+          const moved = await h.graphql(next, TRANSFER, {
+            input: {
+              rowId: namesake.id,
+              toIdpOrganizationId: to.idpOrganizationId,
+            },
+          });
+          expect(moved.transferRepository.error).toBe(NAME_UNAVAILABLE_MESSAGE);
+          expect(h.roundTrip(path, teammate)).toBe(h.headOf(at));
         });
 
         test(`deleting a ${kind} removes its storage and nothing else`, async () => {

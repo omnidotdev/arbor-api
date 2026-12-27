@@ -1,14 +1,17 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import { recordDeletedIdentity } from "@omnidotdev/providers/deleted-identity";
 import {
   and,
   asc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
   like,
+  ne,
+  notExists,
   or,
   sql,
 } from "drizzle-orm";
@@ -24,6 +27,7 @@ import {
   pullRequestReviewTable,
   pullRequestTable,
   repositoryCollaboratorTable,
+  repositoryRedirectTable,
   repositoryTable,
   stackTable,
   testerApplicationTable,
@@ -33,10 +37,11 @@ import {
 import { recordStoragePurges } from "lib/repository/storagePurge";
 import {
   DELETED_ACCOUNT_EMAIL_PATTERN,
-  deletedAccountEmail,
+  deletedAccountHandle,
 } from "./deletedAccount";
-import { inDeletionTransaction } from "./deletionTransaction";
+import { describeError, inDeletionTransaction } from "./deletionTransaction";
 
+import type { SQL } from "drizzle-orm";
 import type { Database, Transaction } from "./deletionTransaction";
 
 export { describeError } from "./deletionTransaction";
@@ -159,6 +164,83 @@ const whatKeepsRow = async (tx: Transaction, userId: string) => {
 };
 
 /**
+ * Give an anonymized account a random username in place of the person's own,
+ * which is freed for whoever claims it next.
+ *
+ * The username is the owner segment of its repositories' clone URLs, so each
+ * old path is kept as a redirect and clones, remotes and build tokens keep
+ * working. Not when the username is an email address: a redirect would keep
+ * the person's email, so those URLs stop working and redirects that already
+ * carry one go too.
+ *
+ * A repository whose storage is still at its `{username}/{slug}` path needs
+ * the username as it is, so while there is one nothing changes, and the sweep
+ * tries again (see `sweepDeletedAccounts`)
+ * @param user - The account, its row locked by the caller
+ * @returns Whether the username was replaced
+ */
+const replaceUsername = async (
+  tx: Transaction,
+  user: { id: string; username: string },
+): Promise<boolean> => {
+  // Locked, so none changes how its storage is kept until this commits. The
+  // keys are looked at here rather than filtered in SQL for the same reason
+  const repositories = await tx
+    .select({
+      id: repositoryTable.id,
+      slug: repositoryTable.slug,
+      organizationId: repositoryTable.organizationId,
+      storageKey: repositoryTable.storageKey,
+    })
+    .from(repositoryTable)
+    .where(eq(repositoryTable.ownerId, user.id))
+    .orderBy(asc(repositoryTable.id))
+    .for("update");
+  if (repositories.some(({ storageKey }) => storageKey === null)) return false;
+
+  if (user.username.includes("@")) {
+    await tx
+      .delete(repositoryRedirectTable)
+      .where(eq(repositoryRedirectTable.ownerUsername, user.username));
+  } else {
+    for (const { id, slug, organizationId } of repositories)
+      await tx
+        .insert(repositoryRedirectTable)
+        .values({
+          ownerUsername: user.username,
+          slug,
+          organizationId,
+          repositoryId: id,
+        })
+        .onConflictDoUpdate({
+          target: [
+            repositoryRedirectTable.ownerUsername,
+            repositoryRedirectTable.slug,
+          ],
+          set: { repositoryId: id, organizationId },
+        });
+  }
+
+  // An address an earlier path of these repositories still carries
+  if (repositories.length > 0)
+    await tx.delete(repositoryRedirectTable).where(
+      and(
+        like(repositoryRedirectTable.ownerUsername, "%@%"),
+        inArray(
+          repositoryRedirectTable.repositoryId,
+          repositories.map(({ id }) => id),
+        ),
+      ),
+    );
+
+  await tx
+    .update(userTable)
+    .set({ ...deletedAccountHandle(), updatedAt: new Date().toISOString() })
+    .where(eq(userTable.id, user.id));
+  return true;
+};
+
+/**
  * Delete an account the identity provider deleted.
  *
  * What was the person's alone goes: their repositories (the storage follows,
@@ -170,10 +252,9 @@ const whatKeepsRow = async (tx: Transaction, userId: string) => {
  * pull requests, comments, reviews and stacks they wrote in other people's
  * repositories. When there is any,
  * the row is kept and anonymized in place, since those rows reference it and
- * would cascade with it (or, for a merge, block the delete). Its username is
- * kept, as it is the owner segment of its repositories' storage paths, so
- * nobody else can take the path either. With nothing to keep, the row is
- * deleted outright, as before.
+ * would cascade with it (or, for a merge, block the delete). Its username
+ * becomes a random one (see `replaceUsername`). With nothing to keep, the row
+ * is deleted outright, as before.
  *
  * One transaction. The deletion is recorded first, also when Arbor never saw
  * the account: that takes the identity's lock ahead of any row lock, so a
@@ -194,12 +275,11 @@ export const deleteUserByIdentity = async (
     // The first row locked, and only this one, as the workspace cleanup in
     // `markWorkspaceDeleted` locks accounts before anything else too. It
     // makes a repository being created for the account either count below or
-    // wait for this to finish. A write for the account already waiting on
-    // the row (a repository, a token, a membership) can still land once this
-    // commits, on the anonymized row; such a row cannot sign in, and its
-    // tokens are refused (see `isDeletedAccount`)
+    // wait for this to finish, and a repository or membership still waiting
+    // then is refused (see `lockActiveUser`). A token written that late lands
+    // on the anonymized row, which cannot sign in (see `isDeletedAccount`)
     const [user] = await tx
-      .select({ id: userTable.id })
+      .select({ id: userTable.id, username: userTable.username })
       .from(userTable)
       .where(eq(userTable.identityProviderId, identityProviderId))
       .for("update");
@@ -264,12 +344,13 @@ export const deleteUserByIdentity = async (
       .set({
         identityProviderId: randomUUID(),
         name: DELETED_USER_NAME,
-        email: deletedAccountEmail(randomBytes(12).toString("hex")),
+        email: deletedAccountHandle().email,
         avatarUrl: null,
         bio: null,
         updatedAt: new Date().toISOString(),
       })
       .where(eq(userTable.id, user.id));
+    await replaceUsername(tx, user);
 
     return result;
   });
@@ -364,6 +445,154 @@ const deleteDeletedAccountContent = async (
 
     return { repositoriesDeleted, accountsRemoved };
   });
+};
+
+/** Accounts, and workspaces, one sweep pass works through at most */
+const SWEEP_BATCH_SIZE = 25;
+
+/** What a pass of the deleted account sweep did */
+export interface DeletedAccountSweepResult {
+  /** Deleted accounts' repositories removed from deleted workspaces */
+  repositoriesDeleted: number;
+  /** Anonymized rows nothing references any more, removed */
+  accountsRemoved: number;
+  /** Anonymized rows whose old username was replaced */
+  usernamesReplaced: number;
+}
+
+/**
+ * Finish what a deletion could not at the time, for accounts already deleted:
+ *
+ * - remove what they left in workspaces marked deleted, when the workspace's
+ *   own cleanup failed and its delivery ran out of retries
+ * - remove an anonymized row once nothing references it any more, as when the
+ *   last pull request or repository kept for others is deleted
+ * - replace a username kept because storage still used it (see
+ *   `replaceUsername`)
+ *
+ * Works in random order, so rows that keep failing hold up no others. A row
+ * that fails is logged and left for the next pass
+ */
+export const sweepDeletedAccounts = async (
+  db: Database,
+): Promise<DeletedAccountSweepResult> => {
+  const result: DeletedAccountSweepResult = {
+    repositoriesDeleted: 0,
+    accountsRemoved: 0,
+    usernamesReplaced: 0,
+  };
+  const isDeleted = like(userTable.email, DELETED_ACCOUNT_EMAIL_PATTERN);
+  /** Whether a deleted account owns a row of `table` matching `where` */
+  const ownedByDeleted = (table: OwnedTable, where: SQL | undefined) =>
+    exists(
+      db
+        .select({ id: table.id })
+        .from(table)
+        .innerJoin(userTable, eq(table.ownerId, userTable.id))
+        .where(and(isDeleted, where)),
+    );
+
+  const workspaces = await db
+    .select({ id: organizationTable.id })
+    .from(organizationTable)
+    .where(
+      and(
+        isNotNull(organizationTable.deletedAt),
+        or(
+          ...OWNED_TABLES.map((table) =>
+            ownedByDeleted(
+              table,
+              eq(table.organizationId, organizationTable.id),
+            ),
+          ),
+        ),
+      ),
+    )
+    .orderBy(sql`random()`)
+    .limit(SWEEP_BATCH_SIZE);
+  for (const { id } of workspaces) {
+    try {
+      const removed = await deleteDeletedAccountContent(db, [id]);
+      result.repositoriesDeleted += removed.repositoriesDeleted;
+      result.accountsRemoved += removed.accountsRemoved;
+    } catch (err) {
+      console.warn(
+        "[IDP Deletion] Could not finish a deleted workspace's cleanup, will retry",
+        { organizationId: id, ...describeError(err) },
+      );
+    }
+  }
+
+  const references = [
+    ...OWNED_TABLES.map((table) => table.ownerId),
+    pullRequestTable.authorId,
+    pullRequestTable.mergedById,
+    pullRequestCommentTable.authorId,
+    pullRequestReviewTable.reviewerId,
+    stackTable.authorId,
+  ];
+  const unreferenced = and(
+    ...references.map((column) =>
+      notExists(
+        db
+          .select({ one: sql`1` })
+          .from(column.table)
+          .where(eq(column, userTable.id)),
+      ),
+    ),
+  );
+  const keepsOldUsername = and(
+    // An anonymized row's own username is always its email's local part
+    ne(userTable.username, sql`split_part(${userTable.email}, '@', 1)`),
+    notExists(
+      db
+        .select({ id: repositoryTable.id })
+        .from(repositoryTable)
+        .where(
+          and(
+            eq(repositoryTable.ownerId, userTable.id),
+            isNull(repositoryTable.storageKey),
+          ),
+        ),
+    ),
+  );
+  const accounts = await db
+    .select({ id: userTable.id })
+    .from(userTable)
+    .where(and(isDeleted, or(unreferenced, keepsOldUsername)))
+    .orderBy(sql`random()`)
+    .limit(SWEEP_BATCH_SIZE);
+  for (const { id } of accounts) {
+    try {
+      const outcome = await inDeletionTransaction(db, async (tx) => {
+        const [user] = await tx
+          .select({
+            id: userTable.id,
+            username: userTable.username,
+            email: userTable.email,
+          })
+          .from(userTable)
+          .where(eq(userTable.id, id))
+          .for("update");
+        if (!user) return null;
+        if (!(await whatKeepsRow(tx, id)).keep) {
+          await tx.delete(userTable).where(eq(userTable.id, id));
+          return "removed" as const;
+        }
+        if (user.username === user.email.split("@")[0]) return null;
+        return (await replaceUsername(tx, user)) ? ("replaced" as const) : null;
+      });
+      if (outcome === "removed") result.accountsRemoved++;
+      if (outcome === "replaced") result.usernamesReplaced++;
+    } catch (err) {
+      console.warn(
+        "[IDP Deletion] Could not finish a deleted account, will retry",
+        { userId: id, ...describeError(err) },
+      );
+    }
+  }
+
+  return result;
 };
 
 /**

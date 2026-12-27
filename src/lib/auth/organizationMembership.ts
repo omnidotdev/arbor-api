@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 
+import { lockActiveUser } from "lib/auth/activeUser";
 import { isServiceUser } from "lib/auth/serviceUsers";
 import { workspaceDirectory } from "lib/authz/workspaceDirectory";
 import { dbPool } from "lib/db/db";
@@ -153,7 +154,7 @@ export const shouldSync = (
 /** Database surface needed to mirror memberships */
 type MembershipSyncDb = Pick<
   typeof dbPool,
-  "query" | "insert" | "update" | "delete"
+  "query" | "update" | "delete" | "transaction"
 >;
 
 /** Tracks the last mirror per user, so the hot path stays cheap */
@@ -226,12 +227,16 @@ export const syncOrganizationMemberships = async (
         })
         .where(eq(organizationTable.id, organization.id));
 
-      await confirmMembership(db, {
-        userId,
-        organizationId: organization.id,
-        roles: claim.roles,
-        syncedAt,
-      });
+      await confirmMembership(
+        db,
+        {
+          userId,
+          organizationId: organization.id,
+          roles: claim.roles,
+          syncedAt,
+        },
+        { refresh: true },
+      );
     }
   } catch (err) {
     // Never block authentication on the mirror
@@ -239,34 +244,47 @@ export const syncOrganizationMemberships = async (
   }
 };
 
+/** A membership the identity provider's claims confirm */
+interface ConfirmedMembership {
+  userId: string;
+  organizationId: string;
+  roles: string[];
+  /** When the claims confirmed it */
+  syncedAt: string;
+}
+
 /**
- * Record a membership a session's claims confirm, or refresh its roles and
- * both confirmation times
+ * Record a membership a session's claims confirm. With `refresh`, an existing
+ * row takes the claims' roles and both confirmation times; without it, an
+ * existing row is left to the session sync. Writes nothing for a deleted
+ * account, whose token can still be in use while the deletion runs
  */
-const confirmMembership = async (
-  db: Pick<typeof dbPool, "insert">,
-  membership: {
-    userId: string;
-    organizationId: string;
-    roles: string[];
-    syncedAt: string;
-  },
-): Promise<void> => {
-  await db
-    .insert(organizationMemberTable)
-    .values({ ...membership, sessionConfirmedAt: membership.syncedAt })
-    .onConflictDoUpdate({
-      target: [
-        organizationMemberTable.userId,
-        organizationMemberTable.organizationId,
-      ],
-      set: {
-        roles: membership.roles,
-        syncedAt: membership.syncedAt,
-        sessionConfirmedAt: membership.syncedAt,
-      },
-    });
-};
+export const confirmMembership = (
+  db: Pick<typeof dbPool, "transaction">,
+  membership: ConfirmedMembership,
+  { refresh }: { refresh: boolean },
+): Promise<void> =>
+  db.transaction(async (tx) => {
+    if (!(await lockActiveUser(tx, membership.userId))) return;
+
+    const insert = tx
+      .insert(organizationMemberTable)
+      .values({ ...membership, sessionConfirmedAt: membership.syncedAt });
+    const target = [
+      organizationMemberTable.userId,
+      organizationMemberTable.organizationId,
+    ];
+    await (refresh
+      ? insert.onConflictDoUpdate({
+          target,
+          set: {
+            roles: membership.roles,
+            syncedAt: membership.syncedAt,
+            sessionConfirmedAt: membership.syncedAt,
+          },
+        })
+      : insert.onConflictDoNothing({ target }));
+  });
 
 /** Tracks the last directory refresh per user, so the hot path stays cheap */
 const lastRefreshedByUser = new Map<string, number>();

@@ -206,8 +206,9 @@ export const startGitStorageHarness = async ({
     return url.toString();
   };
 
-  const createUser = async (): Promise<TestUser> => {
-    const username = `u-${randomUUID().slice(0, 8)}`;
+  const createUser = async (
+    username = `u-${randomUUID().slice(0, 8)}`,
+  ): Promise<TestUser> => {
     const [user] = await db
       .insert(schema.userTable)
       .values({
@@ -257,16 +258,18 @@ export const startGitStorageHarness = async ({
     owner,
     organizationId = null,
     visibility = "public",
+    slug: chosenSlug,
     keyed,
   }: {
     owner: TestUser;
     organizationId?: string | null;
     visibility?: "public" | "private";
+    slug?: string;
     /** Stored under its id rather than at the legacy path */
     keyed: boolean;
   }): Promise<RepositoryRow> => {
     const id = randomUUID();
-    const slug = `r-${id.slice(0, 8)}`;
+    const slug = chosenSlug ?? `r-${id.slice(0, 8)}`;
     const [repository] = await db
       .insert(schema.repositoryTable)
       .values({
