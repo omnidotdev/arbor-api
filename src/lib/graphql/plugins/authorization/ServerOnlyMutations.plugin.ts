@@ -15,6 +15,9 @@ import { denyMutation } from "./guardMutation";
  *   write would let anyone approve themselves or decide someone else's
  * - Pull requests are opened through openPullRequest, which assigns the number
  *   and binds the author to the caller
+ * - Accounts are deleted only through the identity service (`user.deleted`),
+ *   which keeps what workspaces and other people still have; a row delete
+ *   would cascade it away
  */
 const ServerOnlyMutationsPlugin = wrapPlans({
   Mutation: {
@@ -28,6 +31,7 @@ const ServerOnlyMutationsPlugin = wrapPlans({
     updateTesterApplication: denyMutation,
     deleteTesterApplication: denyMutation,
     createPullRequest: denyMutation,
+    deleteUser: denyMutation,
   },
 });
 

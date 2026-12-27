@@ -291,8 +291,13 @@ const SmartTagPlugin = jsonPgSmartTags({
           // createUser was dead surface that User.plugin.ts rejected on every
           // call; its wrapper stays as defence in depth if this tag is ever
           // dropped, the way createRepository does
+          //
+          // `-delete` because accounts are deleted only through the identity
+          // service (`user.deleted`, lib/idp/deletion.ts), which keeps what
+          // workspaces and other people still have. A row delete would
+          // cascade it away. ServerOnlyMutations.plugin.ts refuses it as well
           behavior:
-            "-insert -query:resource:single -query:resource:connection -query:resource:list -node",
+            "-insert -delete -query:resource:single -query:resource:connection -query:resource:list -node",
         },
         attribute: {
           // Exposing these leaked the email address and IDP subject of every

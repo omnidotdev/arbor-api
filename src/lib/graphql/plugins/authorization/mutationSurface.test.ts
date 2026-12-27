@@ -150,7 +150,6 @@ const MUTATION_RULES: Record<string, string> = {
 
   // Users (User.plugin.ts)
   updateUser: "self only",
-  deleteUser: "self only",
 };
 
 /**
@@ -160,6 +159,7 @@ const MUTATION_RULES: Record<string, string> = {
 const HIDDEN_MUTATIONS = [
   "createRepository",
   "createUser",
+  "deleteUser",
   "createPullRequest",
   "createOrganizationMember",
   "updateOrganizationMember",

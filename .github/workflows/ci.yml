@@ -141,6 +141,13 @@ jobs:
           READ_SCOPE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
           RELATION_FILTER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
+      # Account deletions from the identity provider, including a run under
+      # forced row-level security
+      - name: Identity provider deletions against Postgres
+        run: bun test src/lib/idp/deletion.integration.test.ts
+        env:
+          IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
       # which the unit suite skips without a database

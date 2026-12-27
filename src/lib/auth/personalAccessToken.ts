@@ -11,6 +11,7 @@ import {
   personalAccessTokenRepositoryTable,
   personalAccessTokenTable,
 } from "lib/db/schema";
+import { isDeletedAccount } from "lib/idp/deletedAccount";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { RepositoryScope, TokenScope } from "lib/auth/tokenScope";
@@ -374,6 +375,10 @@ export const resolveUserFromPatOrThrow = async (
   });
 
   if (!row?.user) return null;
+
+  // A deleted account kept for its work never authenticates, not even with a
+  // token created while its deletion was running
+  if (isDeletedAccount(row.user)) return null;
 
   // Reject expired tokens
   if (row.expiresAt && new Date(row.expiresAt).getTime() <= Date.now())

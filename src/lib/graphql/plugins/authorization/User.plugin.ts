@@ -15,7 +15,8 @@ export const userPatchChangesUsername = (patch: unknown): boolean =>
  * Users can only modify themselves (self-only operations).
  * - Create: Blocked (users are created via OAuth flow)
  * - Update: Self-only
- * - Delete: Self-only
+ * - Delete: Blocked here too (accounts are deleted only through the identity
+ *   service; see ServerOnlyMutations.plugin.ts)
  */
 const validatePermissions = (propName: string, scope: MutationScope) =>
   EXPORTABLE(
@@ -75,7 +76,6 @@ const UserPlugin = wrapPlans({
   Mutation: {
     createUser: validatePermissions("user", "create"),
     updateUser: validatePermissions("rowId", "update"),
-    deleteUser: validatePermissions("rowId", "delete"),
   },
 });
 

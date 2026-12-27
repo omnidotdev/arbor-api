@@ -157,6 +157,119 @@ describe("resolveUserFromToken", () => {
       avatarUrl: "https://img.omni.dev/u/aurora.jpg",
     });
   });
+
+  test("signs in under a suffixed handle when another account still holds it", async () => {
+    const attempts: { username: unknown; set: Record<string, unknown> }[] = [];
+    const conflicting = {
+      insert: () => ({
+        values: (values: Record<string, unknown>) => ({
+          onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => ({
+            returning: async () => {
+              attempts.push({ username: values.username, set });
+              if (values.username === "aurora") {
+                throw Object.assign(new Error("duplicate key"), {
+                  cause: { code: "23505", constraint: "user_username_unique" },
+                });
+              }
+              return [{ ...user, username: values.username }];
+            },
+          }),
+        }),
+      }),
+    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: "idp-aurora-2",
+        email: "aurora@example.com",
+        preferred_username: "aurora",
+        azp: TEST_CLIENT,
+      })) as unknown as typeof fetch;
+
+    const resolved = await resolveUserFromToken(
+      "opaque-username-conflict",
+      conflicting,
+      verify(),
+    );
+    warn.mockRestore();
+
+    expect(resolved?.user.username).toBe("aurora-idp-auro");
+    // an existing account keeps its username rather than taking the fallback
+    expect(attempts[1]?.set).not.toHaveProperty("username");
+  });
+
+  test("a changed handle never rewrites the username a sign-in finds", async () => {
+    let refreshed: Record<string, unknown> | undefined;
+    const existing = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
+            refreshed = set;
+            return { returning: async () => [{ ...user, username: "old" }] };
+          },
+        }),
+      }),
+    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: "idp-renamed",
+        email: "renamed@example.com",
+        name: "New Name",
+        preferred_username: "new-handle",
+        azp: TEST_CLIENT,
+      })) as unknown as typeof fetch;
+
+    const resolved = await resolveUserFromToken(
+      "opaque-handle-change",
+      existing,
+      verify(),
+    );
+
+    // The username is the storage path's owner segment, so it stays; the
+    // display name still refreshes
+    expect(refreshed).not.toHaveProperty("username");
+    expect(refreshed).toMatchObject({ name: "New Name" });
+    expect(resolved?.user.username).toBe("old");
+  });
+
+  test("does not retry a conflict that is not about the username", async () => {
+    let tries = 0;
+    const failing = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoUpdate: () => ({
+            returning: async () => {
+              tries += 1;
+              throw Object.assign(new Error("duplicate key"), {
+                cause: { code: "23505", constraint: "user_email_unique" },
+              });
+            },
+          }),
+        }),
+      }),
+    } as unknown as Parameters<typeof resolveUserFromToken>[1];
+
+    globalThis.fetch = (async () =>
+      Response.json({
+        sub: "idp-aurora-3",
+        email: "aurora@example.com",
+        preferred_username: "aurora3",
+        azp: TEST_CLIENT,
+      })) as unknown as typeof fetch;
+
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const resolved = await resolveUserFromToken(
+      "opaque-email-conflict",
+      failing,
+      verify(),
+    );
+    error.mockRestore();
+
+    expect(resolved).toBeNull();
+    expect(tries).toBe(1);
+  });
 });
 
 describe("userFromClaims", () => {
@@ -171,10 +284,16 @@ describe("userFromClaims", () => {
     ).toMatchObject({ name: "aurora", username: "aurora", avatarUrl: null });
   });
 
-  test("uses the email when there is no handle", () => {
-    expect(
-      userFromClaims({ sub: "idp-1", email: "a@example.com" }),
-    ).toMatchObject({ name: "a@example.com", username: "a@example.com" });
+  test("never uses the email as the username when there is no handle", () => {
+    for (const preferred_username of [undefined, "", "  "]) {
+      expect(
+        userFromClaims({
+          sub: "0a1b2c3d-0000-4000-8000-000000000000",
+          email: "a@example.com",
+          preferred_username,
+        }),
+      ).toMatchObject({ name: "user-0a1b2c3d", username: "user-0a1b2c3d" });
+    }
   });
 });
 
