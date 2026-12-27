@@ -57,7 +57,6 @@ const MUTATION_RULES: Record<string, string> = {
   // Organizations (Organization.plugin.ts)
   createOrganization: "member of the identity-provider organization",
   updateOrganization: "admin via the authorization service",
-  deleteOrganization: "owner via the authorization service",
 
   // Personal access tokens (personalAccessToken/)
   createPersonalAccessToken: "custom: minted for the caller",
@@ -160,6 +159,7 @@ const HIDDEN_MUTATIONS = [
   "createRepository",
   "createUser",
   "deleteUser",
+  "deleteOrganization",
   "createPullRequest",
   "createOrganizationMember",
   "updateOrganizationMember",

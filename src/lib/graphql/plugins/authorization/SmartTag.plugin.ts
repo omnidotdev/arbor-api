@@ -153,6 +153,15 @@ const SmartTagPlugin = jsonPgSmartTags({
         },
       },
       organization: {
+        tags: {
+          // A workspace is deleted only through the identity service
+          // (`organization.deleted`, lib/idp/deletion.ts), which removes its
+          // storage and search entries too. ServerOnlyMutations.plugin.ts
+          // refuses it as well.
+          // The node-id removals are restated because a class behavior tag
+          // replaces the ones NoNodeIdMutations.plugin.ts adds
+          behavior: "-delete -nodeId:resource:update -nodeId:resource:delete",
+        },
         attribute: {
           // The identity-provider id is what membership and roles are matched
           // on, so repointing it would hand this organization's repositories to
@@ -160,6 +169,17 @@ const SmartTagPlugin = jsonPgSmartTags({
           idp_organization_id: {
             tags: {
               behavior: "-update",
+            },
+          },
+          // Written by the server only
+          created_at: {
+            tags: {
+              behavior: "-insert -update",
+            },
+          },
+          updated_at: {
+            tags: {
+              behavior: "-insert -update",
             },
           },
           // Billing linkage is server-managed. A client value could attach
@@ -351,6 +371,19 @@ const SmartTagPlugin = jsonPgSmartTags({
           // only from identity provider claims at sign-in. The updateUser
           // wrapper refuses it as a backstop
           username: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          // Written by the server only. Former repository paths are matched
+          // against when an account was created (lib/repository/formerPath).
+          // The updateUser wrapper refuses both as a backstop
+          created_at: {
+            tags: {
+              behavior: "-update",
+            },
+          },
+          updated_at: {
             tags: {
               behavior: "-update",
             },

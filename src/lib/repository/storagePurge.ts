@@ -4,14 +4,14 @@ import { repositoryStorageTaskTable, repositoryTable } from "lib/db/schema";
 import { repositoryService } from "lib/git/repository.service";
 import { invalidateRepositorySizeCache } from "lib/git/storage.config";
 import { describeError } from "lib/idp/deletionTransaction";
-import { deleteRepositoryFromIndex } from "lib/search/indexing";
+import { purgeRepositoryFromIndex } from "lib/search/indexing";
 
 import type { SQL } from "drizzle-orm";
 import type { dbPool } from "lib/db/db";
 import type { SelectRepositoryStorageTask } from "lib/db/schema";
 
 /**
- * Removing the storage of repositories that are gone (see
+ * Removing the storage and search entries of repositories that are gone (see
  * `repository_storage_task`): recorded before the row goes, run right after,
  * and retried by a sweep until it succeeds. Every step is safe to repeat, so a
  * crash at any point is finished by the next attempt.
@@ -24,6 +24,12 @@ export type PurgeStorage = (repositoryId: string) => Promise<void>;
 
 const defaultPurge: PurgeStorage = (repositoryId) =>
   repositoryService.purge(repositoryId);
+
+/** Removes what search holds of a repository; throws when it cannot */
+export type PurgeSearch = (repositoryId: string) => Promise<void>;
+
+const defaultPurgeSearch: PurgeSearch = (repositoryId) =>
+  purgeRepositoryFromIndex(repositoryId);
 
 /** First retry delay; each failed attempt doubles it, up to the cap */
 const RETRY_BASE_SECONDS = 10 * 60;
@@ -121,7 +127,7 @@ const forget = (db: Database, id: string) =>
     .where(eq(repositoryStorageTaskTable.id, id));
 
 /**
- * Remove a claimed record's storage, unless its repository still exists. An id
+ * Remove a claimed record's storage and search entries, unless its repository still exists. An id
  * is never used twice, so a repository found gone stays gone
  * @returns Whether the storage was removed
  */
@@ -129,6 +135,7 @@ const runPurge = async (
   db: Database,
   task: SelectRepositoryStorageTask,
   purge: PurgeStorage,
+  purgeSearch: PurgeSearch,
   ifAlive: "keep-record" | "forget-record",
 ): Promise<boolean> => {
   try {
@@ -138,7 +145,7 @@ const runPurge = async (
     }
     await purge(task.repositoryId);
     invalidateRepositorySizeCache(task.repositoryId);
-    await deleteRepositoryFromIndex(task.repositoryId);
+    await purgeSearch(task.repositoryId);
     await forget(db, task.id);
     return true;
   } catch (err) {
@@ -171,13 +178,15 @@ export const purgeDeletedRepository = async (
   db: Database,
   repositoryId: string,
   purge: PurgeStorage = defaultPurge,
+  purgeSearch: PurgeSearch = defaultPurgeSearch,
 ): Promise<void> => {
   try {
     const tasks = await claim(
       db,
       eq(repositoryStorageTaskTable.repositoryId, repositoryId),
     );
-    for (const task of tasks) await runPurge(db, task, purge, "keep-record");
+    for (const task of tasks)
+      await runPurge(db, task, purge, purgeSearch, "keep-record");
   } catch (err) {
     console.warn(
       "[Storage] Could not start removing a deleted repository's storage, will retry",
@@ -194,9 +203,11 @@ export const purgeDeletedRepository = async (
 export const sweepStoragePurges = async (
   db: Database,
   purge: PurgeStorage = defaultPurge,
+  purgeSearch: PurgeSearch = defaultPurgeSearch,
 ): Promise<number> => {
   let removed = 0;
   for (const task of await claim(db, due()))
-    if (await runPurge(db, task, purge, "forget-record")) removed++;
+    if (await runPurge(db, task, purge, purgeSearch, "forget-record"))
+      removed++;
   return removed;
 };

@@ -3,8 +3,6 @@ import { describe, expect, test } from "bun:test";
 import { checkPermission } from "lib/authz";
 import { mayChangeOrganization } from "./organizationChange";
 
-import type { OrganizationChange } from "./organizationChange";
-
 type Role = "owner" | "admin" | "member";
 
 const ORG_ROW = "11111111-1111-4111-8111-111111111111";
@@ -67,7 +65,6 @@ describe("mayChangeOrganization against Warden", () => {
   const decide = (
     tuples: (org: string) => Record<string, Role>,
     sub: string,
-    change: OrganizationChange,
     row: (org: string) => OrganizationRow | undefined = (org) => ({
       idpOrganizationId: org,
       deletedAt: null,
@@ -80,7 +77,6 @@ describe("mayChangeOrganization against Warden", () => {
       observer: { identityProviderId: sub },
       organizations: [],
       organizationId: ORG_ROW,
-      change,
       check: warden.check,
     }).then((allowed) => ({ allowed, seen: warden.seen, org }));
   };
@@ -91,25 +87,18 @@ describe("mayChangeOrganization against Warden", () => {
     [`user:gk-member|organization:${org}`]: "member",
   });
 
-  test("an owner may update and delete", async () => {
-    expect((await decide(roles, "gk-owner", "update")).allowed).toBe(true);
-    expect((await decide(roles, "gk-owner", "delete")).allowed).toBe(true);
+  test("an owner and an admin may update", async () => {
+    for (const sub of ["gk-owner", "gk-admin"])
+      expect((await decide(roles, sub)).allowed).toBe(true);
   });
 
-  test("an admin may update but not delete", async () => {
-    expect((await decide(roles, "gk-admin", "update")).allowed).toBe(true);
-    expect((await decide(roles, "gk-admin", "delete")).allowed).toBe(false);
-  });
-
-  test("a plain member and an outsider may do neither", async () => {
-    for (const sub of ["gk-member", "gk-stranger"]) {
-      expect((await decide(roles, sub, "update")).allowed).toBe(false);
-      expect((await decide(roles, sub, "delete")).allowed).toBe(false);
-    }
+  test("a plain member and an outsider may not", async () => {
+    for (const sub of ["gk-member", "gk-stranger"])
+      expect((await decide(roles, sub)).allowed).toBe(false);
   });
 
   test("asks about the Gatekeeper subject and the workspace's identity-provider id", async () => {
-    const { seen, org } = await decide(roles, "gk-admin", "update");
+    const { seen, org } = await decide(roles, "gk-admin");
 
     expect(seen).toEqual([
       {
@@ -118,9 +107,6 @@ describe("mayChangeOrganization against Warden", () => {
         object: `organization:${org}`,
       },
     ]);
-
-    const deletion = await decide(roles, "gk-owner", "delete");
-    expect(deletion.seen[0]?.relation).toBe("owner");
   });
 
   test("an owner of another workspace is refused", async () => {
@@ -128,12 +114,12 @@ describe("mayChangeOrganization against Warden", () => {
       "user:gk-owner|organization:gk-org-elsewhere": "owner" as const,
     });
 
-    expect((await decide(elsewhere, "gk-owner", "update")).allowed).toBe(false);
+    expect((await decide(elsewhere, "gk-owner")).allowed).toBe(false);
   });
 
   test("a missing or deleted organization is refused without asking", async () => {
-    const missing = await decide(roles, "gk-owner", "update", () => undefined);
-    const deleted = await decide(roles, "gk-owner", "delete", (org) => ({
+    const missing = await decide(roles, "gk-owner", () => undefined);
+    const deleted = await decide(roles, "gk-owner", (org) => ({
       idpOrganizationId: org,
       deletedAt: new Date(),
     }));
@@ -152,7 +138,6 @@ describe("mayChangeOrganization against Warden", () => {
           observer,
           organizations: [{ id: "gk-org", roles: ["owner"] }],
           organizationId: ORG_ROW,
-          change: "update",
           check: warden.check,
         }),
       ).toBe(false);
@@ -172,7 +157,6 @@ describe("mayChangeOrganization against Warden", () => {
         observer: { identityProviderId: "gk-owner" },
         organizations: [{ id: org, roles: ["owner"] }],
         organizationId: ORG_ROW,
-        change: "update",
         check: failing,
       }),
     ).toBe(false);
@@ -182,7 +166,7 @@ describe("mayChangeOrganization against Warden", () => {
 describe("mayChangeOrganization without Warden configured", () => {
   const unconfigured: typeof checkPermission = async () => null;
 
-  const decide = (claimRoles: string[] | null, change: OrganizationChange) => {
+  const decide = (claimRoles: string[] | null) => {
     const org = workspace();
     return mayChangeOrganization({
       db: live(org),
@@ -194,17 +178,14 @@ describe("mayChangeOrganization without Warden configured", () => {
           ]
         : [{ id: "gk-org-other", roles: ["owner"] }],
       organizationId: ORG_ROW,
-      change,
       check: unconfigured,
     });
   };
 
   test("falls back to the session's claims for the workspace", async () => {
-    expect(await decide(["owner"], "delete")).toBe(true);
-    expect(await decide(["owner"], "update")).toBe(true);
-    expect(await decide(["admin"], "update")).toBe(true);
-    expect(await decide(["admin"], "delete")).toBe(false);
-    expect(await decide(["member"], "update")).toBe(false);
-    expect(await decide(null, "update")).toBe(false);
+    expect(await decide(["owner"])).toBe(true);
+    expect(await decide(["admin"])).toBe(true);
+    expect(await decide(["member"])).toBe(false);
+    expect(await decide(null)).toBe(false);
   });
 });

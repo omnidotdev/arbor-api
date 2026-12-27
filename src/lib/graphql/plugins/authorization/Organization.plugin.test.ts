@@ -157,8 +157,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect((await reload(organization.id))?.name).toBe("Before");
     });
 
-    test("an admin cannot delete it, outright or by setting the deletion marker", async () => {
-      // the marker is not in the patch at all, so an update cannot set it
+    test("nobody can delete it, outright or by setting the deletion marker", async () => {
+      // Neither the mutation nor the marker is in the API
       const organization = await freshOrganization();
 
       const softDelete = await as(
@@ -172,7 +172,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
       const hardDelete = await as(
         organization.idpOrganizationId,
-        "admin",
+        "owner",
         DELETE,
         {
           rowId: organization.id,
@@ -180,19 +180,8 @@ describe.skipIf(!TEST_DATABASE_URL)(
       );
 
       expect(softDelete.errors?.[0]?.message).toContain("deletedAt");
-      expect(hardDelete.errors?.[0]?.message).toBe("Unauthorized");
+      expect(hardDelete.errors?.[0]?.message).toContain("deleteOrganization");
       expect(await reload(organization.id)).toMatchObject({ deletedAt: null });
-    });
-
-    test("an owner deletes it", async () => {
-      const organization = await freshOrganization();
-
-      const result = await as(organization.idpOrganizationId, "owner", DELETE, {
-        rowId: organization.id,
-      });
-
-      expect(result.errors).toBeUndefined();
-      expect(await reload(organization.id)).toBeUndefined();
     });
 
     test("a deleted organization cannot be changed, even by its owner", async () => {
