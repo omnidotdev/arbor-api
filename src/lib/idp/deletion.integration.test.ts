@@ -33,6 +33,11 @@ import {
 import { transferRepository } from "lib/repository/transferRepository";
 import { transferWorkspaceRepository } from "lib/repository/transferWorkspaceRepository";
 import {
+  applyBackfill,
+  planBackfill,
+  probeIdentityProvider,
+} from "./backfillDeletedWorkspaces";
+import {
   DELETED_USER_NAME,
   deleteUserByIdentity,
   deleteWorkspace,
@@ -1358,6 +1363,122 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
           repository.id,
         ),
       ).toBe(1);
+    });
+  });
+
+  describe("purging workspaces only marked deleted", () => {
+    const markDeleted = (id: string, reason = "IDP organization deleted") =>
+      db
+        .update(schema.organizationTable)
+        .set({ deletedAt: new Date(), deletionReason: reason })
+        .where(eq(schema.organizationTable.id, id));
+
+    test("takes only what the event marked, confirmed gone, with its storage migrated", async () => {
+      const member = await insertUser();
+      const workspaces = {
+        gone: await insertOrganization(),
+        exists: await insertOrganization(),
+        unknown: await insertOrganization(),
+        otherReason: await insertOrganization(),
+        legacy: await insertOrganization(),
+        live: await insertOrganization(),
+      };
+      const repositories = new Map<string, string>();
+      for (const [name, { id }] of Object.entries(workspaces)) {
+        const repository = await insertRepository(member.id, id, {
+          keyed: name !== "legacy",
+        });
+        repositories.set(name, repository.id);
+        if (name === "live") continue;
+        await markDeleted(id, name === "otherReason" ? "orphaned" : undefined);
+      }
+
+      const nameOf = (idpOrganizationId: string) =>
+        Object.entries(workspaces).find(
+          ([, it]) => it.idpOrganizationId === idpOrganizationId,
+        )?.[0];
+      const checked: (string | undefined)[] = [];
+      const plan = (
+        await planBackfill(db, async (id) => {
+          const name = nameOf(id);
+          checked.push(name);
+          return name === "gone" || name === "exists" ? name : "unknown";
+        })
+      ).filter(({ idpOrganizationId }) => nameOf(idpOrganizationId));
+
+      expect(
+        Object.fromEntries(
+          plan.map((it) => [
+            nameOf(it.idpOrganizationId),
+            [it.repositories, it.action, it.reason],
+          ]),
+        ),
+      ).toEqual({
+        gone: [1, "purge", undefined],
+        exists: [1, "skip", "exists_in_idp"],
+        unknown: [1, "skip", "idp_unknown"],
+        otherReason: [1, "skip", "other_deletion_reason"],
+        legacy: [1, "skip", "storage_not_migrated"],
+      });
+      // Nothing is asked about a workspace that would be skipped anyway
+      expect(checked).not.toContain("otherReason");
+      expect(checked).not.toContain("legacy");
+
+      expect(await applyBackfill(db, plan)).toEqual({
+        purged: 1,
+        repositoriesDeleted: 1,
+      });
+      for (const [name, { id }] of Object.entries(workspaces)) {
+        const rows = name === "gone" ? 0 : 1;
+        expect({
+          name,
+          workspace: await countRows("organization", "id", id),
+          repository: await countRows(
+            "repository",
+            "id",
+            repositories.get(name) as string,
+          ),
+        }).toEqual({ name, workspace: rows, repository: rows });
+      }
+      expect(
+        await countRows(
+          "repository_storage_task",
+          "repository_id",
+          repositories.get("gone") as string,
+        ),
+      ).toBe(1);
+    });
+
+    test("purges nothing a stale plan names", async () => {
+      const restored = await insertOrganization();
+      await markDeleted(restored.id);
+      const plan = (await planBackfill(db, async () => "gone")).filter(
+        (it) => it.idpOrganizationId === restored.idpOrganizationId,
+      );
+      expect(plan).toMatchObject([{ action: "purge" }]);
+
+      // Restored between the listing and the apply
+      await db
+        .update(schema.organizationTable)
+        .set({ deletedAt: null, deletionReason: null })
+        .where(eq(schema.organizationTable.id, restored.id));
+
+      expect((await applyBackfill(db, plan)).purged).toBe(0);
+      expect(await countRows("organization", "id", restored.id)).toBe(1);
+    });
+
+    test("trusts the identity provider only once it knows a live workspace", async () => {
+      const known = await insertOrganization();
+      // A newer one it does not have does not spoil the check
+      await insertOrganization();
+      const answers = async (id: string) =>
+        id === known.idpOrganizationId ? "exists" : "gone";
+
+      expect(await probeIdentityProvider(db, answers)).toBe(true);
+      expect(await probeIdentityProvider(db, async () => "gone")).toBe(false);
+      expect(await probeIdentityProvider(db, async () => "unknown")).toBe(
+        false,
+      );
     });
   });
 
