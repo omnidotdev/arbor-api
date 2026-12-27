@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 
 import { eq, inArray } from "drizzle-orm";
 
@@ -26,6 +26,45 @@ const RENAME = /* GraphQL */ `
   mutation ($input: RenameRepositoryInput!) {
     renameRepository(input: $input) {
       error
+    }
+  }
+`;
+
+/** As arbor-app sends it, to follow the repository to its new URL */
+const RENAME_AND_READ = /* GraphQL */ `
+  mutation RenameRepository($input: RenameRepositoryInput!) {
+    renameRepository(input: $input) {
+      repository {
+        rowId
+        name
+        slug
+        owner {
+          rowId
+          username
+        }
+        organization {
+          rowId
+          idpOrganizationId
+          slug
+        }
+      }
+      error
+    }
+  }
+`;
+
+const INITIALIZE_AND_READ = /* GraphQL */ `
+  mutation ($repositoryId: UUID!) {
+    initializeRepository(input: { repositoryId: $repositoryId }) {
+      success
+      error
+      repository {
+        rowId
+        slug
+        owner {
+          username
+        }
+      }
     }
   }
 `;
@@ -171,6 +210,70 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
 
       // Access tokens do not need the identity provider
       h.roundTrip(`${owner.username}/${closed.slug}`, owner, base);
+    });
+
+    test("a rename answers with the repository as it is now", async () => {
+      const workspace = await h.createWorkspace([owner]);
+      for (const organization of [null, workspace]) {
+        const repository = await h.createRepository({
+          owner,
+          visibility: "private",
+          organizationId: organization?.id,
+          keyed: true,
+        });
+        const newSlug = `${repository.slug}-renamed`;
+        const { renameRepository } = await h.graphql(owner, RENAME_AND_READ, {
+          input: { rowId: repository.id, newSlug, newName: "Renamed" },
+        });
+        expect(renameRepository).toEqual({
+          repository: {
+            rowId: repository.id,
+            name: "Renamed",
+            slug: newSlug,
+            owner: { rowId: owner.id, username: owner.username },
+            organization: organization && {
+              rowId: organization.id,
+              idpOrganizationId: organization.idpOrganizationId,
+              slug: organization.slug,
+            },
+          },
+          error: null,
+        });
+
+        // The same name again: refused, with no repository
+        const other = await h.createRepository({
+          owner,
+          organizationId: organization?.id,
+          keyed: true,
+        });
+        const refused = await h.graphql(owner, RENAME_AND_READ, {
+          input: { rowId: other.id, newSlug },
+        });
+        expect(refused.renameRepository).toEqual({
+          repository: null,
+          error: "A repository with that slug already exists",
+        });
+      }
+    });
+
+    test("setting up storage answers with the repository", async () => {
+      const repository = await h.createRepository({ owner, keyed: true });
+      rmSync(h.idPath(repository.id), { recursive: true });
+      const { initializeRepository } = await h.graphql(
+        owner,
+        INITIALIZE_AND_READ,
+        { repositoryId: repository.id },
+      );
+      expect(initializeRepository).toEqual({
+        success: true,
+        error: null,
+        repository: {
+          rowId: repository.id,
+          slug: repository.slug,
+          owner: { username: owner.username },
+        },
+      });
+      expect(h.hasStorage(h.idPath(repository.id))).toBe(true);
     });
 
     for (const keyed of [false, true])
