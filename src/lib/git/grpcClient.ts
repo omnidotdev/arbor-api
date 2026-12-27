@@ -896,6 +896,48 @@ export const purgeRepositoryViaBackend = async (
   });
 };
 
+/** What moving a repository's storage did, or would do on a dry run */
+export type StorageMoveOutcome =
+  /** The storage moved */
+  | "moved"
+  /** Only the target exists: an earlier move already did it */
+  | "already-moved"
+  /** Neither path exists */
+  | "source-missing"
+  /** Both paths exist, so nothing was touched */
+  | "both-exist"
+  /** The repository is in use, so nothing was touched; try again */
+  | "busy";
+
+const STORAGE_MOVE_OUTCOMES: Readonly<Record<string, StorageMoveOutcome>> = {
+  MOVE_REPOSITORY_STORAGE_OUTCOME_MOVED: "moved",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_ALREADY_MOVED: "already-moved",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_SOURCE_MISSING: "source-missing",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BOTH_EXIST: "both-exist",
+  MOVE_REPOSITORY_STORAGE_OUTCOME_BUSY: "busy",
+};
+
+/**
+ * Move a repository between its owner path and its id path on the backend
+ * (MoveRepositoryStorage), which waits for pushes running in it first. Rejects
+ * on a backend error, and on an arbor-git too old to know the call
+ */
+export const moveStorageViaBackend = async (
+  client: Client,
+  from: { owner: string; name: string },
+  to: { owner: string; name: string },
+  dryRun: boolean,
+): Promise<StorageMoveOutcome> => {
+  const { outcome } = await unary<{ outcome?: string }>(
+    client,
+    "moveRepositoryStorage",
+    { from, to, dryRun },
+  );
+  const known = STORAGE_MOVE_OUTCOMES[outcome ?? ""];
+  if (!known) throw new Error("arbor-git answered with an unknown outcome");
+  return known;
+};
+
 /** Clone a remote into a new repository on the backend (CloneRepository); rejects on error */
 export const cloneRepositoryViaBackend = async (
   client: Client,
