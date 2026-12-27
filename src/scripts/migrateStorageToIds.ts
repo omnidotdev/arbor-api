@@ -21,7 +21,8 @@
  * Run it only inside the arbor-api pod, with every arbor-api replica on a
  * version that has this file, and with an arbor-git that has
  * `MoveRepositoryStorage` (the dry run fails otherwise). Pick a quiet moment
- * and deploy nothing meanwhile. A push that is running is waited for; a git
+ * and merge nothing to arbor-api or arbor-git meanwhile, since both deploy from
+ * `master`. A push that is running is waited for; a git
  * request that lands in the milliseconds of a move fails, and works when it is
  * repeated.
  *
@@ -30,8 +31,11 @@
  *   kubectl -n fractal-arbor exec deploy/arbor-api -- \
  *     bun run src/scripts/migrateStorageToIds.ts --apply --backup <path in pod>
  *
- * `--revert` goes the other way, with the same rules. It is needed only before
- * returning to a version that does not read `storage_key`.
+ * `--revert` goes the other way, and also returns a repository whose move
+ * stopped half way. It is needed only before returning to a version that does
+ * not read `storage_key`. `not-adopted` means the storage under the id is gone
+ * while something is at the owner path: find out whose it is before anything
+ * else, since it is never taken over.
  * ========================================================================
  */
 

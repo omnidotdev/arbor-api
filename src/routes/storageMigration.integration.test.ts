@@ -23,6 +23,14 @@ import type { GitStorageHarness, TestUser } from "./gitStorage.harness";
  */
 const DATABASE_URL = process.env.GIT_STORAGE_TEST_DATABASE_URL;
 
+const RENAME = /* GraphQL */ `
+  mutation ($input: RenameRepositoryInput!) {
+    renameRepository(input: $input) {
+      error
+    }
+  }
+`;
+
 const TRANSFER = /* GraphQL */ `
   mutation ($input: TransferRepositoryInput!) {
     transferRepository(input: $input) {
@@ -262,6 +270,191 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
       h.roundTrip(`${owner.username}/${missing.slug}`, owner);
     }, 120_000);
 
+    test("undoes a migration that stopped half way, and adopts nothing it is not sure of", async () => {
+      const [halfway, unsure, both, plain] = [
+        await h.createRepository({ owner, keyed: false }),
+        await h.createRepository({ owner, keyed: true }),
+        await h.createRepository({ owner, keyed: false }),
+        await h.createRepository({ owner, keyed: true }),
+      ];
+      const at = (repository: { slug: string }) =>
+        h.legacyPath(owner.username, repository.slug);
+      const head = h.headOf(at(halfway));
+      // The storage moved, its row does not say so
+      mkdirSync(join(h.storageRoot, "_id"), { recursive: true });
+      renameSync(at(halfway), h.idPath(halfway.id));
+      // Its storage is gone, and something else is at its owner path
+      const aside = join(h.root, "unsure");
+      renameSync(h.idPath(unsure.id), aside);
+      h.git(["init", "-q", "--bare", at(unsure)]);
+      h.git(["init", "-q", "--bare", h.idPath(both.id)]);
+
+      const dry = await migrate(["--revert"]);
+      const applied = await migrate(["--revert", "--apply", "--backup", dump]);
+      for (const { code, out } of [dry, applied]) {
+        expect(code).toBe(1);
+        expect(out).toContain(`moved: ${halfway.id}`);
+        expect(out).toContain(`not-adopted: ${unsure.id}`);
+        expect(out).toContain(`both-exist: ${both.id}`);
+        expect(out).toContain(`moved: ${plain.id}`);
+        expect(out).toContain("2 need attention");
+      }
+      expect(await keyOf(halfway.id)).toBeNull();
+      expect(h.headOf(at(halfway))).toBe(head);
+      expect(existsSync(h.idPath(halfway.id))).toBe(false);
+      expect(await keyOf(unsure.id)).toBe(unsure.id);
+      for (const repository of [halfway, both, plain])
+        h.roundTrip(`${owner.username}/${repository.slug}`, owner);
+
+      const { rm } = await import("node:fs/promises");
+      await rm(at(unsure), { recursive: true });
+      await rm(h.idPath(both.id), { recursive: true });
+      renameSync(aside, h.idPath(unsure.id));
+      const finished = await migrate(["--revert", "--apply", "--backup", dump]);
+      expect(finished.code).toBe(0);
+      h.roundTrip(`${owner.username}/${unsure.slug}`, owner);
+    }, 120_000);
+
+    test("finishes a revert stopped at any point, and serves a repository it cannot move yet", async () => {
+      const repository = await h.createRepository({ owner, keyed: true });
+      const legacy = h.legacyPath(owner.username, repository.slug);
+      const path = `${owner.username}/${repository.slug}`;
+      const db = h.db as unknown as Parameters<typeof migrateStorage>[0];
+      const revert = async (
+        real: () => "moved" | "busy",
+        attempts = 1,
+      ): Promise<string | undefined> =>
+        (
+          await migrateStorage(db, {
+            direction: "to-owner",
+            apply: true,
+            attempts,
+            retryDelayMs: 1,
+            move: async (from, _to, { dryRun }) => {
+              if (from.name !== repository.id) return "already-moved";
+              const [atId, atOwner] = [
+                existsSync(h.idPath(repository.id)),
+                existsSync(legacy),
+              ];
+              if (atId && atOwner) return "both-exist";
+              if (!atId) return atOwner ? "already-moved" : "source-missing";
+              return dryRun ? "moved" : real();
+            },
+          })
+        ).find(({ repositoryId }) => repositoryId === repository.id)?.outcome;
+      const moveNow = () => {
+        mkdirSync(join(h.storageRoot, owner.username), { recursive: true });
+        renameSync(h.idPath(repository.id), legacy);
+        return "moved" as const;
+      };
+
+      expect(await revert(() => "busy", 2)).toBe("busy");
+      expect(await keyOf(repository.id)).toBe(repository.id);
+      h.roundTrip(path, owner);
+
+      // Stopped before the storage moved
+      const stop = () => {
+        throw new Error("stopped");
+      };
+      expect(await revert(stop)).toBe("failed");
+      expect(await keyOf(repository.id)).toBeNull();
+      expect(await revert(moveNow)).toBe("moved");
+      h.roundTrip(path, owner);
+
+      // Stopped after it moved, before that was known
+      renameSync(legacy, h.idPath(repository.id));
+      expect(
+        await revert(() => {
+          moveNow();
+          return stop();
+        }),
+      ).toBe("failed");
+      expect(await revert(moveNow)).toBe("done");
+      expect(await keyOf(repository.id)).toBeNull();
+      h.roundTrip(path, owner);
+    }, 60_000);
+
+    // The row is held as the migration holds it while the request comes in,
+    // and says something else by the time the request gets it
+    for (const kind of ["rename", "transfer"] as const)
+      for (const keyed of [true, false])
+        test(`a ${kind} waiting for ${keyed ? "a revert" : "the migration"} follows the storage`, async () => {
+          const source = await h.createWorkspace([owner, teammate]);
+          const target = await h.createWorkspace([teammate]);
+          const repository = await h.createRepository({
+            owner,
+            keyed,
+            organizationId: source.id,
+          });
+          const [atOwner, atId] = [
+            h.legacyPath(owner.username, repository.slug),
+            h.idPath(repository.id),
+          ];
+          const newSlug = `${repository.slug}-renamed`;
+          const request = () =>
+            kind === "rename"
+              ? h.graphql(owner, RENAME, {
+                  input: { rowId: repository.id, newSlug },
+                })
+              : h.graphql(teammate, TRANSFER, {
+                  input: {
+                    rowId: repository.id,
+                    toIdpOrganizationId: target.idpOrganizationId,
+                  },
+                });
+
+          let running: ReturnType<typeof request> | undefined;
+          await h.db.transaction(async (tx) => {
+            const row = eq(schema.repositoryTable.id, repository.id);
+            await tx
+              .select({ id: schema.repositoryTable.id })
+              .from(schema.repositoryTable)
+              .where(row)
+              .for("update");
+            running = request();
+            running.catch(() => {});
+            for (let tries = 0; tries < 100; tries++) {
+              const { rows } = await admin.query(
+                "select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'",
+                [database],
+              );
+              if (rows.length > 0) break;
+              await Bun.sleep(50);
+              if (tries === 99) throw new Error("the request never waited");
+            }
+            // A transfer has moved storage at an owner path before it waits
+            const from = [
+              atId,
+              atOwner,
+              h.legacyPath(teammate.username, repository.slug),
+            ].find((path) => h.hasStorage(path)) as string;
+            mkdirSync(join(h.storageRoot, "_id"), { recursive: true });
+            mkdirSync(join(h.storageRoot, owner.username), { recursive: true });
+            renameSync(from, keyed ? atOwner : atId);
+            await tx
+              .update(schema.repositoryTable)
+              .set({ storageKey: keyed ? null : repository.id })
+              .where(row);
+          });
+          const answer = Object.values((await running) ?? {})[0] as {
+            error: string | null;
+          };
+
+          if (kind === "rename") {
+            expect(answer.error).toBeNull();
+            h.roundTrip(`${owner.username}/${newSlug}`, owner);
+            return;
+          }
+          // Refused whole, and it goes through when it is repeated
+          expect(answer.error).toBe(
+            "The move is temporarily unavailable, try again shortly",
+          );
+          h.roundTrip(`${owner.username}/${repository.slug}`, owner);
+          const repeated = Object.values(await request())[0];
+          expect(repeated).toEqual({ error: null });
+          h.roundTrip(`${teammate.username}/${repository.slug}`, teammate);
+        }, 60_000);
+
     test("holds a repository still while it moves, and finishes a move whose answer was lost", async () => {
       const repository = await h.createRepository({ owner, keyed: false });
       const row = eq(schema.repositoryTable.id, repository.id);
@@ -275,7 +468,8 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
         apply: true,
         retryDelayMs: 1,
         move: async (from, _to, { dryRun }) => {
-          if (from.name !== repository.slug || dryRun) return "already-moved";
+          // Every other repository stays as it is
+          if (from.name !== repository.slug || dryRun) return "source-missing";
           if (!existsSync(legacy)) return "already-moved";
           // Someone renames it in the middle of the move
           rename = h.db

@@ -19,7 +19,13 @@ import type { Database, Transaction } from "lib/idp/deletionTransaction";
  * Each repository is moved on its own: its row is locked, its storage moves,
  * and `storage_key` changes in that same transaction. The two cannot commit
  * together, but every way it can stop half way is finished by running it
- * again, because storage found only at the target counts as moved.
+ * again.
+ *
+ * That rests on one rule: storage at an id path always belongs to that
+ * repository, while storage at an owner path may be a leftover of another one.
+ * So to the id, the storage moves first, and storage found only there counts as
+ * moved. Back to the owner, the row changes first, and storage at the owner
+ * path is never adopted for a row that says it is elsewhere.
  */
 
 /** `to-id`: owner path to id path. `to-owner`: back again */
@@ -44,6 +50,11 @@ export interface MigrationResult {
     | "done"
     /** The row already says so, but there is no storage there */
     | "storage-missing"
+    /**
+     * The row says the storage is under its id, but there is none, while the
+     * owner path has some. It may be another repository's, so it is not adopted
+     */
+    | "not-adopted"
     /** The owner's username cannot name a storage directory */
     | "invalid-owner"
     /** The repository was deleted meanwhile */
@@ -99,14 +110,18 @@ export interface MigrationOptions {
 
 const pathOf = ({ owner, name }: StorageKey) => `${owner}/${name}.git`;
 
+/** Storage moves back only after its row says so, in a transaction of its own */
+type Step = MigrationResult | "row-changed";
+
 const moveOne = async (
   tx: Transaction,
   repositoryId: string,
   { direction, apply, move }: Required<MigrationOptions>,
-): Promise<MigrationResult> => {
-  // The row first, held until the new location is recorded: a rename, transfer
-  // or deletion of this repository waits, then sees where the storage went.
-  // The owner is read after, so a transfer that just committed is seen whole
+): Promise<Step> => {
+  // The row first, held until this transaction ends. A deletion waits for it,
+  // and so do a rename and a transfer, which read `storage_key` again once they
+  // hold the row. The owner is read after, so a transfer that just committed is
+  // seen whole
   const lock = tx
     .select({
       slug: repositoryTable.slug,
@@ -141,23 +156,43 @@ const moveOne = async (
     from: pathOf(from),
     to: pathOf(to),
   };
-
-  const recorded = repository.storageKey !== null;
-  if (recorded === (direction === "to-id")) {
-    // Nothing to move, whatever is at the other path is not this repository's.
-    // Only check that the storage is where the row says
-    const found = await move(from, to, { dryRun: true });
-    const there = found === "already-moved" || found === "both-exist";
-    return { ...result, outcome: there ? "done" : "storage-missing" };
-  }
-
-  const outcome = await move(from, to, { dryRun: !apply });
-  if (apply && (outcome === "moved" || outcome === "already-moved")) {
-    await tx
+  const recordAt = (storageKey: string | null) =>
+    tx
       .update(repositoryTable)
-      .set({ storageKey: direction === "to-id" ? repositoryId : null })
+      .set({ storageKey })
       .where(eq(repositoryTable.id, repositoryId));
+  const keyed = repository.storageKey !== null;
+
+  if (direction === "to-id") {
+    if (keyed) {
+      // Nothing to move, whatever is at the owner path is not this
+      // repository's. Only check that the storage is where the row says
+      const found = await move(from, to, { dryRun: true });
+      const there = found === "already-moved" || found === "both-exist";
+      return { ...result, outcome: there ? "done" : "storage-missing" };
+    }
+    const outcome = await move(from, to, { dryRun: !apply });
+    if (apply && (outcome === "moved" || outcome === "already-moved"))
+      await recordAt(repositoryId);
+    return { ...result, outcome };
   }
+
+  const found = await move(from, to, { dryRun: true });
+  if (keyed) {
+    if (found === "already-moved") return { ...result, outcome: "not-adopted" };
+    if (!apply || found !== "moved") return { ...result, outcome: found };
+    await recordAt(null);
+    return "row-changed";
+  }
+  // The row says the owner path. Storage only under the id is a move, in either
+  // direction, that stopped half way
+  if (found === "already-moved") return { ...result, outcome: "done" };
+  if (found === "source-missing")
+    return { ...result, outcome: "storage-missing" };
+  if (!apply || found !== "moved") return { ...result, outcome: found };
+  const outcome = await move(from, to, { dryRun: false });
+  // Still in use: say where it is, so it is served until the next try
+  if (outcome === "busy") await recordAt(repositoryId);
   return { ...result, outcome };
 };
 
@@ -193,14 +228,18 @@ export const migrateStorage = async (
       if (attempt > 1) await Bun.sleep(settings.retryDelayMs);
       try {
         // Raises rather than skip a repository row security would hide
-        result = await inDeletionTransaction(db, (tx) =>
-          moveOne(tx, id, settings),
-        );
+        const step = () =>
+          inDeletionTransaction(db, (tx) => moveOne(tx, id, settings));
+        let next = await step();
+        if (next === "row-changed") next = await step();
+        // Only when something else set the row back in between
+        if (next === "row-changed") throw new Error("the row keeps changing");
+        result = next;
       } catch (err) {
         if (describeFailure(err).status === GRPC_UNIMPLEMENTED)
           throw new StorageMoveUnsupportedError();
-        // The storage may have moved without its row saying so. Trying again
-        // finds it at the target and records it
+        // The storage may have moved without its row saying so, or the other
+        // way around. Trying again finds that and finishes it
         result = {
           repositoryId: id,
           clonePath: "",
