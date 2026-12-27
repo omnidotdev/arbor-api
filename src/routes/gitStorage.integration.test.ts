@@ -671,6 +671,52 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
       ).rejects.toThrow();
     });
 
+    test("a person changes their profile, and nothing else about their account", async () => {
+      const person = await h.createUser();
+      const update = (patch: Record<string, unknown>) =>
+        h.graphql(
+          person,
+          /* GraphQL */ `
+            mutation ($input: UpdateUserInput!) {
+              updateUser(input: $input) {
+                user {
+                  rowId
+                }
+              }
+            }
+          `,
+          { input: { rowId: person.id, patch } },
+        );
+      const row = async () => {
+        const [found] = await h.db
+          .select()
+          .from(schema.userTable)
+          .where(eq(schema.userTable.id, person.id));
+        return found!;
+      };
+      const before = await row();
+
+      const moment = "2001-01-01T00:00:00.000Z";
+      for (const patch of [
+        { createdAt: moment },
+        { updatedAt: moment },
+        { rowId: crypto.randomUUID() },
+        { identityProviderId: "someone-else" },
+        { email: "someone-else@example.com" },
+        { username: "someone-else" },
+      ])
+        await expect(update({ bio: "x", ...patch })).rejects.toThrow(
+          /is not defined by type/,
+        );
+      expect(await row()).toEqual(before);
+
+      await update({ bio: "Hello" });
+      expect(await row()).toMatchObject({
+        bio: "Hello",
+        createdAt: before.createdAt,
+      });
+    });
+
     test("where a repository is stored is not in the API", async () => {
       const repository = await h.createRepository({ owner, keyed: true });
       const refused = h.graphql(

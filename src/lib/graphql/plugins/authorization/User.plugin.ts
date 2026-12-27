@@ -5,9 +5,29 @@ import { wrapPlans } from "postgraphile/utils";
 import type { PlanWrapperFn } from "postgraphile/utils";
 import type { MutationScope } from "./types";
 
-/** Whether an update patch names the username, which no patch may change */
-export const userPatchChangesUsername = (patch: unknown): boolean =>
-  !!patch && typeof patch === "object" && "username" in patch;
+/**
+ * The columns only the server writes: who the account is, and when it was
+ * created and changed
+ */
+const SERVER_OWNED_COLUMNS = [
+  "rowId",
+  "id",
+  "identityProviderId",
+  "username",
+  "email",
+  "createdAt",
+  "updatedAt",
+];
+
+/** Whether an update patch names a column that only the server writes */
+export const userPatchChangesServerColumn = EXPORTABLE(
+  (SERVER_OWNED_COLUMNS) =>
+    (patch: unknown): boolean =>
+      !!patch &&
+      typeof patch === "object" &&
+      SERVER_OWNED_COLUMNS.some((column) => column in patch),
+  [SERVER_OWNED_COLUMNS],
+);
 
 /**
  * Validate user permissions.
@@ -26,7 +46,7 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
       sideEffect,
       propName,
       scope,
-      userPatchChangesUsername,
+      userPatchChangesServerColumn,
     ): PlanWrapperFn =>
       (plan, _, fieldArgs) => {
         const $input = fieldArgs.getRaw(["input", propName]);
@@ -41,10 +61,10 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
           async ([input, patch, observer]) => {
             if (!observer) throw new Error("Unauthorized");
 
-            // The username is the owner segment of every storage path and comes
-            // only from identity provider claims. The schema hides it from
-            // UserPatch (SmartTag.plugin.ts); this is the backstop
-            if (userPatchChangesUsername(patch)) {
+            // These come only from identity provider claims and the server. The
+            // schema hides them from UserPatch (SmartTag.plugin.ts); this is
+            // the backstop
+            if (userPatchChangesServerColumn(patch)) {
               throw new Error("Unauthorized");
             }
 
@@ -64,7 +84,14 @@ const validatePermissions = (propName: string, scope: MutationScope) =>
 
         return plan();
       },
-    [constant, context, sideEffect, propName, scope, userPatchChangesUsername],
+    [
+      constant,
+      context,
+      sideEffect,
+      propName,
+      scope,
+      userPatchChangesServerColumn,
+    ],
   );
 
 /**
