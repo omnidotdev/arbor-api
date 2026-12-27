@@ -1,5 +1,4 @@
 import { organizationRepositoryCreateDenial } from "lib/auth/organizationRoles";
-import { organizationTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
 import { repositoryService } from "lib/git";
 import {
@@ -8,8 +7,12 @@ import {
 } from "lib/graphql/plugins/authorization/constants";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
 import { moveRepositoryInto, targetStorageFits } from "./moveRepository";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  ensureOrganization,
+  isOrganizationPurged,
+} from "./purgedOrganization";
 
-import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { dbPool } from "lib/db/db";
 import type { SelectUser } from "lib/db/schema";
@@ -100,31 +103,6 @@ const failure = (error: string): TransferWorkspaceRepositoryResult => ({
   error,
 });
 
-/** Find or create the Arbor organization row for a workspace claim */
-export const ensureOrganization = async (
-  db: typeof dbPool,
-  claim: OrganizationClaim,
-): Promise<{ id: string; slug: string | null }> => {
-  const [created] = await db
-    .insert(organizationTable)
-    .values({
-      idpOrganizationId: claim.id,
-      name: claim.name,
-      slug: claim.slug,
-      isPersonal: claim.type === "personal",
-    })
-    .onConflictDoNothing({ target: organizationTable.idpOrganizationId })
-    .returning({ id: organizationTable.id, slug: organizationTable.slug });
-  if (created) return created;
-
-  const existing = await db.query.organizationTable.findFirst({
-    where: (table, { eq: eqOp }) => eqOp(table.idpOrganizationId, claim.id),
-    columns: { id: true, slug: true },
-  });
-  if (!existing) throw new Error("organization row missing after create");
-  return existing;
-};
-
 /** Whether the product's grant on a repository lets it manage it */
 const managedByProduct = (
   collaborators: Array<{ permission: string }>,
@@ -184,6 +162,9 @@ export const transferWorkspaceRepository = async ({
     columns: { id: true },
   });
   if (!source) return failure("Repository not found");
+  // A workspace deleted for good is no target, previewed or not
+  if (await isOrganizationPurged(db, toClaim.id))
+    return failure(WORKSPACE_GONE_MESSAGE);
   const target = input.dryRun
     ? ((await db.query.organizationTable.findFirst({
         where: (table, { eq: eqOp }) =>
@@ -191,6 +172,7 @@ export const transferWorkspaceRepository = async ({
         columns: { id: true, slug: true },
       })) ?? null)
     : await ensureOrganization(db, toClaim);
+  if (!input.dryRun && !target) return failure(WORKSPACE_GONE_MESSAGE);
   const targetSlug = target?.slug ?? toClaim.slug ?? null;
 
   // Resume: already moved

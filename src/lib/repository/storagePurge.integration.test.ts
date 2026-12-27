@@ -14,6 +14,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
 
 import * as schema from "lib/db/schema";
+import { purgeRepositoryFromIndex } from "lib/search/indexing";
 import {
   STUCK_PURGE_ATTEMPTS,
   purgeDeletedRepository,
@@ -194,6 +195,42 @@ describe.skipIf(!DATABASE_URL)("storage purges", () => {
       attempts: STUCK_PURGE_ATTEMPTS,
     });
     expect(lines[0]).not.toContain("secret detail");
+  });
+
+  test("search entries that cannot be removed are retried until they are", async () => {
+    const id = crypto.randomUUID();
+    await recordStoragePurge(db, id);
+    // Search as it answers: first down, then only for pull requests, then up
+    const removed: [string, unknown][] = [];
+    let failing: string[] = ["arbor_repositories", "arbor_issues"];
+    const remove = async (index: string, what: unknown) => {
+      if (failing.includes(index)) throw new Error("search unavailable");
+      removed.push([index, what]);
+    };
+    const purgeSearch = (it: string) =>
+      purgeRepositoryFromIndex(it, {
+        deleteDocuments: remove,
+        index: (name) => ({ deleteDocuments: (what) => remove(name, what) }),
+      });
+    const storage = async () => {};
+
+    await purgeDeletedRepository(db, id, storage, purgeSearch);
+    expect(await records()).toMatchObject([{ repositoryId: id, attempts: 1 }]);
+
+    failing = ["arbor_issues"];
+    await age("1 day");
+    expect(await sweepStoragePurges(db, storage, purgeSearch)).toBe(0);
+    expect(await records()).toMatchObject([{ repositoryId: id, attempts: 2 }]);
+
+    failing = [];
+    removed.length = 0;
+    await age("1 day");
+    expect(await sweepStoragePurges(db, storage, purgeSearch)).toBe(1);
+    expect(removed).toEqual([
+      ["arbor_repositories", [id]],
+      ["arbor_issues", { filter: `repo_id = "${id}"` }],
+    ]);
+    expect(await records()).toEqual([]);
   });
 
   test("two sweeps at once never work on the same record", async () => {

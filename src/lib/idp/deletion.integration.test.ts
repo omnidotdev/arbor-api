@@ -15,6 +15,8 @@ import {
   resolveUserFromPatOrThrow,
 } from "lib/auth/personalAccessToken";
 import { resolveUserFromToken } from "lib/auth/resolveUserFromToken";
+import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
+import { UNRESTRICTED_SCOPE } from "lib/auth/tokenScope";
 import * as schema from "lib/db/schema";
 import {
   canReadRepository,
@@ -22,13 +24,23 @@ import {
   resolveRepositorySummary,
 } from "lib/git/gitAccess";
 import { createRepository } from "lib/repository/createRepository";
+import { createWorkspaceRepository } from "lib/repository/createWorkspaceRepository";
 import { NAME_UNAVAILABLE_MESSAGE } from "lib/repository/formerPath";
+import {
+  WORKSPACE_GONE_MESSAGE,
+  ensureOrganization,
+} from "lib/repository/purgedOrganization";
+import { transferRepository } from "lib/repository/transferRepository";
+import { transferWorkspaceRepository } from "lib/repository/transferWorkspaceRepository";
 import {
   DELETED_USER_NAME,
   deleteUserByIdentity,
-  markWorkspaceDeleted,
+  deleteWorkspace,
   sweepDeletedAccounts,
+  sweepPurgedWorkspaces,
 } from "./deletion";
+
+import type { OrganizationClaim } from "@omnidotdev/providers";
 
 /**
  * Account deletion against a real, migrated Postgres: a deleted member's
@@ -48,6 +60,11 @@ const pool = DATABASE_URL
 const db = (
   pool ? drizzle({ client: pool, schema, casing: "snake_case" }) : null
 ) as Parameters<typeof deleteUserByIdentity>[0];
+
+/** Identity of a first-party product that may act for members */
+const SERVICE_USER_IDENTITY = FIRST_PARTY_SERVICE_USERS.find(
+  (user) => user.actsForMembers,
+)?.identityProviderId as string;
 
 const suffix = () => randomUUID().slice(0, 8);
 
@@ -367,15 +384,12 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       ).toMatchObject({ anonymized: true, workspaceRepositoriesKept: 1 });
       expect(await countRows("repository", "id", repository.id)).toBe(1);
 
-      const marked = await markWorkspaceDeleted(
-        db,
-        own.idpOrganizationId,
-        now(),
-      );
+      const removed = await deleteWorkspace(db, own.idpOrganizationId);
 
-      expect(marked).toMatchObject({
-        deletedAccountRepositoriesRemoved: 1,
-        deletedAccountsRemoved: 1,
+      expect(removed).toEqual({
+        deleted: 1,
+        repositoriesDeleted: 1,
+        accountsRemoved: 1,
       });
       expect(await countRows("repository", "id", repository.id)).toBe(0);
       expect(await countRows("project", "id", project.id)).toBe(0);
@@ -386,39 +400,39 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       expect(await findUser(member.id)).toBeUndefined();
 
       // Second deliveries of either change nothing
-      expect(
-        await markWorkspaceDeleted(db, own.idpOrganizationId, now()),
-      ).toMatchObject({
-        deletedAccountRepositoriesRemoved: 0,
-        deletedAccountsRemoved: 0,
+      expect(await deleteWorkspace(db, own.idpOrganizationId)).toEqual({
+        deleted: 0,
+        repositoriesDeleted: 0,
+        accountsRemoved: 0,
       });
       expect(
         await deleteUserByIdentity(db, member.identityProviderId),
       ).toMatchObject({ deleted: 0 });
     });
 
-    test("workspace first, then account: the content goes with the account", async () => {
+    test("workspace first, then account: the content goes with the workspace", async () => {
       const member = await insertUser();
       const own = await personalWorkspace(member.id);
       const repository = await insertRepository(member.id, own.id);
-      // Another person's work in it is not the account's to take
+      // Everything in the workspace goes with it, whoever made it
       const collaborator = await insertUser();
       const theirs = await insertRepository(collaborator.id, own.id);
 
-      await markWorkspaceDeleted(db, own.idpOrganizationId, now());
+      await deleteWorkspace(db, own.idpOrganizationId);
       const result = await deleteUserByIdentity(db, member.identityProviderId);
 
       expect(result).toMatchObject({
         deleted: 1,
         anonymized: false,
-        repositoriesDeleted: 1,
+        repositoriesDeleted: 0,
       });
       expect(await findUser(member.id)).toBeUndefined();
+      expect(await findUser(collaborator.id)).toEqual(collaborator);
       expect(await countRows("repository", "id", repository.id)).toBe(0);
       expect(await anonymousCanRead(member.username, repository.slug)).toBe(
         false,
       );
-      expect(await countRows("repository", "id", theirs.id)).toBe(1);
+      expect(await countRows("repository", "id", theirs.id)).toBe(0);
       expect(
         await deleteUserByIdentity(db, member.identityProviderId),
       ).toMatchObject({ deleted: 0 });
@@ -433,13 +447,9 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       const pullRequest = await openPullRequest(friends.id, member.id);
 
       await deleteUserByIdentity(db, member.identityProviderId);
-      const marked = await markWorkspaceDeleted(
-        db,
-        own.idpOrganizationId,
-        now(),
-      );
+      const removed = await deleteWorkspace(db, own.idpOrganizationId);
 
-      expect(marked.deletedAccountsRemoved).toBe(0);
+      expect(removed.accountsRemoved).toBe(0);
       expect((await findUser(member.id))?.name).toBe(DELETED_USER_NAME);
       expect(await countRows("pull_request", "id", pullRequest.id)).toBe(1);
     });
@@ -458,8 +468,7 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
           // Alternate which event leads
           const account = () =>
             deleteUserByIdentity(db, member.identityProviderId);
-          const workspace = () =>
-            markWorkspaceDeleted(db, own.idpOrganizationId, now());
+          const workspace = () => deleteWorkspace(db, own.idpOrganizationId);
           const later = <T>(start: () => Promise<T>) =>
             Bun.sleep(offset).then(start);
           await (run % 2 === 0
@@ -516,7 +525,7 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     expect(await recorded(all)).toEqual([...own].sort());
 
     // The workspace's own deletion removes what was kept for it
-    await markWorkspaceDeleted(db, team.idpOrganizationId, now());
+    await deleteWorkspace(db, team.idpOrganizationId);
     expect(await recorded(all)).toEqual([...all].sort());
   });
 
@@ -1039,6 +1048,319 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     });
   });
 
+  describe("workspace deletion", () => {
+    const claimFor = (id: string): OrganizationClaim => ({
+      id,
+      name: "Gone",
+      slug: "gone",
+      type: "team",
+      roles: ["owner"],
+      teams: [],
+    });
+    const rowsFor = (idpOrganizationId: string) =>
+      countRows("organization", "idp_organization_id", idpOrganizationId);
+
+    test("deletes everything in the workspace, and nothing outside it", async () => {
+      const member = await insertUser();
+      const outsider = await insertUser();
+      const gone = await insertOrganization();
+      const kept = await insertOrganization();
+      const repository = await insertRepository(member.id, gone.id);
+      const second = await insertRepository(outsider.id, gone.id);
+      const elsewhere = await insertRepository(member.id, kept.id);
+      const personal = await insertRepository(member.id, null);
+
+      const [pullRequest] = await db
+        .insert(schema.pullRequestTable)
+        .values({
+          number: 1,
+          repositoryId: repository.id,
+          authorId: outsider.id,
+          title: "Change",
+          sourceBranch: "feature",
+          targetBranch: "master",
+        })
+        .returning();
+      await db.insert(schema.pullRequestCommentTable).values({
+        pullRequestId: pullRequest?.id as string,
+        authorId: outsider.id,
+        body: "Looks good",
+      });
+      await db.insert(schema.repositoryCollaboratorTable).values({
+        repositoryId: repository.id,
+        userId: outsider.id,
+      });
+      await db.insert(schema.productRepositoryGrantTable).values({
+        repositoryId: repository.id,
+        serviceUserId: outsider.id,
+        refPatterns: ["refs/heads/product/*"],
+      });
+      await db.insert(schema.organizationMemberTable).values([
+        { userId: member.id, organizationId: gone.id, roles: ["owner"] },
+        { userId: member.id, organizationId: kept.id, roles: ["owner"] },
+      ]);
+      const [agent] = await db
+        .insert(schema.agentTable)
+        .values({
+          ownerId: member.id,
+          organizationId: gone.id,
+          name: "Agent",
+          slug: `agent-${suffix()}`,
+        })
+        .returning();
+      const project = await insertProject(member.id, gone.id);
+      const [topic] = await db
+        .insert(schema.topicTable)
+        .values({ ownerId: member.id, organizationId: gone.id, title: "Topic" })
+        .returning();
+      const [token] = await db
+        .insert(schema.personalAccessTokenTable)
+        .values({
+          userId: member.id,
+          name: "Build read",
+          tokenHash: randomUUID(),
+          tokenPrefix: "arb_",
+          permission: "read",
+          boundOrganizationId: gone.id,
+        })
+        .returning();
+      await db.insert(schema.repositoryRedirectTable).values({
+        ownerUsername: member.username,
+        slug: `old-${suffix()}`,
+        organizationId: gone.id,
+        repositoryId: repository.id,
+      });
+
+      expect(await deleteWorkspace(db, gone.idpOrganizationId)).toEqual({
+        deleted: 1,
+        repositoriesDeleted: 2,
+        accountsRemoved: 0,
+      });
+
+      for (const [table, column, id] of [
+        ["organization", "id", gone.id],
+        ["repository", "organization_id", gone.id],
+        ["repository", "id", second.id],
+        ["pull_request", "id", pullRequest?.id],
+        ["pull_request_comment", "pull_request_id", pullRequest?.id],
+        ["repository_collaborator", "repository_id", repository.id],
+        ["product_repository_grant", "repository_id", repository.id],
+        ["repository_redirect", "repository_id", repository.id],
+        ["organization_member", "organization_id", gone.id],
+        ["agent", "id", agent?.id],
+        ["project", "id", project.id],
+        ["topic", "id", topic?.id],
+        ["personal_access_token", "id", token?.id],
+      ] as const)
+        expect({
+          table,
+          rows: await countRows(table, column, id as string),
+        }).toEqual({ table, rows: 0 });
+
+      for (const [table, id, rows] of [
+        ["repository_storage_task", repository.id, 1],
+        ["repository_storage_task", second.id, 1],
+        ["repository_storage_task", elsewhere.id, 0],
+      ] as const)
+        expect(await countRows(table, "repository_id", id)).toBe(rows);
+      expect(await countRows("repository", "id", elsewhere.id)).toBe(1);
+      expect(await countRows("repository", "id", personal.id)).toBe(1);
+      expect(
+        await countRows("organization_member", "organization_id", kept.id),
+      ).toBe(1);
+      expect(await findUser(member.id)).toEqual(member);
+      expect(await findUser(outsider.id)).toEqual(outsider);
+    });
+
+    test("no claim made before it brings the workspace back", async () => {
+      const member = await insertUser();
+      const gone = await insertOrganization();
+      const live = await insertOrganization();
+      const repository = await insertRepository(member.id, live.id);
+      await deleteWorkspace(db, gone.idpOrganizationId);
+      const claims = [
+        claimFor(gone.idpOrganizationId),
+        claimFor(live.idpOrganizationId),
+      ];
+      const product = {
+        id: member.id,
+        identityProviderId: SERVICE_USER_IDENTITY,
+      };
+      const resolveMember = async () =>
+        ({
+          user: member,
+          organizations: claims,
+          claimsSource: "identity",
+          scope: UNRESTRICTED_SCOPE,
+        }) as const;
+
+      const errors = [
+        (
+          await createWorkspaceRepository({
+            observer: product,
+            memberToken: "t",
+            input: {
+              idpOrganizationId: gone.idpOrganizationId,
+              name: "site",
+              slug: "site",
+            },
+            db,
+            resolveMember,
+          })
+        ).error,
+      ];
+      for (const dryRun of [true, false]) {
+        errors.push(
+          (
+            await transferRepository({
+              observer: member,
+              organizations: claims,
+              claimsSource: "identity",
+              input: {
+                rowId: repository.id,
+                toIdpOrganizationId: gone.idpOrganizationId,
+                dryRun,
+              },
+              db,
+            })
+          ).error,
+          (
+            await transferWorkspaceRepository({
+              observer: product,
+              memberToken: "t",
+              input: {
+                fromIdpOrganizationId: live.idpOrganizationId,
+                toIdpOrganizationId: gone.idpOrganizationId,
+                slug: repository.slug,
+                dryRun,
+              },
+              db,
+              resolveMember,
+            })
+          ).error,
+        );
+      }
+
+      expect(errors).toEqual(errors.map(() => WORKSPACE_GONE_MESSAGE));
+      expect(await rowsFor(gone.idpOrganizationId)).toBe(0);
+      expect(await countRows("repository", "organization_id", live.id)).toBe(1);
+    });
+
+    test("a creation the deletion ran past is refused, and its row goes at the next sweep", async () => {
+      const gone = await insertOrganization();
+      const claim = claimFor(gone.idpOrganizationId);
+      await db
+        .delete(schema.organizationTable)
+        .where(eq(schema.organizationTable.id, gone.id));
+
+      // The deletion runs whole just before the row is written
+      let deleted = false;
+      const racing = new Proxy(db, {
+        get(target, key, receiver) {
+          if (key !== "insert") return Reflect.get(target, key, receiver);
+          return (table: typeof schema.organizationTable) => ({
+            values: (values: typeof table.$inferInsert) => ({
+              onConflictDoNothing: () => ({
+                returning: async () => {
+                  await deleteWorkspace(db, claim.id);
+                  deleted = true;
+                  return db.insert(table).values(values).returning();
+                },
+              }),
+            }),
+          });
+        },
+      });
+      expect(await ensureOrganization(racing, claim)).toBeNull();
+      expect(deleted).toBe(true);
+      expect(await rowsFor(claim.id)).toBe(1);
+
+      expect(await sweepPurgedWorkspaces(db)).toBeGreaterThanOrEqual(1);
+      expect(await rowsFor(claim.id)).toBe(0);
+    });
+
+    test("a deletion that failed is finished by the sweep, and reported once it stays stuck", async () => {
+      const member = await insertUser();
+      const stuck = await insertOrganization();
+      const next = await insertOrganization();
+      const live = await insertOrganization();
+      const repository = await insertRepository(member.id, stuck.id);
+      const name = `refuse_${suffix()}`;
+      await db.execute(
+        sql.raw(`create function ${name}() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+          create trigger ${name} before delete on organization for each row when (old.id = '${stuck.id}') execute function ${name}()`),
+      );
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      const reports = () =>
+        error.mock.calls
+          .map(([line]) => String(line))
+          .filter((line) => line.includes("workspace_purge_stuck"))
+          .map((line) => JSON.parse(line));
+
+      try {
+        await expect(
+          deleteWorkspace(db, stuck.idpOrganizationId),
+        ).rejects.toThrow();
+        // Whole or not at all: nothing went, and nothing is recorded to go
+        expect(await countRows("repository", "id", repository.id)).toBe(1);
+        expect(
+          await countRows(
+            "repository_storage_task",
+            "repository_id",
+            repository.id,
+          ),
+        ).toBe(0);
+
+        // It holds up no other workspace, and is not reported at first
+        await db
+          .insert(schema.purgedOrganizationTable)
+          .values({ idpOrganizationId: next.idpOrganizationId });
+        await sweepPurgedWorkspaces(db);
+        expect(await rowsFor(next.idpOrganizationId)).toBe(0);
+        expect(await rowsFor(stuck.idpOrganizationId)).toBe(1);
+        expect(reports()).toEqual([]);
+
+        const purgedAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+        await db
+          .update(schema.purgedOrganizationTable)
+          .set({ purgedAt: purgedAt.toISOString() })
+          .where(
+            eq(
+              schema.purgedOrganizationTable.idpOrganizationId,
+              stuck.idpOrganizationId,
+            ),
+          );
+        await sweepPurgedWorkspaces(db);
+        expect(reports()).toMatchObject([
+          {
+            type: "workspace_purge_stuck",
+            organizationId: stuck.idpOrganizationId,
+          },
+        ]);
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+        await db.execute(
+          sql.raw(
+            `drop trigger ${name} on organization; drop function ${name}()`,
+          ),
+        );
+      }
+
+      await sweepPurgedWorkspaces(db);
+      expect(await rowsFor(stuck.idpOrganizationId)).toBe(0);
+      expect(await rowsFor(live.idpOrganizationId)).toBe(1);
+      expect(
+        await countRows(
+          "repository_storage_task",
+          "repository_id",
+          repository.id,
+        ),
+      ).toBe(1);
+    });
+  });
+
   test("a new account whose handle is taken signs in under a suffix that stays", async () => {
     const holder = await insertUser();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
@@ -1078,7 +1400,7 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     expect((await findUser(member.id))?.username).toBe(member.username);
   });
 
-  test("a client cannot delete an account through GraphQL", async () => {
+  test("a client cannot delete an account, or register a deleted workspace, through GraphQL", async () => {
     const member = await insertUser();
     const team = await insertOrganization();
     const repository = await insertRepository(member.id, team.id);
@@ -1093,23 +1415,44 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       ...graphilePreset,
       pgServices: [makePgService({ pool: pool as Pool })],
     });
-    const result = (await grafast({
-      schema: graphqlSchema,
-      source:
-        "mutation ($id: UUID!) { deleteUser(input: { rowId: $id }) { clientMutationId } }",
-      variableValues: { id: member.id },
-      contextValue: {
-        withPgClient: createWithPgClient({ pool: pool as Pool }),
-        pgSettings: null,
-        db,
-        observer: member,
-        organizations: [],
-      },
-    })) as { errors?: ReadonlyArray<{ message: string }> };
+    const mutate = async (
+      source: string,
+      variableValues: Record<string, unknown>,
+      organizations: unknown[] = [],
+    ) =>
+      (await grafast({
+        schema: graphqlSchema,
+        source,
+        variableValues,
+        contextValue: {
+          withPgClient: createWithPgClient({ pool: pool as Pool }),
+          pgSettings: null,
+          db,
+          observer: member,
+          organizations,
+        },
+      })) as { errors?: ReadonlyArray<{ message: string }> };
+    const result = await mutate(
+      "mutation ($id: UUID!) { deleteUser(input: { rowId: $id }) { clientMutationId } }",
+      { id: member.id },
+    );
 
     expect(result.errors?.length).toBeGreaterThan(0);
     expect(await findUser(member.id)).toEqual(member);
     expect(await countRows("repository", "id", repository.id)).toBe(1);
+
+    // A claim from before the workspace was deleted
+    const gone = `idp-org-${suffix()}`;
+    await deleteWorkspace(db, gone);
+    const registered = await mutate(
+      "mutation ($id: String!) { createOrganization(input: { organization: { idpOrganizationId: $id } }) { clientMutationId } }",
+      { id: gone },
+      [{ id: gone, type: "team", roles: ["owner"] }],
+    );
+    expect(registered.errors?.[0]?.message).toBe(WORKSPACE_GONE_MESSAGE);
+    expect(await countRows("organization", "idp_organization_id", gone)).toBe(
+      0,
+    );
   }, 60_000);
 
   describe("under forced row-level security", () => {

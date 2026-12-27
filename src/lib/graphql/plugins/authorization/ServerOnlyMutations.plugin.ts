@@ -18,6 +18,8 @@ import { denyMutation } from "./guardMutation";
  * - Accounts are deleted only through the identity service (`user.deleted`),
  *   which keeps what workspaces and other people still have; a row delete
  *   would cascade it away
+ * - Workspaces are deleted only through the identity service as well
+ *   (`organization.deleted`), which removes their storage and search entries
  */
 const ServerOnlyMutationsPlugin = wrapPlans({
   Mutation: {
@@ -32,6 +34,7 @@ const ServerOnlyMutationsPlugin = wrapPlans({
     deleteTesterApplication: denyMutation,
     createPullRequest: denyMutation,
     deleteUser: denyMutation,
+    deleteOrganization: denyMutation,
   },
 });
 

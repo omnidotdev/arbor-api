@@ -6,8 +6,8 @@ import { organizationTable } from "lib/db/schema";
 /**
  * Who may change an organization through the GraphQL API.
  *
- * Updating an organization takes an admin of its workspace, deleting it takes
- * an owner. Warden decides: Gatekeeper writes every workspace role there as an
+ * Updating an organization takes an admin of its workspace. Nobody deletes one
+ * here: that follows the identity provider (lib/idp/deletion). Warden decides: Gatekeeper writes every workspace role there as an
  * owner, admin, or member tuple on `organization:<identity-provider id>`, and
  * an owner also holds admin. Only when Warden is not configured (local
  * development; a deployed Arbor refuses to boot without it) do the caller's
@@ -16,9 +16,6 @@ import { organizationTable } from "lib/db/schema";
  * Every refusal looks the same, whether the organization is missing, deleted,
  * or forbidden, so a refusal never reveals that another workspace exists
  */
-
-/** What a caller is doing to an organization */
-export type OrganizationChange = "update" | "delete";
 
 /** The organization a decision needs, null when no row has the id */
 interface OrganizationRecord {
@@ -48,27 +45,20 @@ interface MayChangeOrganizationArgs {
   organizations: ReadonlyArray<{ id: string; roles: string[] }>;
   /** Arbor's row id for the organization */
   organizationId: string;
-  change: OrganizationChange;
   /** Request-scoped Warden answers */
   authzCache?: Map<string, boolean>;
   /** Injectable Warden check, defaults to the configured one */
   check?: typeof checkPermission;
 }
 
-/** The Warden relation each change requires */
-const REQUIRED_RELATION: Record<OrganizationChange, "admin" | "owner"> = {
-  update: "admin",
-  delete: "owner",
-};
+/** The Warden relation an update requires */
+const REQUIRED_RELATION = "admin";
 
-/** The claim roles that satisfy each change when Warden is not configured */
-const CLAIM_ROLES: Record<OrganizationChange, readonly string[]> = {
-  update: ["owner", "admin"],
-  delete: ["owner"],
-};
+/** The claim roles that satisfy it when Warden is not configured */
+const CLAIM_ROLES: readonly string[] = ["owner", "admin"];
 
 /**
- * Whether the caller may update or delete an organization.
+ * Whether the caller may update an organization.
  *
  * Asks Warden about the caller's identity-provider id (the Gatekeeper `sub`).
  * A Warden failure refuses (fail closed) and is logged server-side only
@@ -78,7 +68,6 @@ export const mayChangeOrganization = async ({
   observer,
   organizations,
   organizationId,
-  change,
   authzCache,
   check = checkPermission,
 }: MayChangeOrganizationArgs): Promise<boolean> => {
@@ -100,12 +89,11 @@ export const mayChangeOrganization = async ({
       subjectId,
       "organization",
       organization.idpOrganizationId,
-      REQUIRED_RELATION[change],
+      REQUIRED_RELATION,
       authzCache,
     );
   } catch (error) {
     console.error("[authz] workspace role check failed", {
-      change,
       error: error instanceof Error ? error.message : String(error),
     });
     return false;
@@ -117,5 +105,5 @@ export const mayChangeOrganization = async ({
     organizations.find((org) => org.id === organization.idpOrganizationId)
       ?.roles ?? [];
 
-  return roles.some((role) => CLAIM_ROLES[change].includes(role));
+  return roles.some((role) => CLAIM_ROLES.includes(role));
 };

@@ -11999,40 +11999,6 @@ input DeleteProjectInput {
   rowId: UUID!
 }
 
-"""The output of our delete `Organization` mutation."""
-type DeleteOrganizationPayload {
-  """
-  The exact same `clientMutationId` that was provided in the mutation input,
-  unchanged and unused. May be used by a client to track mutations.
-  """
-  clientMutationId: String
-
-  """The `Organization` that was deleted by this mutation."""
-  organization: Organization
-  deletedOrganizationId: ID
-
-  """
-  Our root query field type. Allows us to run any query from our mutation payload.
-  """
-  query: Query
-
-  """An edge for our `Organization`. May be used by Relay 1."""
-  organizationEdge(
-    """The method to use when ordering `Organization`."""
-    orderBy: [OrganizationOrderBy!]! = [PRIMARY_KEY_ASC]
-  ): OrganizationEdge
-}
-
-"""All input for the `deleteOrganization` mutation."""
-input DeleteOrganizationInput {
-  """
-  An arbitrary string value with no semantic meaning. Will be included in the
-  payload verbatim. May be used to track mutations by the client.
-  """
-  clientMutationId: String
-  rowId: UUID!
-}
-
 """The output of our delete `Repository` mutation."""
 type DeleteRepositoryPayload {
   """
@@ -14673,14 +14639,6 @@ type Mutation {
     """
     input: DeleteProjectInput!
   ): DeleteProjectPayload
-
-  """Deletes a single `Organization` using a unique key."""
-  deleteOrganization(
-    """
-    The exclusive input argument for this mutation. An object type, make sure to see documentation for this object’s fields.
-    """
-    input: DeleteOrganizationInput!
-  ): DeleteOrganizationPayload
 
   """Deletes a single `Repository` using a unique key."""
   deleteRepository(

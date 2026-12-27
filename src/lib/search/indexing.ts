@@ -89,6 +89,31 @@ export async function deleteRepositoryFromIndex(
   }
 }
 
+/** The part of the search client a purge needs */
+interface PurgeClient {
+  deleteDocuments(index: string, ids: string[]): Promise<unknown>;
+  index(name: string): {
+    deleteDocuments(params: { filter: string }): Promise<unknown>;
+  };
+}
+
+/**
+ * Remove everything search holds of a deleted repository: its own entry and
+ * its pull requests'. Unlike the calls above it throws when search does not
+ * accept the removal, so the caller retries it. Safe to repeat
+ */
+export async function purgeRepositoryFromIndex(
+  repositoryId: string,
+  client: PurgeClient | null = search,
+): Promise<void> {
+  if (!client) return;
+
+  await client.deleteDocuments(arborIndexes.repositories.name, [repositoryId]);
+  await client
+    .index(arborIndexes.issues.name)
+    .deleteDocuments({ filter: `repo_id = "${repositoryId}"` });
+}
+
 /**
  * Index a pull request as an issue document.
  */
