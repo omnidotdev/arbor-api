@@ -141,7 +141,7 @@ export const startGitStorageHarness = async ({
   };
 
   /** Boot an API process against the shared database and storage */
-  const startApi = async (dir: string) => {
+  const startApi = async (dir: string, env: Record<string, string> = {}) => {
     const [port, internalPort] = [await freePort(), await freePort()];
     const child = spawn("bun", ["run", "src/server.ts"], {
       cwd: dir,
@@ -158,6 +158,7 @@ export const startGitStorageHarness = async ({
         GRAPHILE_ENV: "development",
         AUTHZ_API_URL: "http://127.0.0.1:9",
         AUTHZ_SERVICE_KEY: "test-placeholder",
+        ...env,
       },
     });
     children.push(child);

@@ -1,6 +1,10 @@
 import { Elysia, t } from "elysia";
 
 import {
+  AUTH_UNAVAILABLE_MESSAGE,
+  AuthUnavailableError,
+} from "lib/auth/authUnavailable";
+import {
   scopeAllowsRepository,
   scopeAllowsWrite,
   scopeBoundsForRepository,
@@ -77,6 +81,47 @@ type ReadGate =
     }
   | { authorized: false; body: { error: string } };
 
+/** The caller, or `unavailable` when their credential could not be checked */
+const authenticateOrUnavailable = async (
+  request: Request,
+): Promise<AuthenticatedGitCaller | null | "unavailable"> => {
+  try {
+    return await authenticateGitRequest(request);
+  } catch (err) {
+    if (err instanceof AuthUnavailableError) return "unavailable";
+    throw err;
+  }
+};
+
+/**
+ * The same for a read. What anyone may read is served as to anyone while a
+ * credential cannot be checked, so an outage does not stop public clones
+ */
+const authenticateReader = async (
+  request: Request,
+  repository: LocatedRepository,
+): Promise<AuthenticatedGitCaller | null | "unavailable"> => {
+  const caller = await authenticateOrUnavailable(request);
+  if (caller !== "unavailable") return caller;
+  const readableAnonymously =
+    !(await isGitCallerBetaBlocked(null)) &&
+    (await canReadRepository(null, repository));
+  return readableAnonymously ? null : "unavailable";
+};
+
+/**
+ * Answer "try again" rather than a 401, on which git forgets a stored
+ * credential that may be perfectly good
+ */
+const answerUnavailable = (set: GitSet) => {
+  set.status = 503;
+  set.headers["Retry-After"] = "10";
+  return {
+    authorized: false as const,
+    body: { error: AUTH_UNAVAILABLE_MESSAGE },
+  };
+};
+
 /**
  * Gate a READ endpoint.
  *
@@ -100,11 +145,19 @@ const gateRead = async (
   const repository = await resolveRepositorySummary(owner, repo);
 
   if (!repository) {
+    // The same answer a private repository gets while a credential cannot be
+    // checked, so an outage does not say which ones exist
+    if (
+      !challenge &&
+      (await authenticateOrUnavailable(request)) === "unavailable"
+    )
+      return answerUnavailable(set);
     set.status = 404;
     return { authorized: false, body: NOT_FOUND };
   }
 
-  const caller = await authenticateGitRequest(request);
+  const caller = await authenticateReader(request, repository);
+  if (caller === "unavailable") return answerUnavailable(set);
 
   // No credentials presented and the repository is not readable anonymously
   // (private, or the closed-beta gate is active). For the git CLI (challenge)
@@ -201,7 +254,8 @@ const gateWrite = async (
     return { authorized: false, body: NOT_FOUND };
   }
 
-  const caller = await authenticateGitRequest(request);
+  const caller = await authenticateOrUnavailable(request);
+  if (caller === "unavailable") return answerUnavailable(set);
 
   if (!caller) {
     set.status = 401;

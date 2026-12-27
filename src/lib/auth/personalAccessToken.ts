@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 
+import { authUnavailable } from "lib/auth/authUnavailable";
 import {
   readOrganizationClaims,
   refreshTokenUserMemberships,
@@ -341,6 +342,7 @@ const resolveBoundTokenScope = async (
  * @param db - Database surface (defaults to the pool)
  * @param refreshMemberships - Seam for tests; defaults to the directory refresh
  * @returns The resolved user with empty org claims, or null when invalid
+ * @throws AuthUnavailableError when the token could not be looked up
  */
 export const resolveUserFromPat = async (
   token: string,
@@ -350,16 +352,11 @@ export const resolveUserFromPat = async (
   try {
     return await resolveUserFromPatOrThrow(token, db, refreshMemberships);
   } catch (err) {
-    console.error("[Auth] PAT resolution error:", err);
-    return null;
+    throw authUnavailable(err);
   }
 };
 
-/**
- * `resolveUserFromPat`, except a lookup failure (the database unreachable,
- * say) throws instead of reading as an invalid token, for a caller that must
- * answer "try again" rather than "unauthorized"
- */
+/** `resolveUserFromPat`, except a lookup failure throws as it is */
 export const resolveUserFromPatOrThrow = async (
   token: string,
   db: PatResolveDb = dbPool,

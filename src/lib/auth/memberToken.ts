@@ -1,5 +1,7 @@
+import { ACCESS_TOKEN_ERROR, AuthenticationError } from "@omnidotdev/providers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
+import { authUnavailable, isTokenRefused } from "lib/auth/authUnavailable";
 import {
   resolveUserFromToken,
   verifyRelayedMemberToken,
@@ -36,15 +38,39 @@ export const readMemberToken = (request: Request | undefined): string | null =>
 let JWKS: ReturnType<typeof createRemoteJWKSet> | null = null;
 
 /**
+ * jose error codes that mean the key set could not be read. Any other jose code
+ * is the token's own fault, and an error without one is the network's
+ */
+const KEY_SET_OUTAGE_CODES = new Set([
+  "ERR_JWKS_TIMEOUT",
+  "ERR_JWKS_INVALID",
+  "ERR_JOSE_GENERIC",
+]);
+
+/** Whether an audience check failed because nothing could be checked */
+const isKeySetOutage = (err: unknown): boolean => {
+  if (isTokenRefused(err)) return false;
+  const code = String((err as { code?: unknown } | null)?.code);
+  return !code.startsWith("ERR_J") || KEY_SET_OUTAGE_CODES.has(code);
+};
+
+/**
  * Verify a token is a Gatekeeper JWT issued to `audience`. Throws otherwise
  */
 const verifyMemberTokenAudience = async (
   token: string,
   audience: string,
 ): Promise<void> => {
-  if (!AUTH_BASE_URL) throw new Error("AUTH_BASE_URL is not configured");
+  if (!AUTH_BASE_URL)
+    throw new AuthenticationError(
+      "AUTH_BASE_URL is not configured",
+      "AUTH_CONFIG_MISSING",
+    );
   if (token.split(".").length !== 3) {
-    throw new Error("Token carries no audience");
+    throw new AuthenticationError(
+      "Token carries no audience",
+      ACCESS_TOKEN_ERROR.invalidAudience,
+    );
   }
 
   JWKS ??= createRemoteJWKSet(
@@ -62,8 +88,9 @@ interface ResolveProductMemberSeams {
 
 /**
  * Resolve the member behind a token a product relayed, enforcing the
- * product's pinned audience first. Null when the audience does not match (or
- * cannot be verified) or the token does not resolve. Fails closed
+ * product's pinned audience first. Null when the audience does not match or the
+ * token does not resolve, and throws when that could not be checked. Fails
+ * closed either way
  */
 export const resolveProductMember = async (
   observer: { identityProviderId: string } | null,
@@ -81,6 +108,7 @@ export const resolveProductMember = async (
     try {
       await verifyAudience(token, audience);
     } catch (err) {
+      if (isKeySetOutage(err)) throw authUnavailable(err);
       console.warn(
         "[Auth] Member token refused for its audience:",
         err instanceof Error ? err.message : "unknown error",

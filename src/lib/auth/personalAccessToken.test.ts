@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
+import { AuthUnavailableError } from "./authUnavailable";
 import {
   PAT_PREFIX,
   createPersonalAccessTokenRecord,
@@ -857,7 +858,12 @@ describe("resolveUserFromPatOrThrow", () => {
     await expect(
       resolveUserFromPatOrThrow(`${PAT_PREFIX}any`, db),
     ).rejects.toThrow("database unreachable");
-    // the lenient variant reads the same failure as an invalid token
-    expect(await resolveUserFromPat(`${PAT_PREFIX}any`, db)).toBeNull();
+    // An entry point gets an error it can answer "try again" to
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      resolveUserFromPat(`${PAT_PREFIX}any`, db),
+    ).rejects.toBeInstanceOf(AuthUnavailableError);
+    expect(JSON.stringify(error.mock.calls)).not.toContain("unreachable");
+    error.mockRestore();
   });
 });

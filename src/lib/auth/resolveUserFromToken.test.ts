@@ -10,6 +10,7 @@ import {
 
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 
+import { AuthUnavailableError } from "./authUnavailable";
 import { withDeletedIdentityGuard } from "./guardedDb.stub";
 import {
   createArborTokenChecks,
@@ -261,15 +262,30 @@ describe("resolveUserFromToken", () => {
       })) as unknown as typeof fetch;
 
     const error = spyOn(console, "error").mockImplementation(() => {});
-    const resolved = await resolveUserFromToken(
-      "opaque-email-conflict",
-      failing,
-      verify(),
-    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    // An answer, not an outage: "try again" would never come true
+    expect(
+      await resolveUserFromToken("opaque-email-conflict", failing, verify()),
+    ).toBeNull();
+    error.mockRestore();
+    warn.mockRestore();
+
+    expect(tries).toBe(1);
+  });
+
+  test("refuses a token no provider could have issued without checking it", async () => {
+    let checks = 0;
+    const check = async () => {
+      checks += 1;
+      throw new TypeError("Header has an invalid value");
+    };
+    const error = spyOn(console, "error").mockImplementation(() => {});
+
+    for (const token of ["pässwörd", "пароль", "密码", "two words", "a\nb"])
+      expect(await resolveUserFromToken(token, db, check)).toBeNull();
     error.mockRestore();
 
-    expect(resolved).toBeNull();
-    expect(tries).toBe(1);
+    expect(checks).toBe(0);
   });
 });
 
@@ -536,12 +552,12 @@ describe("resolveUserFromToken token policy", () => {
     expect(await resolvedId(token, checks.verify)).toBe(user.id);
   });
 
-  test("signs out a token userinfo cannot check and never verified", async () => {
+  test("says so when userinfo cannot check a token, rather than refuse it", async () => {
     const { checks } = setup("enforce", "down");
 
-    expect(
-      await resolvedId(await accessToken(ARBOR), checks.verify),
-    ).toBeNull();
+    await expect(
+      resolvedId(await accessToken(ARBOR), checks.verify),
+    ).rejects.toBeInstanceOf(AuthUnavailableError);
   });
 
   test("checks a relayed member token against the product's pinned audience", async () => {

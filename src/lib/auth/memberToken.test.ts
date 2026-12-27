@@ -1,5 +1,8 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 
+import { errors } from "jose";
+
+import { AuthUnavailableError } from "lib/auth/authUnavailable";
 import { readMemberToken, resolveProductMember } from "lib/auth/memberToken";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
@@ -32,7 +35,10 @@ describe("resolveProductMember", () => {
     expect(
       await resolveProductMember(HALCYON, "a.b.c", {
         verifyAudience: async () => {
-          throw new Error('unexpected "aud" claim value');
+          throw new errors.JWTClaimValidationFailed(
+            'unexpected "aud" claim value',
+            {},
+          );
         },
         resolveMember,
       }),
@@ -47,6 +53,25 @@ describe("resolveProductMember", () => {
     expect(
       await resolveProductMember(HALCYON, "opaque-token", { resolveMember }),
     ).toBeNull();
+    expect(resolveMember).not.toHaveBeenCalled();
+  });
+
+  test("says so when the identity provider cannot be reached, rather than refuse", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    const resolveMember = mock(async () => member);
+    for (const outage of [
+      new errors.JWKSTimeout(),
+      Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+    ])
+      await expect(
+        resolveProductMember(HALCYON, "a.b.c", {
+          verifyAudience: async () => {
+            throw outage;
+          },
+          resolveMember,
+        }),
+      ).rejects.toBeInstanceOf(AuthUnavailableError);
+    error.mockRestore();
     expect(resolveMember).not.toHaveBeenCalled();
   });
 

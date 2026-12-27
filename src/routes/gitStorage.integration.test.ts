@@ -141,6 +141,127 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
       slug: string,
     ) => (keyed ? h.idPath(repository.id) : h.legacyPath(username, slug));
 
+    test("an identity provider outage answers 'try again', and stops nothing else", async () => {
+      // Nothing listens there, so no session token can be checked
+      const base = await h.startApi(h.apiDir, {
+        AUTH_BASE_URL: "http://127.0.0.1:9",
+      });
+      const [open, closed] = [
+        await h.createRepository({ owner, keyed: true }),
+        await h.createRepository({ owner, keyed: true, visibility: "private" }),
+      ];
+      const session = { ...owner, token: "a-session-token" };
+      const refs = (slug: string, service: string) =>
+        fetch(
+          `${base}/git/${owner.username}/${slug}.git/info/refs?service=${service}`,
+          {
+            headers: {
+              authorization: `Basic ${btoa(`x:${session.token}`)}`,
+            },
+          },
+        );
+
+      for (const response of [
+        await refs(closed.slug, "git-upload-pack"),
+        await refs(closed.slug, "git-receive-pack"),
+        await refs(open.slug, "git-receive-pack"),
+      ]) {
+        expect(response.status).toBe(503);
+        expect(response.headers.get("www-authenticate")).toBeNull();
+        expect(response.headers.get("retry-after")).toBe("10");
+      }
+      // Anyone may read this one, so a token that cannot be checked still can
+      expect((await refs(open.slug, "git-upload-pack")).status).toBe(200);
+
+      // A read by the app does not say whether a private repository exists
+      const branches = (slug: string) =>
+        fetch(`${base}/git/${owner.username}/${slug}/branches`, {
+          headers: { authorization: `Bearer ${session.token}` },
+        });
+      expect((await branches(closed.slug)).status).toBe(503);
+      expect((await branches("no-such-repository")).status).toBe(503);
+
+      const post = (path: string, body: object) =>
+        fetch(`${base}${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${session.token}`,
+          },
+          body: JSON.stringify(body),
+        });
+      const graphql = await post("/graphql", { query: "{ __typename }" });
+      expect(graphql.status).toBe(503);
+      expect(await graphql.json()).toMatchObject({
+        errors: [
+          {
+            message: "Sign-in is temporarily unavailable, try again shortly",
+            extensions: { code: "UNAVAILABLE" },
+          },
+        ],
+      });
+      const mcp = await post("/mcp", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      });
+      expect(mcp.status).toBe(503);
+
+      // Access tokens do not need the identity provider
+      h.roundTrip(`${owner.username}/${closed.slug}`, owner, base);
+    });
+
+    test("credentials that can never work are refused, so git asks again", async () => {
+      // Vouches for everyone as a new account with the owner's email address
+      const identityProvider = Bun.serve({
+        port: 0,
+        fetch: () =>
+          Response.json({
+            sub: "another-account",
+            email: `${owner.username}@example.com`,
+            preferred_username: "another-account",
+          }),
+      });
+      try {
+        const base = await h.startApi(h.apiDir, {
+          AUTH_BASE_URL: `http://127.0.0.1:${identityProvider.port}`,
+        });
+        const [open, closed] = [
+          await h.createRepository({ owner, keyed: true }),
+          await h.createRepository({
+            owner,
+            keyed: true,
+            visibility: "private",
+          }),
+        ];
+        const path = (slug: string) => `${base}/git/${owner.username}/${slug}`;
+
+        // An email another account holds, and a password that is no token
+        for (const token of ["a-session-token", "пароль"]) {
+          const authorization = `Basic ${Buffer.from(`x:${token}`).toString("base64")}`;
+          const refs = (slug: string, service: string) =>
+            fetch(`${path(slug)}.git/info/refs?service=${service}`, {
+              headers: { authorization },
+            });
+
+          for (const response of [
+            await refs(closed.slug, "git-upload-pack"),
+            await refs(open.slug, "git-receive-pack"),
+          ]) {
+            expect(response.status).toBe(401);
+            expect(response.headers.get("www-authenticate")).toContain("Basic");
+          }
+          const branches = await fetch(`${path(open.slug)}/branches`, {
+            headers: { authorization },
+          });
+          expect(branches.status).toBe(200);
+        }
+      } finally {
+        await identityProvider.stop(true);
+      }
+    });
+
     test("a rename answers with the repository as it is now", async () => {
       const workspace = await h.createWorkspace([owner]);
       for (const organization of [null, workspace]) {
