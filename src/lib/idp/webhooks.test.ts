@@ -44,30 +44,32 @@ const dbCalls: { update: unknown[]; delete: unknown[] } = {
   delete: [],
 };
 
-mock.module("lib/db/db", () => ({
-  dbPool: {
-    update: (table: unknown) => ({
-      set: (values: Record<string, unknown>) => ({
-        where: () => ({
-          returning: () => {
-            dbCalls.update.push({ table, values });
-            return Promise.resolve([{ id: "org_1" }]);
-          },
-        }),
-      }),
-    }),
-    delete: (table: unknown) => ({
+const stubDb = {
+  update: (table: unknown) => ({
+    set: (values: Record<string, unknown>) => ({
       where: () => ({
         returning: () => {
-          dbCalls.delete.push({ table });
-          return Promise.resolve([{ id: "user_1" }]);
+          dbCalls.update.push({ table, values });
+          return Promise.resolve([{ id: "org_1" }]);
         },
       }),
     }),
-    // Subqueries naming a workspace or member by identity-provider id
-    select: () => ({ from: () => ({ where: () => ({}) }) }),
-  },
-}));
+  }),
+  delete: (table: unknown) => ({
+    where: () => ({
+      returning: () => {
+        dbCalls.delete.push({ table });
+        return Promise.resolve([{ id: "user_1" }]);
+      },
+    }),
+  }),
+  // Subqueries naming a workspace or member by identity-provider id
+  select: () => ({ from: () => ({ where: () => ({}) }) }),
+  execute: async () => {},
+  transaction: async (work: (tx: unknown) => Promise<unknown>) => work(stubDb),
+};
+
+mock.module("lib/db/db", () => ({ dbPool: stubDb }));
 
 const deletedOrgEvent = {
   eventType: "organization.deleted",
@@ -170,8 +172,9 @@ describe("idp webhook", () => {
 
     expect(res.status).toBe(200);
     expect(dbCalls.update).toHaveLength(1);
-    // and the deleted workspace's mirrored memberships go with it
-    expect(dbCalls.delete).toHaveLength(1);
+    // and the deleted workspace's mirrored memberships go with it, then what
+    // deleted accounts left in it (repositories, projects, agents, topics)
+    expect(dbCalls.delete).toHaveLength(5);
   });
 
   test("a member.removed event drops that membership and logs a receipt", async () => {

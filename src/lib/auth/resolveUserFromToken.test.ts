@@ -284,10 +284,16 @@ describe("userFromClaims", () => {
     ).toMatchObject({ name: "aurora", username: "aurora", avatarUrl: null });
   });
 
-  test("uses the email when there is no handle", () => {
-    expect(
-      userFromClaims({ sub: "idp-1", email: "a@example.com" }),
-    ).toMatchObject({ name: "a@example.com", username: "a@example.com" });
+  test("never uses the email as the username when there is no handle", () => {
+    for (const preferred_username of [undefined, "", "  "]) {
+      expect(
+        userFromClaims({
+          sub: "0a1b2c3d-0000-4000-8000-000000000000",
+          email: "a@example.com",
+          preferred_username,
+        }),
+      ).toMatchObject({ name: "user-0a1b2c3d", username: "user-0a1b2c3d" });
+    }
   });
 });
 

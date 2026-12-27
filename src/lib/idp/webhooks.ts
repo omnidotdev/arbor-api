@@ -11,18 +11,17 @@
  * keep current between syncs.
  */
 
-import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
-import {
-  removeOrganizationMembership,
-  removeOrganizationMemberships,
-} from "lib/auth/organizationMembership";
+import { removeOrganizationMembership } from "lib/auth/organizationMembership";
 import { IDP_WEBHOOK_SECRET } from "lib/config/env.config";
 import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
-import { organizationTable } from "lib/db/schema";
-import { deleteUserByIdentity, describeError } from "lib/idp/deletion";
+import {
+  deleteUserByIdentity,
+  describeError,
+  markWorkspaceDeleted,
+} from "lib/idp/deletion";
 
 import type { UserDeletionResult } from "lib/idp/deletion";
 
@@ -199,7 +198,8 @@ export const createIdpWebhook = ({
 
 /**
  * Handle organization deleted event.
- * Soft-deletes the organization record. Cascading deletes will clean up repositories.
+ * Marks the workspace deleted and drops its memberships (see
+ * `markWorkspaceDeleted`)
  */
 async function handleOrganizationDeleted(
   payload: OrganizationDeletedPayload,
@@ -207,22 +207,11 @@ async function handleOrganizationDeleted(
   const { organizationId, deletedAt } = payload;
 
   try {
-    // Soft-delete the organization by idpOrganizationId
-    const result = await dbPool
-      .update(organizationTable)
-      .set({
-        deletedAt: new Date(deletedAt),
-        deletionReason: "IDP organization deleted",
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(organizationTable.idpOrganizationId, organizationId))
-      .returning({ id: organizationTable.id });
-
-    // Its repositories stop being visible to former members at once
-    const membershipsRemoved = await removeOrganizationMemberships(
-      dbPool,
-      result.map((organization) => organization.id),
-    );
+    const {
+      organizationsMatched,
+      membershipsRemoved,
+      deletedAccountRepositoriesRemoved,
+    } = await markWorkspaceDeleted(dbPool, organizationId, deletedAt);
 
     // Receipt line: proves the event arrived and the handler ran
     console.info(
@@ -230,8 +219,9 @@ async function handleOrganizationDeleted(
         type: "idp_webhook_processed",
         event: "organization.deleted",
         organizationId,
-        organizationsMatched: result.length,
+        organizationsMatched,
         membershipsRemoved,
+        deletedAccountRepositoriesRemoved,
         timestamp: new Date().toISOString(),
       }),
     );

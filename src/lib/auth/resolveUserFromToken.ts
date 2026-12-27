@@ -264,7 +264,10 @@ export const verifyRelayedMemberToken =
 export const userFromClaims = (
   claims: UserInfoClaims & { email: string },
 ): InsertUser => {
-  const username = claims.preferred_username ?? claims.email;
+  // Without a handle, a neutral one from the identity id, never the email:
+  // the username is permanent and public (it names repository paths)
+  const username =
+    claims.preferred_username?.trim() || `user-${claims.sub.slice(0, 8)}`;
 
   return {
     identityProviderId: claims.sub,
