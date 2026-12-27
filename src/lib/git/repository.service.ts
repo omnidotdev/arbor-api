@@ -4,6 +4,7 @@ import { access, rename, rm } from "node:fs/promises";
 import git from "isomorphic-git";
 import http from "isomorphic-git/http/node";
 
+import describeGitError from "lib/logging/describeGitError";
 import {
   cloneRepositoryViaBackend,
   deleteRepositoryViaBackend,
@@ -83,7 +84,10 @@ export const repositoryService = {
 
       return true;
     } catch (error) {
-      console.error(`[Git] Failed to init repository ${owner}/${repo}:`, error);
+      console.error(
+        `[Git] Failed to init repository ${owner}/${repo}:`,
+        describeGitError(error),
+      );
       return false;
     }
   },
@@ -129,7 +133,7 @@ export const repositoryService = {
     } catch (error) {
       console.error(
         `[Git] Failed to delete repository ${owner}/${repo}:`,
-        error,
+        describeGitError(error),
       );
       return false;
     }
@@ -241,7 +245,7 @@ export const repositoryService = {
     } catch (error) {
       console.error(
         `[Git] Failed to rename repository ${owner}/${oldSlug} to ${owner}/${newSlug}:`,
-        error,
+        describeGitError(error),
       );
       return false;
     }
@@ -302,7 +306,7 @@ export const repositoryService = {
     } catch (error) {
       console.error(
         `[Git] Failed to move repository ${owner}/${slug} to ${newOwner}/${slug}:`,
-        error,
+        describeGitError(error),
       );
       return false;
     }
@@ -338,7 +342,7 @@ export const repositoryService = {
       } catch (error) {
         console.error(
           `[Git] Failed to clone repository ${owner}/${repo} via arbor-git:`,
-          error,
+          describeGitError(error),
         );
         return false;
       }
@@ -363,8 +367,8 @@ export const repositoryService = {
       return true;
     } catch (error) {
       console.error(
-        `[Git] Failed to clone repository ${owner}/${repo} from ${url}:`,
-        error,
+        `[Git] Failed to clone repository ${owner}/${repo}:`,
+        describeGitError(error),
       );
       return false;
     }
@@ -498,7 +502,7 @@ export const deleteLegacyRepositoryStorage = async (
   } catch (error) {
     console.error(
       "[Git] Failed to remove repository storage on delete:",
-      error,
+      describeGitError(error),
     );
   }
 };

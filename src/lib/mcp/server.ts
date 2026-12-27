@@ -41,6 +41,8 @@ import {
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
+import describeError from "lib/logging/describeError";
+import describeGitError from "lib/logging/describeGitError";
 import { classifyRequiredChecks } from "lib/mergeQueue/queueGate";
 import {
   GRANTED_LANDING_MESSAGES,
@@ -732,7 +734,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           ownerUsername: result.ownerUsername,
         });
       } catch (err) {
-        console.error("[MCP] create_repository failed:", logSafeError(err));
+        console.error("[MCP] create_repository failed:", describeError(err));
         return errorResult("Failed to create repository");
       }
     },
@@ -767,7 +769,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           note: result.error,
         });
       } catch (err) {
-        console.error("[MCP] discover_dependencies failed:", logSafeError(err));
+        console.error(
+          "[MCP] discover_dependencies failed:",
+          describeError(err),
+        );
         return errorResult("Failed to discover dependencies");
       }
     },
@@ -803,7 +808,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       } catch (err) {
         console.error(
           "[MCP] reconcile_project_membership failed:",
-          logSafeError(err),
+          describeError(err),
         );
         return errorResult("Failed to reconcile project membership");
       }
@@ -836,7 +841,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
       } catch (err) {
         console.error(
           "[MCP] repository_blast_radius failed:",
-          logSafeError(err),
+          describeError(err),
         );
         return errorResult("Failed to compute blast radius");
       }
@@ -915,7 +920,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id, number: created.number });
       } catch (err) {
-        console.error("[MCP] create_pull_request failed:", logSafeError(err));
+        console.error("[MCP] create_pull_request failed:", describeError(err));
         return errorResult("Failed to create pull request");
       }
     },
@@ -968,7 +973,9 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             organizationId: gate.organizationId || gate.ownerId,
             subject: updated.id,
           })
-          .catch((err) => console.warn("[arbor] Event emit failed", err));
+          .catch((err) =>
+            console.warn("[arbor] Event emit failed", describeError(err)),
+          );
 
         return jsonResult({
           id: updated.id,
@@ -976,7 +983,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
           state: updated.state,
         });
       } catch (err) {
-        console.error("[MCP] close_pull_request failed:", err);
+        console.error("[MCP] close_pull_request failed:", describeError(err));
         return errorResult("Failed to close pull request");
       }
     },
@@ -1032,14 +1039,14 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             )}, ${JSON.stringify({ id: created.id, action: "CREATED" })})`,
           )
           .catch((error) =>
-            console.error("[MCP] comment notify failed:", logSafeError(error)),
+            console.error("[MCP] comment notify failed:", describeError(error)),
           );
 
         return jsonResult({ id: created.id });
       } catch (err) {
         console.error(
           "[MCP] comment_on_pull_request failed:",
-          logSafeError(err),
+          describeError(err),
         );
         return errorResult("Failed to add comment");
       }
@@ -1087,7 +1094,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id });
       } catch (err) {
-        console.error("[MCP] create_stack failed:", logSafeError(err));
+        console.error("[MCP] create_stack failed:", describeError(err));
         return errorResult("Failed to create stack");
       }
     },
@@ -1235,7 +1242,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         return jsonResult({ id: created.id });
       } catch (err) {
-        console.error("[MCP] create_change failed:", logSafeError(err));
+        console.error("[MCP] create_change failed:", describeError(err));
         return errorResult("Failed to create change");
       }
     },
@@ -1435,7 +1442,10 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             );
         }
       } catch (err) {
-        console.error("[MCP] commit_files storage check failed:", err);
+        console.error(
+          "[MCP] commit_files storage check failed:",
+          describeGitError(err),
+        );
         return errorResult("Committing is temporarily unavailable, try again");
       }
 
@@ -1487,12 +1497,14 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
             organizationId: gate.organizationId || caller.user.id,
             subject: gate.id,
           })
-          .catch((err) => console.warn("[arbor] Event emit failed", err));
+          .catch((err) =>
+            console.warn("[arbor] Event emit failed", describeError(err)),
+          );
 
         return jsonResult({ sha: result.commitOid, branch });
       } catch (err) {
         if (err instanceof CommitFilesError) return errorResult(err.message);
-        console.error("[MCP] commit_files failed:", err);
+        console.error("[MCP] commit_files failed:", describeGitError(err));
         return errorResult("Failed to commit files");
       } finally {
         // Whatever the outcome: a failed or refused commit may still have
@@ -1733,13 +1745,15 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
 
         events
           .emit(verificationCheckReportedEvent(row, gate))
-          .catch((err) => console.warn("[arbor] Event emit failed", err));
+          .catch((err) =>
+            console.warn("[arbor] Event emit failed", describeError(err)),
+          );
 
         return jsonResult({ id: row.id });
       } catch (err) {
         console.error(
           "[MCP] report_verification_check failed:",
-          logSafeError(err),
+          describeError(err),
         );
         return errorResult("Failed to report verification check");
       }

@@ -4,7 +4,7 @@ import { applyDecision } from "lib/beta/decisionConsumer";
 import { VORTEX_WEBHOOK_SECRET } from "lib/config/env.config";
 import { verifyHmacSignature } from "lib/crypto";
 import { dbPool } from "lib/db/db";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { DecisionResult } from "lib/beta/decisionConsumer";
 
@@ -106,7 +106,7 @@ export const handleVortexDelivery = async ({
     // an apply/db failure is retryable: 500 so Vortex redelivers
     console.error(
       "[Vortex Webhook] Failed to apply decision:",
-      logSafeError(err),
+      describeError(err),
     );
     return { status: 500, body: "Internal Server Error" };
   }
@@ -123,7 +123,10 @@ const vortexWebhook = new Elysia().post(
     try {
       rawBody = await request.text();
     } catch (err) {
-      console.error("[Vortex Webhook] Failed to read body:", err);
+      console.error(
+        "[Vortex Webhook] Failed to read body:",
+        describeError(err),
+      );
       return status(500, "Internal Server Error");
     }
 

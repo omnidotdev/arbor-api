@@ -1,3 +1,4 @@
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 
 import type { dbPool } from "lib/db/db";
@@ -82,6 +83,6 @@ export const emitVerificationCheckReported = async (
 
     await emit(verificationCheckReportedEvent(check, repository));
   } catch (err) {
-    console.warn("[arbor] Event emit failed", err);
+    console.warn("[arbor] Event emit failed", describeError(err));
   }
 };

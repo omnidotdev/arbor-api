@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 
 import { pullRequestReviewTable } from "lib/db/schema";
 import { gitService, storageKeyFor } from "lib/git";
+import describeError from "lib/logging/describeError";
 
 import type { dbPool } from "lib/db/db";
 import type { StorageKeyRepository } from "lib/git";
@@ -77,7 +78,7 @@ export const recordReviewedCommit = async (
       db,
     ).catch(() => null);
   } catch (err) {
-    console.warn("[arbor] Reviewed commit lookup failed", err);
+    console.warn("[arbor] Reviewed commit lookup failed", describeError(err));
   }
 
   try {
@@ -86,7 +87,10 @@ export const recordReviewedCommit = async (
       .set({ commitSha })
       .where(eq(pullRequestReviewTable.id, reviewId));
   } catch (err) {
-    console.warn("[arbor] Recording the reviewed commit failed", err);
+    console.warn(
+      "[arbor] Recording the reviewed commit failed",
+      describeError(err),
+    );
     return null;
   }
   return commitSha;

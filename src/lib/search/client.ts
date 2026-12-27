@@ -5,6 +5,7 @@ import {
   MEILISEARCH_URL,
   isSearchEnabled,
 } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 
 /** Longest wait for a search request, so a server that hangs cannot hold up a delete or a sweep */
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -40,7 +41,10 @@ export async function initializeSearchIndexes(): Promise<void> {
     await search.configureIndex(arborIndexes.users);
     await search.configureIndex(arborIndexes.issues);
   } catch (error) {
-    console.error("[Search] Failed to initialize indexes:", error);
+    console.error(
+      "[Search] Failed to initialize indexes:",
+      describeError(error),
+    );
     // Don't throw - search is non-critical
   }
 }

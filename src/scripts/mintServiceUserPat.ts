@@ -32,6 +32,7 @@ import { createPersonalAccessTokenRecord } from "lib/auth/personalAccessToken";
 import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
 import { dbPool, pgPool } from "lib/db/db";
 import { personalAccessTokenTable, userTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 
 const run = async () => {
   const username = process.argv[2];
@@ -121,6 +122,6 @@ const run = async () => {
 };
 
 run().catch((err) => {
-  console.error("[MintServiceUserPat] failed:", err);
+  console.error("[MintServiceUserPat] failed:", describeError(err));
   process.exit(1);
 });

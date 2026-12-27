@@ -8,6 +8,7 @@ import {
 } from "lib/auth/resolveUserFromToken";
 import { memberTokenAudienceFor } from "lib/auth/serviceUsers";
 import { AUTH_BASE_URL } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 
@@ -111,7 +112,7 @@ export const resolveProductMember = async (
       if (isKeySetOutage(err)) throw authUnavailable(err);
       console.warn(
         "[Auth] Member token refused for its audience:",
-        err instanceof Error ? err.message : "unknown error",
+        describeError(err),
       );
       return null;
     }

@@ -156,6 +156,6 @@ describe("warnIfRowLevelSecurityIsBypassed", () => {
 
     // a diagnostic must never take the boot path down
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("connection refused");
+    expect(warnings[0]).toEndWith("row-level security check: Error");
   });
 });

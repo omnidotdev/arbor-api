@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { FIRST_PARTY_SERVICE_USERS } from "lib/auth/serviceUsers";
 import { dbPool } from "lib/db/db";
 import { userTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 
 import type { ServiceUserDef } from "lib/auth/serviceUsers";
 
@@ -81,7 +82,10 @@ export const seedServiceUsers = async (
           : { username: def.username, status: "conflict" },
       );
     } catch (error) {
-      console.error(`[SeedServiceUsers] ${def.username} failed:`, error);
+      console.error(
+        `[SeedServiceUsers] ${def.username} failed:`,
+        describeError(error),
+      );
       outcomes.push({ username: def.username, status: "failed" });
     }
   }

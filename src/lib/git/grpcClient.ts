@@ -9,6 +9,7 @@ import {
 import { loadSync } from "@grpc/proto-loader";
 
 import { GIT_SERVICE_URL, useArborGit } from "lib/config/env.config";
+import describeGitError from "lib/logging/describeGitError";
 
 import type { Client, Interceptor } from "@grpc/grpc-js";
 import type { ScopeBounds } from "./receivePackGuard";
@@ -595,7 +596,11 @@ export const advertiseRefsViaBackend = (
     ).advertiseRefs(
       { repository: { owner, name: repo }, service },
       (error, response) => {
-        if (error) console.error("[arbor-git] advertise_refs failed:", error);
+        if (error)
+          console.error(
+            "[arbor-git] advertise_refs failed:",
+            describeGitError(error),
+          );
         resolve(error || !response?.data ? null : Buffer.from(response.data));
       },
     );
@@ -670,7 +675,10 @@ export const receivePackViaBackend = (
     let failed = false;
     call.on("error", (error: unknown) => {
       failed = true;
-      console.error("[arbor-git] receive_pack stream failed:", error);
+      console.error(
+        "[arbor-git] receive_pack stream failed:",
+        describeGitError(error),
+      );
       resolve({ data: Buffer.concat(chunks), success: false });
     });
 
@@ -747,7 +755,10 @@ export const uploadPackViaBackend = (
       resolve({ data: Buffer.concat(chunks), success: true }),
     );
     call.on("error", (error: unknown) => {
-      console.error("[arbor-git] upload_pack stream failed:", error);
+      console.error(
+        "[arbor-git] upload_pack stream failed:",
+        describeGitError(error),
+      );
       resolve({ data: Buffer.concat(chunks), success: false });
     });
 

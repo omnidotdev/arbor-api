@@ -5,7 +5,7 @@ import { wrapPlans } from "postgraphile/utils";
 
 import { loadRepositoryStanding } from "lib/auth/repositoryAuthority";
 import { pullRequestCommentTopic } from "lib/graphql/plugins/subscriptions/topic";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { RoleClaim } from "lib/auth/repositoryAuthority";
 import type { InsertPullRequestComment } from "lib/db/schema";
@@ -155,7 +155,7 @@ const validateAndPublish = (
             .catch((error) =>
               console.error(
                 "[PullRequestComment] pg_notify failed:",
-                logSafeError(error),
+                describeError(error),
               ),
             );
         });

@@ -25,6 +25,8 @@
 
 import { Pool } from "pg";
 
+import describeError from "lib/logging/describeError";
+
 const DATABASE_URL = process.env.DATABASE_URL;
 const ROLE = process.env.GRAPHQL_ROLE_NAME ?? "arbor_app";
 const PASSWORD = process.env.GRAPHQL_ROLE_PASSWORD;
@@ -112,7 +114,7 @@ try {
     client.release();
   }
 } catch (err) {
-  console.error("[BootstrapRole] Failed:", err);
+  console.error("[BootstrapRole] Failed:", describeError(err));
   process.exit(1);
 } finally {
   await pool.end();

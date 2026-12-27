@@ -6,6 +6,7 @@ import {
   authorizePullRequestStateChange,
   createAuthorizationLookup,
 } from "lib/graphql/plugins/authorization/generatedMutationAuthorization";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 
@@ -145,7 +146,7 @@ const setStatePlan = (
                 subject: updated.id,
               })
               .catch((err: unknown) =>
-                console.warn("[arbor] Event emit failed", err),
+                console.warn("[arbor] Event emit failed", describeError(err)),
               );
 
             return {

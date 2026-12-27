@@ -7,6 +7,7 @@ import {
   toRepositoryOwnership,
 } from "lib/auth/repositoryAuthority";
 import { gitService, storageKeyFor } from "lib/git";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 import { pullRequestService } from "lib/pullRequest";
 
@@ -283,7 +284,10 @@ const OpenPullRequestPlugin = extendSchema(() => {
                         subject: created.id,
                       })
                       .catch((err) =>
-                        console.warn("[arbor] Event emit failed", err),
+                        console.warn(
+                          "[arbor] Event emit failed",
+                          describeError(err),
+                        ),
                       );
 
                     return {

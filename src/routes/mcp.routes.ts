@@ -2,6 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { Elysia } from "elysia";
 
 import { AuthUnavailableError } from "lib/auth/authUnavailable";
+import describeError from "lib/logging/describeError";
 import { resolveMcpCaller } from "lib/mcp/auth";
 import { MCP_MAX_BODY_BYTES, readRequestWithin } from "lib/mcp/bodyLimit";
 import { createArborMcpServer } from "lib/mcp/server";
@@ -75,7 +76,7 @@ const handleMcpRequest = async (incoming: Request): Promise<Response> => {
     if (err instanceof AuthUnavailableError)
       return jsonRpcError(503, JSONRPC_UNAVAILABLE, err.message);
     // Never surface internals; log server-side and return a generic error
-    console.error("[MCP] Request handling failed:", logSafeError(err));
+    console.error("[MCP] Request handling failed:", describeError(err));
     return jsonRpcError(500, -32603, "Internal error");
   }
 };

@@ -6,6 +6,7 @@
  */
 
 import { AUTH_BASE_URL } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 
 /** Cache TTL for positive results (org exists) in milliseconds */
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -78,9 +79,8 @@ export async function validateOrgExists(
     return true;
   } catch (error) {
     // Network error or timeout - fail open
-    const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[IDP] Failed to validate org ${organizationId}, failing open: ${message}`,
+      `[IDP] Failed to validate org ${organizationId}, failing open: ${describeError(error)}`,
     );
     return true;
   }

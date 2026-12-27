@@ -3,6 +3,7 @@ import {
   VORTEX_API_URL,
   WEBHOOK_TARGET_URL,
 } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 
 /**
@@ -47,7 +48,10 @@ const ensureVortexSubscriptions = async (): Promise<void> => {
     );
   } catch (err) {
     // never block boot on subscription registration
-    console.warn("[Events] Failed to ensure Vortex subscription:", err);
+    console.warn(
+      "[Events] Failed to ensure Vortex subscription:",
+      describeError(err),
+    );
   }
 };
 

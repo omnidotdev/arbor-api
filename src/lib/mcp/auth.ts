@@ -4,7 +4,7 @@ import {
 } from "lib/auth/personalAccessToken";
 import { dbPool } from "lib/db/db";
 import { authenticateGitRequest } from "lib/git";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
@@ -74,7 +74,7 @@ const resolveAgentForToken = async (
 
     return row?.agent ?? null;
   } catch (err) {
-    console.warn("[MCP] Agent resolution failed:", logSafeError(err));
+    console.warn("[MCP] Agent resolution failed:", describeError(err));
     return null;
   }
 };

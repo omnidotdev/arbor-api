@@ -13,6 +13,7 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import describeError from "lib/logging/describeError";
 import {
   emitProductGrantsRevokedOnMove,
   revokeProductGrantsOnMove,
@@ -198,7 +199,7 @@ export const moveRepositoryInto = async ({
     } catch (error) {
       console.error(
         "[arbor] transfer storage check failed",
-        logSafeError(error),
+        describeError(error),
       );
       return moveFailure(
         "The move is temporarily unavailable, try again shortly",
@@ -335,7 +336,7 @@ export const moveRepositoryInto = async ({
         "The move is temporarily unavailable, try again shortly",
       );
     }
-    console.error("[arbor] repository transfer failed", error);
+    console.error("[arbor] repository transfer failed", describeError(error));
     return moveFailure("Failed to move the repository");
   }
 
@@ -358,7 +359,9 @@ export const moveRepositoryInto = async ({
       organizationId: target.id,
       subject: repository.id,
     })
-    .catch((err) => console.warn("[arbor] Event emit failed", err));
+    .catch((err) =>
+      console.warn("[arbor] Event emit failed", describeError(err)),
+    );
 
   return outcome;
 };

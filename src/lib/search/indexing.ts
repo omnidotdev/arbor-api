@@ -1,3 +1,4 @@
+import describeError from "lib/logging/describeError";
 import { arborIndexes, search } from "./client";
 
 import type { SelectPullRequest } from "lib/db/schema/pullRequest.table";
@@ -65,7 +66,10 @@ export async function indexRepository(
   try {
     await search.addDocuments(arborIndexes.repositories.name, [document]);
   } catch (error) {
-    console.error(`[Search] Failed to index repository ${repo.id}:`, error);
+    console.error(
+      `[Search] Failed to index repository ${repo.id}:`,
+      describeError(error),
+    );
   }
 }
 
@@ -84,7 +88,7 @@ export async function deleteRepositoryFromIndex(
   } catch (error) {
     console.error(
       `[Search] Failed to delete repository ${repositoryId}:`,
-      error,
+      describeError(error),
     );
   }
 }
@@ -138,7 +142,10 @@ export async function indexPullRequest(
   try {
     await search.addDocuments(arborIndexes.issues.name, [document]);
   } catch (error) {
-    console.error(`[Search] Failed to index pull request ${pr.id}:`, error);
+    console.error(
+      `[Search] Failed to index pull request ${pr.id}:`,
+      describeError(error),
+    );
   }
 }
 
@@ -155,7 +162,7 @@ export async function deletePullRequestFromIndex(
   } catch (error) {
     console.error(
       `[Search] Failed to delete pull request ${pullRequestId}:`,
-      error,
+      describeError(error),
     );
   }
 }

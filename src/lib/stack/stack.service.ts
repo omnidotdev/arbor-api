@@ -4,6 +4,7 @@ import { evaluateBranchProtection } from "lib/branchProtection/branchProtection"
 import { dbPool } from "lib/db/db";
 import { changeTable, stackTable } from "lib/db/schema";
 import { gitService, repositoryService, storageKeyFor } from "lib/git";
+import describeError from "lib/logging/describeError";
 import {
   grantedApprovals,
   grantedCheckVerdict,
@@ -414,7 +415,9 @@ export const stackService = {
         organizationId: change.repositoryId,
         subject: changeId,
       })
-      .catch((err) => console.warn("[arbor] Event emit failed", err));
+      .catch((err) =>
+        console.warn("[arbor] Event emit failed", describeError(err)),
+      );
 
     return landed;
   },

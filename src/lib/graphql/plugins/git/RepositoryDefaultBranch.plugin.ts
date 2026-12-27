@@ -3,6 +3,7 @@ import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
 import { gitService, storageKeyFor } from "lib/git";
+import describeGitError from "lib/logging/describeGitError";
 
 import type { Step } from "postgraphile/grafast";
 import type { PlanWrapperFn } from "postgraphile/utils";
@@ -65,7 +66,7 @@ const syncDefaultBranchOnUpdate = (): PlanWrapperFn =>
             } catch (error) {
               console.error(
                 "[RepositoryDefaultBranch] HEAD sync failed:",
-                logSafeError(error),
+                describeGitError(error),
               );
             }
           },

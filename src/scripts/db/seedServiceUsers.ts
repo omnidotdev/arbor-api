@@ -24,8 +24,9 @@
  */
 
 import { seedServiceUsers } from "lib/auth/serviceUserSeed";
+import describeError from "lib/logging/describeError";
 
 // Never fail the boot chain over the service-user seed
 seedServiceUsers().catch((err) => {
-  console.error("[SeedServiceUsers] error (continuing):", err);
+  console.error("[SeedServiceUsers] error (continuing):", describeError(err));
 });

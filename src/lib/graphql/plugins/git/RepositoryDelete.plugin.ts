@@ -3,6 +3,7 @@ import { context, sideEffect } from "postgraphile/grafast";
 import { wrapPlans } from "postgraphile/utils";
 
 import { deleteLegacyRepositoryStorage } from "lib/git";
+import describeError from "lib/logging/describeError";
 import {
   purgeDeletedRepository,
   recordStoragePurge,
@@ -17,7 +18,10 @@ const recordRemoval = async (rowId: string, db: typeof dbPool) => {
   try {
     await recordStoragePurge(db, rowId);
   } catch (error) {
-    console.error("[Git] Failed to record a storage removal:", error);
+    console.error(
+      "[Git] Failed to record a storage removal:",
+      describeError(error),
+    );
   }
 };
 
