@@ -214,6 +214,56 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
       h.roundTrip(`${owner.username}/${closed.slug}`, owner, base);
     });
 
+    test("credentials that can never work are refused, so git asks again", async () => {
+      // Vouches for everyone as a new account with the owner's email address
+      const identityProvider = Bun.serve({
+        port: 0,
+        fetch: () =>
+          Response.json({
+            sub: "another-account",
+            email: `${owner.username}@example.com`,
+            preferred_username: "another-account",
+          }),
+      });
+      try {
+        const base = await h.startApi(h.apiDir, {
+          AUTH_BASE_URL: `http://127.0.0.1:${identityProvider.port}`,
+        });
+        const [open, closed] = [
+          await h.createRepository({ owner, keyed: true }),
+          await h.createRepository({
+            owner,
+            keyed: true,
+            visibility: "private",
+          }),
+        ];
+        const path = (slug: string) => `${base}/git/${owner.username}/${slug}`;
+
+        // An email another account holds, and a password that is no token
+        for (const token of ["a-session-token", "пароль"]) {
+          const authorization = `Basic ${Buffer.from(`x:${token}`).toString("base64")}`;
+          const refs = (slug: string, service: string) =>
+            fetch(`${path(slug)}.git/info/refs?service=${service}`, {
+              headers: { authorization },
+            });
+
+          for (const response of [
+            await refs(closed.slug, "git-upload-pack"),
+            await refs(open.slug, "git-receive-pack"),
+          ]) {
+            expect(response.status).toBe(401);
+            expect(response.headers.get("www-authenticate")).toContain("Basic");
+          }
+          const branches = await fetch(`${path(open.slug)}/branches`, {
+            headers: { authorization },
+          });
+          expect(branches.status).toBe(200);
+        }
+      } finally {
+        await identityProvider.stop(true);
+      }
+    });
+
     test("a rename answers with the repository as it is now", async () => {
       const workspace = await h.createWorkspace([owner]);
       for (const organization of [null, workspace]) {
