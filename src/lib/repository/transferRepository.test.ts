@@ -73,7 +73,14 @@ const makeDb = (
           from: () => ({
             where: () => ({
               for: async () =>
-                repository ? [{ visibility: repository.visibility }] : [],
+                repository
+                  ? [
+                      {
+                        visibility: repository.visibility,
+                        storageKey: repository.storageKey,
+                      },
+                    ]
+                  : [],
             }),
           }),
         }),

@@ -29,6 +29,7 @@ import {
   branchNameProblem,
   commitFiles,
 } from "lib/git/commitFiles";
+import { headAfterWrite } from "lib/git/headAfterWrite";
 import {
   getOrganizationStorageBytes,
   getRepositorySize,
@@ -1459,9 +1460,7 @@ export const createArborMcpServer = (caller: McpCaller): McpServer => {
         if (result.status === "unchanged")
           return jsonResult({ sha: null, branch, unchanged: true });
 
-        const headAfter = await gitService
-          .getHead(storage.owner, storage.name)
-          .catch(() => null);
+        const headAfter = await headAfterWrite(gate.id, storage, dbPool);
         events
           .emit({
             type: "arbor.repository.pushed",
