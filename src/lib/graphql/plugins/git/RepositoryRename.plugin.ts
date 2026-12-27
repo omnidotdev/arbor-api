@@ -7,6 +7,7 @@ import { repositoryService, storageKeyFor } from "lib/git";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { legacyStorageKey } from "lib/git/storageKey";
 import { describeError } from "lib/idp/deletionTransaction";
+import { payloadRepository } from "./payloadRepository";
 
 import type { Transaction } from "lib/idp/deletionTransaction";
 import type { ExecutableStep, FieldArgs } from "postgraphile/grafast";
@@ -40,7 +41,7 @@ const prop =
  * The schema is built at boot with makeSchema, so plans close over
  * repositoryService and the Drizzle table directly without EXPORTABLE.
  */
-const RepositoryRenamePlugin = extendSchema(() => {
+const RepositoryRenamePlugin = extendSchema((build) => {
   return {
     typeDefs: /* GraphQL */ `
       """
@@ -91,7 +92,7 @@ const RepositoryRenamePlugin = extendSchema(() => {
     objects: {
       RenameRepositoryPayload: {
         plans: {
-          repository: prop("repository"),
+          repository: payloadRepository(build),
           error: prop("error"),
         },
       },
