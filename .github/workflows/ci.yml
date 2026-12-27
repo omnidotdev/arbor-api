@@ -148,6 +148,28 @@ jobs:
         env:
           IDP_DELETION_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
 
+      # The git service production runs, so the storage checks below cover it too
+      - name: Check out arbor-git
+        uses: actions/checkout@v4
+        with:
+          repository: omnidotdev/arbor-git
+          path: arbor-git
+
+      # protoc compiles arbor-git's gRPC protos
+      - name: Install protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: arbor-git
+
+      - name: Build arbor-git
+        run: cargo build --locked
+        working-directory: arbor-git
+
       # Clone, fetch and push by URL against real bare repositories, stored at
       # the legacy path and under the repository's id, the move between the
       # two, and removal records
@@ -155,6 +177,7 @@ jobs:
         run: bun test --timeout 30000 src/routes/gitStorage.integration.test.ts src/routes/storageMigration.integration.test.ts src/lib/repository/storagePurge.integration.test.ts
         env:
           GIT_STORAGE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/arbor
+          ARBOR_GIT_BIN: ${{ github.workspace }}/arbor-git/target/debug/arbor-git
 
       # Last: it truncates every table. Exercises the "Download your data"
       # export against real rows (workspace scoping, paging, secrets kept out),
