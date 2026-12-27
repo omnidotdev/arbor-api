@@ -1,4 +1,4 @@
-import { describeError } from "lib/idp/deletionTransaction";
+import describeError from "lib/logging/describeError";
 
 /** How often a sweep runs unless told otherwise */
 const SWEEP_INTERVAL_MS = 10 * 60 * 1000;

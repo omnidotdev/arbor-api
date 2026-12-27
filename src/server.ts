@@ -40,6 +40,7 @@ import { dbPool, graphqlPgPool } from "lib/db/db";
 import { pgSubscriber } from "lib/db/pubsub";
 import { warnIfRowLevelSecurityIsBypassed } from "lib/db/rowLevelSecurity";
 import { configureBillingEntityResolver } from "lib/entitlements";
+import errorHandler from "lib/errors/errorHandler";
 import {
   ensureReposDirectory,
   gitService,
@@ -54,6 +55,8 @@ import {
   polyrepoGraphGatePlugin,
 } from "lib/graphql/plugins";
 import { sweepDeletedAccounts, sweepPurgedWorkspaces } from "lib/idp/deletion";
+import describeError from "lib/logging/describeError";
+import safeYogaLogger from "lib/logging/safeYogaLogger";
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
@@ -152,7 +155,7 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
     // plus version 2 carrying the applicant's Gatekeeper id
     ...applicationSubmittedSchemaRegistrations("arbor", "omni.arbor"),
   ]).catch((err) => {
-    console.warn("[Events] Schema registration failed:", err);
+    console.warn("[Events] Schema registration failed:", describeError(err));
   });
 }
 
@@ -188,7 +191,10 @@ const { mcpRoutes, mcpEnabled } = await (async () => {
     const { default: routes } = await import("routes/mcp.routes");
     return { mcpRoutes: routes, mcpEnabled: true };
   } catch (err) {
-    console.warn("[MCP] Initialization failed, MCP server disabled:", err);
+    console.warn(
+      "[MCP] Initialization failed, MCP server disabled:",
+      describeError(err),
+    );
     return { mcpRoutes: new Elysia(), mcpEnabled: false };
   }
 })();
@@ -219,6 +225,7 @@ const app = new Elysia({
     },
   }),
 })
+  .use(errorHandler)
   // Service-to-service routes live on the internal listener only
   .use(refuseInternalRoutes)
   .get("/health", () => ({ status: "ok", commit }))
@@ -272,6 +279,8 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // Logs an error by what it is and where it came from
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         ...authenticationPlugin,
@@ -315,7 +324,10 @@ const internalApp = createInternalApp().listen(INTERNAL_PORT);
 // with arbor-git configured the repositories live on its volume instead
 if (!isArborGitEnabled()) {
   ensureReposDirectory().catch((err) => {
-    console.error("[Git] Failed to create repositories directory:", err);
+    console.error(
+      "[Git] Failed to create repositories directory:",
+      describeError(err),
+    );
   });
 }
 
@@ -323,7 +335,7 @@ if (!isArborGitEnabled()) {
 // never changes routing (an unreachable backend fails git requests, it does not
 // fall back to in-process git). Not awaited: the boot path must not block on it
 initArborGitBackend().catch((err) => {
-  console.error("[Git] arbor-git backend init failed:", err);
+  console.error("[Git] arbor-git backend init failed:", describeError(err));
 });
 
 // Delete expired build read tokens, expired product job tokens, and
@@ -358,7 +370,7 @@ startSweep("IDP Deletion", async () => {
 // Initialize search indexes if search is enabled
 if (search) {
   initializeSearchIndexes().catch((err) => {
-    console.error("[Search] Failed to initialize indexes:", err);
+    console.error("[Search] Failed to initialize indexes:", describeError(err));
   });
 }
 

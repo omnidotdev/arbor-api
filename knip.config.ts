@@ -17,6 +17,8 @@ const knipConfig: KnipConfig = {
     "src/lib/git/**",
     "src/lib/graphql/**",
     "src/lib/providers/index.ts",
+    // Preloaded into the server its test starts
+    "src/test/util/**",
   ],
   ignoreDependencies: [
     "drizzle-kit",

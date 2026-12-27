@@ -13,6 +13,7 @@ import {
   personalAccessTokenTable,
 } from "lib/db/schema";
 import { isDeletedAccount } from "lib/idp/deletedAccount";
+import describeError from "lib/logging/describeError";
 
 import type { ResolvedUser } from "lib/auth/resolveUserFromToken";
 import type { RepositoryScope, TokenScope } from "lib/auth/tokenScope";
@@ -394,7 +395,9 @@ export const resolveUserFromPatOrThrow = async (
     .update(personalAccessTokenTable)
     .set({ lastUsedAt: new Date().toISOString() })
     .where(eq(personalAccessTokenTable.id, row.id))
-    .catch((err) => console.warn("[Auth] PAT lastUsedAt update failed:", err));
+    .catch((err) =>
+      console.warn("[Auth] PAT lastUsedAt update failed:", describeError(err)),
+    );
 
   // A token carries no IDP claims, so organization membership comes from the
   // mirror written on session login and refreshed from the directory here
@@ -415,7 +418,10 @@ export const resolveUserFromPatOrThrow = async (
   void Promise.resolve()
     .then(() => refreshMemberships(row.user))
     .catch((err) =>
-      console.warn("[Auth] Workspace directory refresh failed:", err),
+      console.warn(
+        "[Auth] Workspace directory refresh failed:",
+        describeError(err),
+      ),
     );
   const organizations = await readOrganizationClaims(row.user.id, db);
 

@@ -1,4 +1,5 @@
 import { AUTH_BASE_URL, STATS_SERVICE_KEY } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 
 /**
  * Fleet-wide Omni userbase count, read from Gatekeeper.
@@ -47,7 +48,7 @@ export const getOmniUserbase = async (
   } catch (err) {
     console.warn(
       "[OmniUserbase] Gatekeeper stats read failed:",
-      (err as Error).message,
+      describeError(err),
     );
     cache = { at: now, value: null };
     return null;

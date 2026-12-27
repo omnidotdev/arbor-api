@@ -6,7 +6,7 @@ import { repositoryTable, userTable } from "lib/db/schema";
 import { repositoryService, storageKeyFor } from "lib/git";
 import { isValidRepositorySlug } from "lib/git/pathSegments";
 import { legacyStorageKey } from "lib/git/storageKey";
-import { describeError } from "lib/idp/deletionTransaction";
+import describeError from "lib/logging/describeError";
 import {
   NAME_UNAVAILABLE_MESSAGE,
   isAnothersFormerPath,

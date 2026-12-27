@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import describeGitError from "lib/logging/describeGitError";
+import gitFailureReason from "lib/logging/gitFailureReason";
 import {
   advertiseRefsViaBackend,
   getArborGitClient,
@@ -13,6 +15,9 @@ import { getRepositoryPath } from "./storage.config";
 
 import type { Client } from "@grpc/grpc-js";
 import type { ScopeBounds } from "./receivePackGuard";
+
+/** How much of what git writes about a failure is kept to tell its reason */
+const MAX_STDERR_LENGTH = 4096;
 
 /** Absolute path to this project's git hooks (contains `pre-receive`) */
 export const HOOKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "hooks");
@@ -153,18 +158,21 @@ export async function advertiseRefs(
     });
 
     const chunks: Buffer[] = [];
+    let stderr = "";
 
     gitProcess.stdout.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
 
     gitProcess.stderr.on("data", (chunk: Buffer) => {
-      console.error(`[git ${service}] stderr:`, chunk.toString());
+      stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_LENGTH);
     });
 
     gitProcess.on("close", (code) => {
       if (code !== 0) {
-        console.error(`[git ${service}] exited with code ${code}`);
+        console.error(
+          `[git ${service}] exited with code ${code}: ${gitFailureReason(stderr) ?? "unknown reason"}`,
+        );
         resolve({ data: Buffer.alloc(0), success: false });
         return;
       }
@@ -184,7 +192,7 @@ export async function advertiseRefs(
     });
 
     gitProcess.on("error", (err) => {
-      console.error(`[git ${service}] error:`, err);
+      console.error(`[git ${service}] error:`, describeGitError(err));
       resolve({ data: Buffer.alloc(0), success: false });
     });
   });
@@ -303,18 +311,21 @@ async function executeGitService(
     });
 
     const chunks: Buffer[] = [];
+    let stderr = "";
 
     gitProcess.stdout.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
 
     gitProcess.stderr.on("data", (chunk: Buffer) => {
-      console.error(`[git ${service}] stderr:`, chunk.toString());
+      stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_LENGTH);
     });
 
     gitProcess.on("close", (code) => {
       if (code !== 0) {
-        console.error(`[git ${service}] exited with code ${code}`);
+        console.error(
+          `[git ${service}] exited with code ${code}: ${gitFailureReason(stderr) ?? "unknown reason"}`,
+        );
         resolve({ data: Buffer.alloc(0), success: false });
         return;
       }
@@ -323,7 +334,7 @@ async function executeGitService(
     });
 
     gitProcess.on("error", (err) => {
-      console.error(`[git ${service}] error:`, err);
+      console.error(`[git ${service}] error:`, describeGitError(err));
       resolve({ data: Buffer.alloc(0), success: false });
     });
 

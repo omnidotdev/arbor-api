@@ -42,6 +42,7 @@ import {
   verificationCheckTable,
 } from "lib/db/schema";
 import { storageKeyWithOwner } from "lib/git/storageKey";
+import describeError from "lib/logging/describeError";
 import { EXPORT_PAGE_SIZE, isoTimestamp, paged } from "./jsonStream";
 
 import type { SQL } from "drizzle-orm";
@@ -211,7 +212,7 @@ export const arborExportDocument = (
     listRefs,
     gitBaseUrl,
     pageSize = EXPORT_PAGE_SIZE,
-    logError = (message, error) => console.error(message, error),
+    logError = (message, error) => console.error(message, describeError(error)),
   } = options;
 
   /** A paged read keyed by the row's `id` */

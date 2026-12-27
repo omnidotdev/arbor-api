@@ -483,7 +483,7 @@ export const resolveUserFromToken = async (
   } catch (err) {
     if (!isTokenRefused(err)) throw authUnavailable(err);
     if (err instanceof AuthenticationError)
-      console.error(`[Auth] ${err.code}: ${err.message}`);
+      console.error("[Auth] Token refused:", describeError(err).error);
 
     return null;
   }

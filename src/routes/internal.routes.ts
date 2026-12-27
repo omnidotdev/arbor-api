@@ -5,6 +5,8 @@ import {
   resolveUserFromPatOrThrow,
 } from "lib/auth/personalAccessToken";
 import { mintRepositoryReadToken } from "lib/auth/repositoryReadToken";
+import errorHandler from "lib/errors/errorHandler";
+import describeError from "lib/logging/describeError";
 
 import type {
   MintRepositoryReadTokenArgs,
@@ -155,7 +157,7 @@ export const createInternalRoutes = ({
         return await handleMint({ authenticate, mint }, params, request, set);
       } catch (error) {
         // Never a refusal: the caller retries. The detail stays in the log
-        console.error("[ReadTokens] Mint failed:", error);
+        console.error("[ReadTokens] Mint failed:", describeError(error));
         set.status = 503;
         return {
           error: "Token minting is temporarily unavailable, try again shortly",
@@ -179,6 +181,7 @@ export const createInternalRoutes = ({
  */
 export const createInternalApp = (deps: InternalRouteDeps = {}) =>
   new Elysia({ name: "arbor-internal" })
+    .use(errorHandler)
     .use(createInternalRoutes(deps))
     .all("*", ({ set }) => {
       set.status = 404;

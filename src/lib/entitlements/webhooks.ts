@@ -7,6 +7,7 @@ import {
   entitlementCacheTarget,
   invalidateEntitlements,
 } from "lib/entitlements";
+import describeError from "lib/logging/describeError";
 
 import type { BillingEntity } from "lib/entitlements";
 
@@ -146,7 +147,10 @@ const entitlementsWebhook = new Elysia().post(
       set.status = 200;
       return { received: true };
     } catch (err) {
-      console.error("Error processing entitlements webhook:", err);
+      console.error(
+        "Error processing entitlements webhook:",
+        describeError(err),
+      );
       set.status = 500;
       return { error: "Internal Server Error" };
     }

@@ -16,6 +16,7 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 import { NAME_UNAVAILABLE_MESSAGE, isAnothersFormerPath } from "./formerPath";
 import {
@@ -280,7 +281,9 @@ export const createRepository = async ({
       organizationId: organizationId || observer.id,
       subject: fullRepository.id,
     })
-    .catch((err) => console.warn("[arbor] Event emit failed", err));
+    .catch((err) =>
+      console.warn("[arbor] Event emit failed", describeError(err)),
+    );
 
   return {
     rowId: fullRepository.id,

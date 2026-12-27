@@ -16,6 +16,7 @@ import {
   repositoryService,
   storageKeyFor,
 } from "lib/git";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 import { payloadRepository } from "./payloadRepository";
 
@@ -525,7 +526,10 @@ const GitMutationsPlugin = extendSchema((build) => {
                         subject: repositoryId,
                       })
                       .catch((err) =>
-                        console.warn("[arbor] Event emit failed", err),
+                        console.warn(
+                          "[arbor] Event emit failed",
+                          describeError(err),
+                        ),
                       );
 
                     return {
@@ -691,7 +695,10 @@ const GitMutationsPlugin = extendSchema((build) => {
                         subject: repositoryId,
                       })
                       .catch((err) =>
-                        console.warn("[arbor] Event emit failed", err),
+                        console.warn(
+                          "[arbor] Event emit failed",
+                          describeError(err),
+                        ),
                       );
 
                     return { success: true, error: null };
@@ -908,7 +915,10 @@ const GitMutationsPlugin = extendSchema((build) => {
                         subject: pullRequestId,
                       })
                       .catch((err) =>
-                        console.warn("[arbor] Event emit failed", err),
+                        console.warn(
+                          "[arbor] Event emit failed",
+                          describeError(err),
+                        ),
                       );
 
                     return {

@@ -1,4 +1,5 @@
 import { organizationRepositoryCreateDenial } from "lib/auth/organizationRoles";
+import describeError from "lib/logging/describeError";
 import { isFirstPartyServiceUser } from "./createWorkspaceRepository";
 import { PRIVATE_REPOSITORY_LIMIT_MESSAGE } from "./privateRepositoryLimit";
 import {
@@ -141,7 +142,10 @@ export const setWorkspaceRepositoryVisibility = async ({
 
   // Best-effort: search catches up on the next update if this fails
   await reindex(change.repository).catch((error) =>
-    console.error("[Repository] Visibility reindex failed:", error),
+    console.error(
+      "[Repository] Visibility reindex failed:",
+      describeError(error),
+    ),
   );
 
   return result;

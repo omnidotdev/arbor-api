@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 
 import { checkPermission } from "lib/authz";
 import { organizationTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 
 /**
  * Who may change an organization through the GraphQL API.
@@ -94,7 +95,7 @@ export const mayChangeOrganization = async ({
     );
   } catch (error) {
     console.error("[authz] workspace role check failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
     });
     return false;
   }

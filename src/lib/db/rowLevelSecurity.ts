@@ -1,3 +1,5 @@
+import describeError from "lib/logging/describeError";
+
 /** How the connection role stands in relation to row-level security */
 interface DatabaseRoleRow {
   current_user: string;
@@ -64,7 +66,7 @@ export const warnIfRowLevelSecurityIsBypassed = async (
     // a database blip must not take the boot path down
     console.warn(
       "Could not determine the database role, skipping the row-level security check:",
-      err instanceof Error ? err.message : err,
+      describeError(err),
     );
     return;
   }

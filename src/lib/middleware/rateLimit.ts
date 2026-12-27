@@ -1,5 +1,5 @@
 import { clientIpKey } from "@omnidotdev/providers";
-import { Elysia } from "elysia";
+import { Elysia, status } from "elysia";
 
 /**
  * Simple in-memory rate limiter with sliding window.
@@ -131,7 +131,7 @@ export const rateLimit = (config: Partial<RateLimitConfig> = {}) => {
         set.headers["Retry-After"] = String(
           Math.ceil((resetAt - Date.now()) / 1000),
         );
-        throw new Error(options.message);
+        throw status(429, options.message);
       }
 
       return {};

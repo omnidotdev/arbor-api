@@ -1,6 +1,7 @@
 import { and, inArray, isNull } from "drizzle-orm";
 
 import { productRepositoryGrantTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 import { deleteProductJobTokens } from "./productGrant.service";
 
@@ -89,6 +90,8 @@ export const emitProductGrantsRevokedOnMove = (
       },
       organizationId: sourceOrganizationId ?? repositoryId,
       subject: grant.id,
-    }).catch((err) => console.warn("[arbor] Event emit failed", err));
+    }).catch((err) =>
+      console.warn("[arbor] Event emit failed", describeError(err)),
+    );
   }
 };

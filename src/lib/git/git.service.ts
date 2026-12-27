@@ -34,6 +34,7 @@ const BACKEND_DIFF_STATUS: Record<string, DiffStatus> = {
   DIFF_STATUS_TYPE_CHANGED: "TYPE_CHANGED",
 };
 
+import describeGitError from "lib/logging/describeGitError";
 import { getRepositoryPath } from "./storage.config";
 
 import type { Client } from "@grpc/grpc-js";
@@ -1082,7 +1083,10 @@ export const gitService = {
         await createBranchViaBackend(client, owner, repo, branchName, ref);
         return true;
       } catch (error) {
-        console.error("[gitService.createBranch] arbor-git failed:", error);
+        console.error(
+          "[gitService.createBranch] arbor-git failed:",
+          describeGitError(error),
+        );
         return false;
       }
     }
@@ -1118,7 +1122,10 @@ export const gitService = {
       try {
         return await deleteBranchViaBackend(client, owner, repo, branchName);
       } catch (error) {
-        console.error("[gitService.deleteBranch] arbor-git failed:", error);
+        console.error(
+          "[gitService.deleteBranch] arbor-git failed:",
+          describeGitError(error),
+        );
         return false;
       }
     }
@@ -1150,7 +1157,10 @@ export const gitService = {
         await createTagViaBackend(client, owner, repo, tagName, target);
         return true;
       } catch (error) {
-        console.error("[gitService.createTag] arbor-git failed:", error);
+        console.error(
+          "[gitService.createTag] arbor-git failed:",
+          describeGitError(error),
+        );
         return false;
       }
     }
@@ -1181,7 +1191,10 @@ export const gitService = {
       try {
         return await deleteTagViaBackend(client, owner, repo, tagName);
       } catch (error) {
-        console.error("[gitService.deleteTag] arbor-git failed:", error);
+        console.error(
+          "[gitService.deleteTag] arbor-git failed:",
+          describeGitError(error),
+        );
         return false;
       }
     }
@@ -1264,7 +1277,10 @@ export const gitService = {
 
       return true;
     } catch (error) {
-      console.error("[gitService.setDefaultBranch] failed:", error);
+      console.error(
+        "[gitService.setDefaultBranch] failed:",
+        describeGitError(error),
+      );
       return false;
     }
   },
@@ -1388,7 +1404,10 @@ export const gitService = {
       };
     } catch (error) {
       // Logged server-side only: the raw git error is not for the client
-      console.error(`[Git] Failed to merge ${owner}/${repo}:`, error);
+      console.error(
+        `[Git] Failed to merge ${owner}/${repo}:`,
+        describeGitError(error),
+      );
       return { sha: null, error: "Merge failed" };
     }
   },
@@ -1424,7 +1443,7 @@ export const gitService = {
       } catch (error) {
         console.error(
           `[Git] Failed to record merge intent for ${owner}/${repo} change ${changeId}:`,
-          error,
+          describeGitError(error),
         );
         return false;
       }
@@ -1446,7 +1465,7 @@ export const gitService = {
     } catch (error) {
       console.error(
         `[Git] Failed to record merge intent for ${owner}/${repo} change ${changeId}:`,
-        error,
+        describeGitError(error),
       );
       return false;
     }
@@ -1552,7 +1571,7 @@ export const gitService = {
     } catch (error) {
       console.error(
         `[Git] Failed to merge change ${commitOid} into ${owner}/${repo} ${targetBranch}:`,
-        error,
+        describeGitError(error),
       );
       return { sha: null, mode: null, error: "merge failed" };
     }

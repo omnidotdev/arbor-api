@@ -8,6 +8,7 @@ import { extendSchema } from "postgraphile/utils";
 import { composeApplicationReceivedEmail } from "lib/beta/betaEmails";
 import { appBaseUrl } from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import events, { notifications } from "lib/providers";
 
 import type { EmailParams } from "@omnidotdev/providers/notifications";
@@ -185,7 +186,9 @@ export const submitTesterApplication = async ({
       version: application.ndaVersion,
       acceptedAt: application.ndaAcceptedAt,
     },
-  }).catch((err) => console.warn("[arbor] Event emit failed", err));
+  }).catch((err) =>
+    console.warn("[arbor] Event emit failed", describeError(err)),
+  );
 
   // best-effort application-received confirmation, mirroring the emit above: it
   // must not fail the mutation, and is skipped when no sender is wired
@@ -196,7 +199,10 @@ export const submitTesterApplication = async ({
         appUrl: appUrl ?? "https://arbor.omni.dev",
       }),
     ).catch((err) =>
-      console.warn("[arbor] Application confirmation email failed", err),
+      console.warn(
+        "[arbor] Application confirmation email failed",
+        describeError(err),
+      ),
     );
   }
 

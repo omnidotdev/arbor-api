@@ -8,6 +8,7 @@ import {
   resolveRepositoryRedirect,
   resolveRepositorySummary,
 } from "lib/git/gitAccess";
+import describeError from "lib/logging/describeError";
 
 import type { TokenScope } from "lib/auth/tokenScope";
 import type { SelectUser } from "lib/db/schema";
@@ -266,7 +267,9 @@ export const startRepositoryReadTokenSweep = (
         if (count)
           console.info(`[ReadTokens] Swept ${count} expired read tokens`);
       })
-      .catch((err) => console.warn("[ReadTokens] Sweep failed:", err));
+      .catch((err) =>
+        console.warn("[ReadTokens] Sweep failed:", describeError(err)),
+      );
 
   void run();
   const timer = setInterval(run, intervalMs);

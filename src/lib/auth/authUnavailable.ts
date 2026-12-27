@@ -1,6 +1,6 @@
 import { ACCESS_TOKEN_ERROR, AuthenticationError } from "@omnidotdev/providers";
 
-import { describeError } from "lib/idp/deletionTransaction";
+import describeError from "lib/logging/describeError";
 
 /** What a person is told while credentials cannot be checked */
 export const AUTH_UNAVAILABLE_MESSAGE =
@@ -32,9 +32,6 @@ export const isTokenRefused = (err: unknown): boolean =>
  */
 export const authUnavailable = (err: unknown): AuthUnavailableError => {
   if (err instanceof AuthUnavailableError) return err;
-  console.error("[Auth] Could not check a credential", {
-    ...describeError(err),
-    ...(err instanceof AuthenticationError ? { reason: err.message } : {}),
-  });
+  console.error("[Auth] Could not check a credential", describeError(err));
   return new AuthUnavailableError();
 };

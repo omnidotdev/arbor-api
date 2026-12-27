@@ -1,5 +1,7 @@
 import { sql } from "drizzle-orm";
 
+import describe from "lib/logging/describeError";
+
 import type { dbPool } from "lib/db/db";
 
 export type Database = typeof dbPool;
@@ -16,11 +18,12 @@ const errorCode = (err: unknown): string | undefined => {
 };
 
 /**
- * What can be logged about an error: its name and code, never its message,
- * which can carry row values
+ * What a structured log line says of an error, with the database's code as a
+ * field of its own
+ * @see describe
  */
 export const describeError = (err: unknown) => ({
-  error: err instanceof Error ? err.name : typeof err,
+  error: describe(err),
   code: errorCode(err),
 });
 

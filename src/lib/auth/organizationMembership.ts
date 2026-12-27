@@ -9,6 +9,7 @@ import {
   organizationTable,
   userTable,
 } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type {
@@ -240,7 +241,10 @@ export const syncOrganizationMemberships = async (
     }
   } catch (err) {
     // Never block authentication on the mirror
-    console.warn("[Auth] Organization membership sync failed:", err);
+    console.warn(
+      "[Auth] Organization membership sync failed:",
+      describeError(err),
+    );
   }
 };
 
@@ -404,7 +408,10 @@ export const refreshMembershipsFromDirectory = async (
     }
   } catch (err) {
     // Never block authentication on the mirror
-    console.warn("[Auth] Workspace directory refresh failed:", err);
+    console.warn(
+      "[Auth] Workspace directory refresh failed:",
+      describeError(err),
+    );
   }
 };
 
@@ -554,7 +561,9 @@ export const startStaleMembershipSweep = (
         if (removed > 0)
           console.info(`[Auth] Swept ${removed} stale memberships`);
       })
-      .catch((err) => console.warn("[Auth] Membership sweep failed:", err));
+      .catch((err) =>
+        console.warn("[Auth] Membership sweep failed:", describeError(err)),
+      );
 
   void run();
   const timer = setInterval(run, intervalMs);
@@ -586,7 +595,10 @@ export const readOrganizationClaims = async (
 
     return toOrganizationClaims(rows as MembershipRow[], now);
   } catch (err) {
-    console.warn("[Auth] Organization membership read failed:", err);
+    console.warn(
+      "[Auth] Organization membership read failed:",
+      describeError(err),
+    );
     return [];
   }
 };

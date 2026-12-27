@@ -5,6 +5,7 @@ import {
   toRepositoryOwnership,
 } from "lib/auth/repositoryAuthority";
 import { repositoryTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import { indexRepository, isSearchEnabled } from "lib/search";
 import {
   PRIVATE_REPOSITORY_LIMIT_MESSAGE,
@@ -181,7 +182,10 @@ export const setRepositoryVisibility = async ({
 
   // Best-effort: search catches up on the next update if this fails
   await reindex(change.repository).catch((error) =>
-    console.error("[Repository] Visibility reindex failed:", error),
+    console.error(
+      "[Repository] Visibility reindex failed:",
+      describeError(error),
+    ),
   );
 
   return result;

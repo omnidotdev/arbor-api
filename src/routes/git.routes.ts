@@ -48,6 +48,8 @@ import {
   FEATURE_KEYS,
   billingBypassOrgIds,
 } from "lib/graphql/plugins/authorization/constants";
+import describeError from "lib/logging/describeError";
+import describeGitError from "lib/logging/describeGitError";
 import events from "lib/providers";
 
 import type {
@@ -614,7 +616,7 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       } catch (error) {
         // The git backend could not answer: fail rather than 404 a file that
         // may exist, without leaking the backend error
-        console.error("[git] raw file read failed:", error);
+        console.error("[git] raw file read failed:", describeGitError(error));
         set.status = 503;
         return { error: "File is temporarily unavailable, try again shortly" };
       }
@@ -784,7 +786,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
       try {
         repoBytes = await getRepositorySize(repository.id, storage);
       } catch (error) {
-        console.error("[git] repository size check failed:", error);
+        console.error(
+          "[git] repository size check failed:",
+          describeGitError(error),
+        );
         set.status = 503;
         return {
           error: "Push is temporarily unavailable, try again shortly",
@@ -817,7 +822,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
             dbPool,
           );
         } catch (error) {
-          console.error("[git] storage usage check failed:", error);
+          console.error(
+            "[git] storage usage check failed:",
+            describeError(error),
+          );
           set.status = 503;
           return {
             error: "Push is temporarily unavailable, try again shortly",
@@ -916,7 +924,9 @@ const gitRoutes = new Elysia({ prefix: "/git" })
           organizationId: repository.organizationId || gate.caller.user.id,
           subject: repository.id,
         })
-        .catch((err) => console.warn("[arbor] Event emit failed", err));
+        .catch((err) =>
+          console.warn("[arbor] Event emit failed", describeError(err)),
+        );
 
       if (advancedDefaultBranch) {
         void discoverDependencies({
@@ -925,7 +935,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
-          console.error("[git] auto dependency discovery failed:", error),
+          console.error(
+            "[git] auto dependency discovery failed:",
+            describeError(error),
+          ),
         );
         void reconcileProjectMembership({
           observer: { id: gate.caller.user.id },
@@ -933,7 +946,10 @@ const gitRoutes = new Elysia({ prefix: "/git" })
           db: dbPool,
           input: { repositoryId: repository.id },
         }).catch((error) =>
-          console.error("[git] auto project membership sync failed:", error),
+          console.error(
+            "[git] auto project membership sync failed:",
+            describeError(error),
+          ),
         );
       }
 

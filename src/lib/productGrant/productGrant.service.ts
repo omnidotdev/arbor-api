@@ -16,6 +16,7 @@ import {
   personalAccessTokenTable,
   productRepositoryGrantTable,
 } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import events from "lib/providers";
 
 import type { RoleClaim } from "lib/auth/repositoryAuthority";
@@ -401,7 +402,9 @@ export const grantRepositoryToProduct = async (
       },
       organizationId: repository.idpOrganizationId,
       subject: grantId,
-    }).catch((err) => console.warn("[arbor] Event emit failed", err));
+    }).catch((err) =>
+      console.warn("[arbor] Event emit failed", describeError(err)),
+    );
   }
 
   return { grant: await loadGrantPayload(db, grantId), error: null };
@@ -602,7 +605,9 @@ export const revokeProductRepositoryGrant = async ({
       organizationId:
         repository?.organization?.idpOrganizationId ?? repositoryId,
       subject: revoked.id,
-    }).catch((err) => console.warn("[arbor] Event emit failed", err));
+    }).catch((err) =>
+      console.warn("[arbor] Event emit failed", describeError(err)),
+    );
   }
 
   return { grant: await loadGrantPayload(db, grant.id), error: null };

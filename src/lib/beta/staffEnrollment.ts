@@ -3,6 +3,7 @@ import { submitApplication } from "@omnidotdev/providers/events";
 
 import { AUTHZ_API_URL, AUTHZ_SERVICE_KEY } from "lib/config/env.config";
 import { testerApplicationTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 
 import type { StaffGate } from "@omnidotdev/providers";
 import type { SelectTesterApplication, SelectUser } from "lib/db/schema";
@@ -154,10 +155,10 @@ export const ensureStaffEnrollment = async ({
         acceptedAt: application.ndaAcceptedAt,
       },
     }).catch((err) =>
-      console.warn("[arbor] Staff enrollment emit failed", err),
+      console.warn("[arbor] Staff enrollment emit failed", describeError(err)),
     );
   } catch (err) {
     // best-effort: staff auto-approval must never fail the request it runs in
-    console.warn("[arbor] Staff enrollment failed", err);
+    console.warn("[arbor] Staff enrollment failed", describeError(err));
   }
 };

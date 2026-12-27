@@ -41,6 +41,7 @@ import {
   repositoryTable,
   userTable,
 } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import { indexRepository, isSearchEnabled } from "lib/search";
 
 /** The service user whose collaborator grant marks a Keystone repository */
@@ -140,7 +141,7 @@ const run = async () => {
 };
 
 run().catch(async (err) => {
-  console.error("[BackfillSiteVisibility] failed:", err);
+  console.error("[BackfillSiteVisibility] failed:", describeError(err));
   await pgPool.end().catch(() => undefined);
   process.exit(1);
 });

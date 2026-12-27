@@ -12,6 +12,7 @@ import { isWithinLimit as checkLimit } from "@omnidotdev/providers/billing";
 import { GraphQLError } from "graphql";
 
 import { BILLING_BYPASS_ORG_IDS } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 import { ENTITLEMENTS_CACHE_TTL_MS, billing } from "lib/providers";
 import { graphLevelValue, tierValue } from "./values";
 
@@ -230,7 +231,10 @@ async function billingEntityId(organizationId: string): Promise<string> {
   } catch (error) {
     // Unresolvable now: the lookup by the raw id finds no plan, so the
     // organization reads as the free tier (never a paid one) until it resolves
-    console.error("[entitlements] billing entity lookup failed:", error);
+    console.error(
+      "[entitlements] billing entity lookup failed:",
+      describeError(error),
+    );
     return organizationId;
   }
   if (!resolved) return organizationId;
