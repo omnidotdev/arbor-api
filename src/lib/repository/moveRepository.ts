@@ -36,6 +36,9 @@ const TARGET_PRIVATE_LIMIT_MESSAGE =
 /** Thrown inside the move's transaction to roll it back at the private limit */
 class TargetPrivateLimitReached extends Error {}
 
+/** Thrown to roll the move back when the storage moved since it was read */
+class StorageKeyChanged extends Error {}
+
 /** Result of moving a repository; `error` is null on success */
 export interface MoveRepositoryResult {
   rowId: string | null;
@@ -258,10 +261,17 @@ export const moveRepositoryInto = async ({
       // changing before the move writes
       await lockWorkspacePrivateRepositories(tx, target.id);
       const [current] = await tx
-        .select({ visibility: repositoryTable.visibility })
+        .select({
+          visibility: repositoryTable.visibility,
+          storageKey: repositoryTable.storageKey,
+        })
         .from(repositoryTable)
         .where(eq(repositoryTable.id, repository.id))
         .for("update");
+      // Whether storage had to move was decided before the lock. Wrong now, it
+      // would leave the storage at a path the new owner's row does not name
+      if (current && current.storageKey !== repository.storageKey)
+        throw new StorageKeyChanged();
       if (
         current?.visibility === "private" &&
         !(await roomForPrivateRepository(tx, target.id, checkLimit))
@@ -317,6 +327,11 @@ export const moveRepositoryInto = async ({
     if (storageMoves) await relocate(newOwner, repository.slug, previousOwner);
     if (error instanceof TargetPrivateLimitReached) {
       return moveFailure(TARGET_PRIVATE_LIMIT_MESSAGE);
+    }
+    if (error instanceof StorageKeyChanged) {
+      return moveFailure(
+        "The move is temporarily unavailable, try again shortly",
+      );
     }
     console.error("[arbor] repository transfer failed", error);
     return moveFailure("Failed to move the repository");

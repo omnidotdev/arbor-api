@@ -11,12 +11,13 @@ import {
   getRepositoryInfoViaBackend,
   initRepositoryViaBackend,
   isArborGitEnabled,
+  moveStorageViaBackend,
   purgeRepositoryViaBackend,
   relocateRepositoryViaBackend,
   renameRepositoryViaBackend,
   repositoryExistsViaBackend,
 } from "./grpcClient";
-import { assertRepositoryPathSegments } from "./pathSegments";
+import { ID_STORAGE_OWNER, assertRepositoryPathSegments } from "./pathSegments";
 import {
   ensureOwnerDirectory,
   getRepositoryPath,
@@ -25,6 +26,8 @@ import {
 import { idStorageKey, storageKeyFor } from "./storageKey";
 
 import type { dbPool } from "lib/db/db";
+import type { StorageMoveOutcome } from "./grpcClient";
+import type { StorageKey } from "./storageKey";
 
 /**
  * Whether every owner and slug is a safe storage path segment. Checked before
@@ -147,6 +150,47 @@ export const repositoryService = {
     }
 
     await rm(getRepositoryPath(owner, name), { recursive: true, force: true });
+  },
+
+  /**
+   * Move a repository's storage between its owner path and its id path, once
+   * (see `lib/repository/migrateStorage`). Exactly one side must be the id
+   * path. Safe to repeat: the outcome says what was found, and nothing is
+   * touched unless only the source exists. Throws when it cannot tell
+   */
+  async moveStorage(
+    from: StorageKey,
+    to: StorageKey,
+    { dryRun }: { dryRun: boolean },
+  ): Promise<StorageMoveOutcome> {
+    assertRepositoryPathSegments(from.owner, from.name);
+    assertRepositoryPathSegments(to.owner, to.name);
+    if ((from.owner === ID_STORAGE_OWNER) === (to.owner === ID_STORAGE_OWNER))
+      throw new Error("A storage move goes between an owner and an id path");
+
+    const client = getArborGitClient();
+    if (isArborGitEnabled() && client)
+      return moveStorageViaBackend(client, from, to, dryRun);
+
+    const [source, target] = [from, to].map(({ owner, name }) =>
+      getRepositoryPath(owner, name),
+    ) as [string, string];
+    const present = (path: string) =>
+      access(path).then(
+        () => true,
+        (error) => {
+          if ((error as { code?: string }).code === "ENOENT") return false;
+          throw error;
+        },
+      );
+    const [atSource, atTarget] = [await present(source), await present(target)];
+    if (!atSource) return atTarget ? "already-moved" : "source-missing";
+    if (atTarget) return "both-exist";
+    if (!dryRun) {
+      await ensureOwnerDirectory(to.owner);
+      await rename(source, target);
+    }
+    return "moved";
   },
 
   /**
