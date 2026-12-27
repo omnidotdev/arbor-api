@@ -63,8 +63,13 @@ const stubDb = {
       },
     }),
   }),
-  // Subqueries naming a workspace or member by identity-provider id
-  select: () => ({ from: () => ({ where: () => ({}) }) }),
+  // Subqueries naming a workspace or member by identity-provider id, and
+  // the workspace cleanup's lock on the accounts owning rows in it (none)
+  select: () => ({
+    from: () => ({
+      where: () => ({ orderBy: () => ({ for: async () => [] }) }),
+    }),
+  }),
   execute: async () => {},
   transaction: async (work: (tx: unknown) => Promise<unknown>) => work(stubDb),
 };
@@ -172,9 +177,9 @@ describe("idp webhook", () => {
 
     expect(res.status).toBe(200);
     expect(dbCalls.update).toHaveLength(1);
-    // and the deleted workspace's mirrored memberships go with it, then what
-    // deleted accounts left in it (repositories, projects, agents, topics)
-    expect(dbCalls.delete).toHaveLength(5);
+    // and the deleted workspace's mirrored memberships go with it (no
+    // deleted account owns anything in it here)
+    expect(dbCalls.delete).toHaveLength(1);
   });
 
   test("a member.removed event drops that membership and logs a receipt", async () => {

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import {
   and,
+  asc,
   eq,
   inArray,
   isNotNull,
@@ -65,44 +66,19 @@ const OWNED_TABLES = [
 type OwnedTable = (typeof OWNED_TABLES)[number];
 
 /**
- * Workspaces whose rows this account owns count as its own: workspaces
- * already deleted, and its own personal workspace. Gatekeeper deletes the
- * personal workspace with the account, and its `organization.deleted` only
- * marks the row, so its content goes here, as it did when the account's row
- * was deleted outright.
- *
- * Arbor does not record whose personal workspace it is. Gatekeeper makes its
- * owner its only `owner` member, so this reads the account's mirrored
- * membership. When that is gone (pruned as stale, or removed by the
- * workspace's deletion arriving first), the workspace is either already
- * marked deleted, or `deleteDeletedAccountContent` removes the content when
- * its deletion arrives. Rows in somebody else's personal workspace are kept,
- * like any workspace's
+ * Workspaces already deleted. Rows an account owns in one are its alone now,
+ * so they go with the account. Rows in a live workspace (personal or not)
+ * wait for that workspace's own `organization.deleted`, which removes what
+ * deleted accounts left in it (see `markWorkspaceDeleted`): Arbor cannot tell
+ * whose a personal workspace is (it can have co-owners, and a workspace
+ * converted to a team keeps `is_personal`), and Gatekeeper sends that event,
+ * retried, only once the workspace is really gone
  */
-const ownWorkspaces = (tx: Transaction, userId: string) =>
+const deletedWorkspaces = (tx: Transaction) =>
   tx
     .select({ id: organizationTable.id })
     .from(organizationTable)
-    .where(
-      or(
-        isNotNull(organizationTable.deletedAt),
-        and(
-          eq(organizationTable.isPersonal, true),
-          inArray(
-            organizationTable.id,
-            tx
-              .select({ id: organizationMemberTable.organizationId })
-              .from(organizationMemberTable)
-              .where(
-                and(
-                  eq(organizationMemberTable.userId, userId),
-                  sql`${organizationMemberTable.roles} @> '["owner"]'::jsonb`,
-                ),
-              ),
-          ),
-        ),
-      ),
-    );
+    .where(isNotNull(organizationTable.deletedAt));
 
 /** Rows of `table` that were this account's alone */
 const theirsAlone = (tx: Transaction, table: OwnedTable, userId: string) =>
@@ -110,7 +86,7 @@ const theirsAlone = (tx: Transaction, table: OwnedTable, userId: string) =>
     eq(table.ownerId, userId),
     or(
       isNull(table.organizationId),
-      inArray(table.organizationId, ownWorkspaces(tx, userId)),
+      inArray(table.organizationId, deletedWorkspaces(tx)),
     ),
   );
 
@@ -164,14 +140,32 @@ const hasWorkInOthersRepositories = async (tx: Transaction, userId: string) => {
 };
 
 /**
+ * What still references an account after its own rows are gone: rows it
+ * owns in live workspaces, and its work in other people's repositories
+ */
+const whatKeepsRow = async (tx: Transaction, userId: string) => {
+  const kept = {
+    repositories: await countOwned(tx, repositoryTable, userId),
+    projects: await countOwned(tx, projectTable, userId),
+    agents: await countOwned(tx, agentTable, userId),
+    topics: await countOwned(tx, topicTable, userId),
+  };
+  const keep =
+    kept.repositories + kept.projects + kept.agents + kept.topics > 0 ||
+    (await hasWorkInOthersRepositories(tx, userId));
+  return { kept, keep };
+};
+
+/**
  * Delete an account the identity provider deleted.
  *
  * What was the person's alone goes: their repositories, projects, agents and
- * topics outside any workspace, in their own personal workspace or in a
- * workspace already deleted, and their access tokens, workspace memberships,
- * collaborator grants and tester applications. What others still have stays:
- * what they created in a workspace, and the pull requests, comments, reviews
- * and stacks they wrote in other people's repositories. When there is any,
+ * topics outside any workspace or in a workspace already deleted, and their
+ * access tokens, workspace memberships, collaborator grants and tester
+ * applications. What they created in a live workspace (their personal
+ * workspace included) stays until that workspace is deleted, and so do the
+ * pull requests, comments, reviews and stacks they wrote in other people's
+ * repositories. When there is any,
  * the row is kept and anonymized in place, since those rows reference it and
  * would cascade with it (or, for a merge, block the delete). Its username is
  * kept, as it is the owner segment of its repositories' storage paths, so
@@ -189,11 +183,13 @@ export const deleteUserByIdentity = async (
   identityProviderId: string,
 ): Promise<UserDeletionResult> =>
   inDeletionTransaction(db, async (tx) => {
-    // Locked so concurrent deletions of this account run one after another.
-    // A write for the account already waiting on the row (a repository, a
-    // token, a membership) can still land once this commits, on the
-    // anonymized row; such a row cannot sign in, and its tokens are refused
-    // (see `isDeletedAccount`)
+    // Locked first, and only this one row, as the workspace cleanup in
+    // `markWorkspaceDeleted` locks accounts before anything else too. It
+    // makes a repository being created for the account either count below or
+    // wait for this to finish. A write for the account already waiting on
+    // the row (a repository, a token, a membership) can still land once this
+    // commits, on the anonymized row; such a row cannot sign in, and its
+    // tokens are refused (see `isDeletedAccount`)
     const [user] = await tx
       .select({ id: userTable.id })
       .from(userTable)
@@ -218,15 +214,7 @@ export const deleteUserByIdentity = async (
       if (table === repositoryTable) repositoriesDeleted = removed.length;
     }
 
-    const kept = {
-      repositories: await countOwned(tx, repositoryTable, user.id),
-      projects: await countOwned(tx, projectTable, user.id),
-      agents: await countOwned(tx, agentTable, user.id),
-      topics: await countOwned(tx, topicTable, user.id),
-    };
-    const keepsRow =
-      kept.repositories + kept.projects + kept.agents + kept.topics > 0 ||
-      (await hasWorkInOthersRepositories(tx, user.id));
+    const { kept, keep: keepsRow } = await whatKeepsRow(tx, user.id);
 
     const result = {
       deleted: 1,
@@ -275,21 +263,63 @@ export const deleteUserByIdentity = async (
 /**
  * When a workspace is deleted, remove the rows in it owned by accounts that
  * were already deleted: kept only for the workspace, they now belong to no
- * one. This is the other order of a personal workspace's deletion (the
- * account's deletion first), and it holds for any workspace. Idempotent
- * @returns How many repositories were removed
+ * one. An anonymized account left with nothing that references it is
+ * deleted too, so it stops holding its username. Idempotent.
+ *
+ * Runs after the workspace's `deleted_at` has committed, and locks the
+ * accounts owning rows in it (ordered by id) before reading which are
+ * deleted. An account deletion running at the same time holds its own row
+ * from its start: it either finishes first, so this reads the account as
+ * deleted once the lock is granted, or it starts after, and then sees the
+ * workspace as deleted and removes those rows itself
  */
 const deleteDeletedAccountContent = async (
   db: Database,
   organizationIds: string[],
-): Promise<number> => {
-  if (organizationIds.length === 0) return 0;
+): Promise<{ repositoriesDeleted: number; accountsRemoved: number }> => {
+  if (organizationIds.length === 0)
+    return { repositoriesDeleted: 0, accountsRemoved: 0 };
 
   return inDeletionTransaction(db, async (tx) => {
-    const deletedAccounts = tx
+    const ownersInWorkspaces = or(
+      ...OWNED_TABLES.map((table) =>
+        inArray(
+          userTable.id,
+          tx
+            .select({ id: table.ownerId })
+            .from(table)
+            .where(inArray(table.organizationId, organizationIds)),
+        ),
+      ),
+    );
+    const locked = await tx
       .select({ id: userTable.id })
       .from(userTable)
-      .where(like(userTable.email, DELETED_ACCOUNT_EMAIL_PATTERN));
+      .where(ownersInWorkspaces)
+      .orderBy(asc(userTable.id))
+      .for("update");
+    if (locked.length === 0)
+      return { repositoriesDeleted: 0, accountsRemoved: 0 };
+
+    // Read again now that the locks are held, so an account deletion that
+    // committed while this waited counts
+    const deletedAccounts = (
+      await tx
+        .select({ id: userTable.id })
+        .from(userTable)
+        .where(
+          and(
+            inArray(
+              userTable.id,
+              locked.map(({ id }) => id),
+            ),
+            like(userTable.email, DELETED_ACCOUNT_EMAIL_PATTERN),
+          ),
+        )
+        .orderBy(asc(userTable.id))
+    ).map(({ id }) => id);
+    if (deletedAccounts.length === 0)
+      return { repositoriesDeleted: 0, accountsRemoved: 0 };
 
     let repositoriesDeleted = 0;
     for (const table of OWNED_TABLES) {
@@ -304,7 +334,15 @@ const deleteDeletedAccountContent = async (
         .returning({ id: table.id });
       if (table === repositoryTable) repositoriesDeleted = removed.length;
     }
-    return repositoriesDeleted;
+
+    let accountsRemoved = 0;
+    for (const userId of deletedAccounts) {
+      if ((await whatKeepsRow(tx, userId)).keep) continue;
+      await tx.delete(userTable).where(eq(userTable.id, userId));
+      accountsRemoved++;
+    }
+
+    return { repositoriesDeleted, accountsRemoved };
   });
 };
 
@@ -336,7 +374,7 @@ export const markWorkspaceDeleted = async (
     db,
     organizationIds,
   );
-  const deletedAccountRepositoriesRemoved = await deleteDeletedAccountContent(
+  const deletedAccounts = await deleteDeletedAccountContent(
     db,
     organizationIds,
   );
@@ -344,6 +382,7 @@ export const markWorkspaceDeleted = async (
   return {
     organizationsMatched: marked.length,
     membershipsRemoved,
-    deletedAccountRepositoriesRemoved,
+    deletedAccountRepositoriesRemoved: deletedAccounts.repositoriesDeleted,
+    deletedAccountsRemoved: deletedAccounts.accountsRemoved,
   };
 };

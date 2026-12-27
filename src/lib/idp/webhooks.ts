@@ -211,6 +211,7 @@ async function handleOrganizationDeleted(
       organizationsMatched,
       membershipsRemoved,
       deletedAccountRepositoriesRemoved,
+      deletedAccountsRemoved,
     } = await markWorkspaceDeleted(dbPool, organizationId, deletedAt);
 
     // Receipt line: proves the event arrived and the handler ran
@@ -222,6 +223,7 @@ async function handleOrganizationDeleted(
         organizationsMatched,
         membershipsRemoved,
         deletedAccountRepositoriesRemoved,
+        deletedAccountsRemoved,
         timestamp: new Date().toISOString(),
       }),
     );

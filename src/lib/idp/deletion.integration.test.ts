@@ -248,14 +248,11 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     });
   });
 
-  describe("their own personal workspace", () => {
-    /** A personal workspace and its owner's mirrored membership */
-    const personalWorkspaceOf = async (
-      userId: string,
-      { mirrored = true } = {},
-    ) => {
+  describe("personal workspaces", () => {
+    /** A personal workspace with its owners' mirrored memberships */
+    const personalWorkspace = async (...ownerIds: string[]) => {
       const workspace = await insertOrganization(true);
-      if (mirrored)
+      for (const userId of ownerIds)
         await db.insert(schema.organizationMemberTable).values({
           userId,
           organizationId: workspace.id,
@@ -270,57 +267,67 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       return summary ? canReadRepository(null, summary, db) : false;
     };
 
-    test("goes with the account, while content in someone else's personal workspace stays", async () => {
-      const member = await insertUser();
-      const friend = await insertUser();
-      const own = await personalWorkspaceOf(member.id);
-      const friends = await personalWorkspaceOf(friend.id);
-      // A collaborator in the friend's personal workspace
-      await db.insert(schema.organizationMemberTable).values({
-        userId: member.id,
-        organizationId: friends.id,
-        roles: ["member"],
-      });
+    const openPullRequest = async (repositoryId: string, authorId: string) => {
+      const [pullRequest] = await db
+        .insert(schema.pullRequestTable)
+        .values({
+          number: 1,
+          repositoryId,
+          authorId,
+          title: "Change",
+          sourceBranch: "feature",
+          targetBranch: "master",
+        })
+        .returning();
+      if (!pullRequest) throw new Error("pull request not inserted");
+      return pullRequest;
+    };
 
-      const ownRepository = await insertRepository(member.id, own.id);
-      const ownProject = await insertProject(member.id, own.id);
-      const inFriends = await insertRepository(member.id, friends.id);
-      expect(await anonymousCanRead(member.username, ownRepository.slug)).toBe(
-        true,
-      );
+    test("a co-owner's deletion keeps their repository there, and others' work in it", async () => {
+      const owner = await insertUser();
+      const coOwner = await insertUser();
+      const workspace = await personalWorkspace(owner.id, coOwner.id);
+      const repository = await insertRepository(coOwner.id, workspace.id);
+      const pullRequest = await openPullRequest(repository.id, owner.id);
 
-      const result = await deleteUserByIdentity(db, member.identityProviderId);
+      const result = await deleteUserByIdentity(db, coOwner.identityProviderId);
 
       expect(result).toMatchObject({
         anonymized: true,
-        repositoriesDeleted: 1,
+        repositoriesDeleted: 0,
         workspaceRepositoriesKept: 1,
-        workspaceProjectsKept: 0,
       });
-      expect(await countRows("repository", "id", ownRepository.id)).toBe(0);
-      expect(await countRows("project", "id", ownProject.id)).toBe(0);
-      expect(await anonymousCanRead(member.username, ownRepository.slug)).toBe(
-        false,
-      );
-      expect(await countRows("repository", "id", inFriends.id)).toBe(1);
-
-      // The workspace's own deletion, then a second delivery of each, change
-      // nothing more
-      await markWorkspaceDeleted(db, own.idpOrganizationId, now());
-      await markWorkspaceDeleted(db, own.idpOrganizationId, now());
-      expect(
-        await deleteUserByIdentity(db, member.identityProviderId),
-      ).toMatchObject({ deleted: 0 });
-      expect(await countRows("repository", "id", inFriends.id)).toBe(1);
+      expect(await countRows("repository", "id", repository.id)).toBe(1);
+      expect(await countRows("pull_request", "id", pullRequest.id)).toBe(1);
     });
 
-    test("goes once the workspace's deletion arrives, when its membership was not mirrored", async () => {
-      const member = await insertUser();
-      const own = await personalWorkspaceOf(member.id, { mirrored: false });
-      const repository = await insertRepository(member.id, own.id);
+    test("a workspace converted to a team, still marked personal, keeps its owner's work", async () => {
+      const owner = await insertUser();
+      const teammate = await insertUser();
+      // Arbor's `is_personal` is only refreshed by a member's sign-in
+      const converted = await personalWorkspace(owner.id, teammate.id);
+      const repository = await insertRepository(owner.id, converted.id);
+      const project = await insertProject(owner.id, converted.id);
 
-      await deleteUserByIdentity(db, member.identityProviderId);
-      // Not yet known to be theirs, so kept for now
+      await deleteUserByIdentity(db, owner.identityProviderId);
+
+      expect(await countRows("repository", "id", repository.id)).toBe(1);
+      expect(await countRows("project", "id", project.id)).toBe(1);
+    });
+
+    test("account first, then workspace: the content goes, and the emptied row with it", async () => {
+      const member = await insertUser();
+      const own = await personalWorkspace(member.id);
+      const repository = await insertRepository(member.id, own.id);
+      const project = await insertProject(member.id, own.id);
+      expect(await anonymousCanRead(member.username, repository.slug)).toBe(
+        true,
+      );
+
+      // Kept until the workspace's own deletion
+      expect(
+        await deleteUserByIdentity(db, member.identityProviderId),
+      ).toMatchObject({ anonymized: true, workspaceRepositoriesKept: 1 });
       expect(await countRows("repository", "id", repository.id)).toBe(1);
 
       const marked = await markWorkspaceDeleted(
@@ -329,35 +336,47 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
         now(),
       );
 
-      expect(marked.deletedAccountRepositoriesRemoved).toBe(1);
+      expect(marked).toMatchObject({
+        deletedAccountRepositoriesRemoved: 1,
+        deletedAccountsRemoved: 1,
+      });
       expect(await countRows("repository", "id", repository.id)).toBe(0);
+      expect(await countRows("project", "id", project.id)).toBe(0);
       expect(await anonymousCanRead(member.username, repository.slug)).toBe(
         false,
       );
-      // A second delivery removes nothing more
+      // Nothing references the row any more, so it no longer holds the handle
+      expect(await findUser(member.id)).toBeUndefined();
+
+      // Second deliveries of either change nothing
       expect(
-        (await markWorkspaceDeleted(db, own.idpOrganizationId, now()))
-          .deletedAccountRepositoriesRemoved,
-      ).toBe(0);
+        await markWorkspaceDeleted(db, own.idpOrganizationId, now()),
+      ).toMatchObject({
+        deletedAccountRepositoriesRemoved: 0,
+        deletedAccountsRemoved: 0,
+      });
+      expect(
+        await deleteUserByIdentity(db, member.identityProviderId),
+      ).toMatchObject({ deleted: 0 });
     });
 
-    test("goes when the workspace's deletion arrives first", async () => {
+    test("workspace first, then account: the content goes with the account", async () => {
       const member = await insertUser();
-      const own = await personalWorkspaceOf(member.id);
+      const own = await personalWorkspace(member.id);
       const repository = await insertRepository(member.id, own.id);
       // Another person's work in it is not the account's to take
       const collaborator = await insertUser();
       const theirs = await insertRepository(collaborator.id, own.id);
 
       await markWorkspaceDeleted(db, own.idpOrganizationId, now());
-      // That also dropped the membership the account's deletion reads
-      expect(await countRows("organization_member", "user_id", member.id)).toBe(
-        0,
-      );
-
       const result = await deleteUserByIdentity(db, member.identityProviderId);
 
-      expect(result).toMatchObject({ deleted: 1, repositoriesDeleted: 1 });
+      expect(result).toMatchObject({
+        deleted: 1,
+        anonymized: false,
+        repositoriesDeleted: 1,
+      });
+      expect(await findUser(member.id)).toBeUndefined();
       expect(await countRows("repository", "id", repository.id)).toBe(0);
       expect(await anonymousCanRead(member.username, repository.slug)).toBe(
         false,
@@ -368,17 +387,91 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
       ).toMatchObject({ deleted: 0 });
     });
 
-    test("a live workspace keeps a deleted member's work when another workspace is deleted", async () => {
+    test("a row still referenced elsewhere stays when the workspace's content goes", async () => {
       const member = await insertUser();
-      const team = await insertOrganization();
-      const repository = await insertRepository(member.id, team.id);
+      const own = await personalWorkspace(member.id);
+      await insertRepository(member.id, own.id);
+      const friend = await insertUser();
+      const friends = await insertRepository(friend.id, null);
+      const pullRequest = await openPullRequest(friends.id, member.id);
+
       await deleteUserByIdentity(db, member.identityProviderId);
+      const marked = await markWorkspaceDeleted(
+        db,
+        own.idpOrganizationId,
+        now(),
+      );
 
-      const other = await insertOrganization();
-      await markWorkspaceDeleted(db, other.idpOrganizationId, now());
-
-      expect(await countRows("repository", "id", repository.id)).toBe(1);
+      expect(marked.deletedAccountsRemoved).toBe(0);
+      expect((await findUser(member.id))?.name).toBe(DELETED_USER_NAME);
+      expect(await countRows("pull_request", "id", pullRequest.id)).toBe(1);
     });
+
+    test("overlapping deliveries never leave the content behind", async () => {
+      const OFFSETS_MS = [0, 1, 2, 3, 5, 8];
+      const RUNS_PER_OFFSET = 12;
+      let runs = 0;
+
+      for (const offset of OFFSETS_MS) {
+        for (let run = 0; run < RUNS_PER_OFFSET; run++) {
+          const member = await insertUser();
+          const own = await personalWorkspace(member.id);
+          const repository = await insertRepository(member.id, own.id);
+
+          // Alternate which event leads
+          const account = () =>
+            deleteUserByIdentity(db, member.identityProviderId);
+          const workspace = () =>
+            markWorkspaceDeleted(db, own.idpOrganizationId, now());
+          const later = <T>(start: () => Promise<T>) =>
+            Bun.sleep(offset).then(start);
+          await (run % 2 === 0
+            ? Promise.all([account(), later(workspace)])
+            : Promise.all([workspace(), later(account)]));
+
+          expect({
+            offset,
+            run,
+            repository: await countRows("repository", "id", repository.id),
+            account: await countRows("user", "id", member.id),
+          }).toEqual({ offset, run, repository: 0, account: 0 });
+          runs++;
+        }
+      }
+
+      expect(runs).toBe(OFFSETS_MS.length * RUNS_PER_OFFSET);
+    }, 60_000);
+  });
+
+  test("a repository being created during the deletion is counted, not lost", async () => {
+    const member = await insertUser();
+    const team = await insertOrganization();
+    const creating = await (pool as Pool).connect();
+    const slug = `racing-${suffix()}`;
+
+    try {
+      // A creation in flight: inserted, not yet committed
+      await creating.query("begin");
+      const inserted = await creating.query(
+        "insert into repository (owner_id, organization_id, name, slug) values ($1, $2, $3, $3) returning id",
+        [member.id, team.id, slug],
+      );
+      const repositoryId = inserted.rows[0].id as string;
+
+      const deleting = deleteUserByIdentity(db, member.identityProviderId);
+      // The deletion waits on the creation's hold on the account
+      await Bun.sleep(200);
+      await creating.query("commit");
+      const result = await deleting;
+
+      expect(result).toMatchObject({
+        anonymized: true,
+        workspaceRepositoriesKept: 1,
+      });
+      expect(await countRows("repository", "id", repositoryId)).toBe(1);
+    } finally {
+      creating.release();
+    }
   });
 
   describe("work in other people's repositories keeps the row", () => {
