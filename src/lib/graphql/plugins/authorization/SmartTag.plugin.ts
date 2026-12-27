@@ -112,9 +112,8 @@ const SmartTagPlugin = jsonPgSmartTags({
       },
       repository_storage_task: {
         tags: {
-          // Git storage the server still has to remove. Hidden here before
-          // the table exists, so a release rolled back to after a later one
-          // created it never offers it to a caller
+          // Git storage the server still has to remove
+          // (lib/repository/storagePurge), not for any caller to list or change
           behavior: "-*",
         },
       },

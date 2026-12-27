@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 import * as schema from "lib/db/schema";
 import {
@@ -52,6 +52,17 @@ const READ = /* GraphQL */ `
           totalCount
         }
       }
+    }
+  }
+`;
+
+const CREATE = /* GraphQL */ `
+  mutation ($input: CreateRepositoryWithGitInput!) {
+    createRepositoryWithGit(input: $input) {
+      rowId
+      ownerUsername
+      slug
+      error
     }
   }
 `;
@@ -211,9 +222,140 @@ for (const backend of DATABASE_URL ? availableBackends() : []) {
           await h.graphql(owner, DELETE, { rowId: repository.id });
 
           expect(existsSync(at)).toBe(false);
+          // Done, so nothing is left for the sweep
+          expect(
+            await h.db
+              .select()
+              .from(schema.repositoryStorageTaskTable)
+              .where(
+                eq(
+                  schema.repositoryStorageTaskTable.repositoryId,
+                  repository.id,
+                ),
+              ),
+          ).toEqual([]);
           h.roundTrip(`${owner.username}/${neighbor.slug}`, owner);
         });
       }
+
+    for (const visibility of ["public", "private"] as const)
+      test(`a new ${visibility} repository is stored under its id and served by its URL`, async () => {
+        const slug = `new-${crypto.randomUUID().slice(0, 8)}`;
+        const { createRepositoryWithGit: created } = await h.graphql(
+          owner,
+          CREATE,
+          { input: { name: slug, slug, visibility } },
+        );
+        expect(created).toMatchObject({
+          error: null,
+          slug,
+          ownerUsername: owner.username,
+        });
+
+        const work = h.workDir();
+        h.git(["init", "-q", "-b", "master", work]);
+        const first = h.commit(work);
+        const path = `${owner.username}/${slug}`;
+        const pushed = h.git(
+          ["push", "-q", h.cloneUrl(path, owner), "master"],
+          work,
+        );
+        expect(pushed.err).toBe("");
+        expect(h.headOf(h.idPath(created.rowId))).toBe(first);
+        const sha = h.roundTrip(path, owner);
+        expect(h.headOf(h.idPath(created.rowId))).toBe(sha);
+        expect(existsSync(h.legacyPath(owner.username, slug))).toBe(false);
+      });
+
+    test("a name whose old storage was left behind starts empty when it is used again", async () => {
+      const repository = await h.createRepository({ owner, keyed: false });
+      // As a deletion whose storage removal failed leaves it
+      await h.db
+        .delete(schema.repositoryTable)
+        .where(eq(schema.repositoryTable.id, repository.id));
+      const leftover = h.legacyPath(owner.username, repository.slug);
+      const before = h.headOf(leftover);
+
+      const { createRepositoryWithGit: created } = await h.graphql(
+        owner,
+        CREATE,
+        { input: { name: "again", slug: repository.slug } },
+      );
+      expect(created.error).toBeNull();
+      const refs = h.git([
+        "ls-remote",
+        h.cloneUrl(`${owner.username}/${repository.slug}`, owner),
+      ]);
+      expect(refs).toMatchObject({ ok: true, out: "" });
+      expect(h.headOf(leftover)).toBe(before);
+    });
+
+    test("a creation whose storage fails leaves no repository, and its storage is recorded for removal", async () => {
+      const slug = `failed-${crypto.randomUUID().slice(0, 8)}`;
+      const resume = await h.breakStorage();
+      const { createRepositoryWithGit: failed } = await h.graphql(
+        owner,
+        CREATE,
+        { input: { name: slug, slug } },
+      );
+      await resume();
+      expect(failed.rowId).toBeNull();
+      expect(failed.error).not.toBeNull();
+
+      expect(
+        await h.db
+          .select()
+          .from(schema.repositoryTable)
+          .where(eq(schema.repositoryTable.slug, slug)),
+      ).toEqual([]);
+      const recorded = await h.db
+        .select()
+        .from(schema.repositoryStorageTaskTable);
+      expect(recorded.length).toBeGreaterThan(0);
+
+      // The name is free again at once
+      const { createRepositoryWithGit: retried } = await h.graphql(
+        owner,
+        CREATE,
+        { input: { name: slug, slug } },
+      );
+      expect(retried.error).toBeNull();
+      // and nothing recorded names a repository that exists
+      expect(recorded.map((task) => task.repositoryId)).not.toContain(
+        retried.rowId,
+      );
+    }, 60_000);
+
+    test("a starting API removes recorded storage, and never a live repository's", async () => {
+      const [gone, live] = [
+        await h.createRepository({ owner, keyed: true }),
+        await h.createRepository({ owner, keyed: true }),
+      ];
+      await h.db
+        .delete(schema.repositoryTable)
+        .where(eq(schema.repositoryTable.id, gone.id));
+      await h.db.insert(schema.repositoryStorageTaskTable).values(
+        [gone, live].map(({ id }) => ({
+          repositoryId: id,
+          lastAttemptAt: new Date(Date.now() - 86_400_000).toISOString(),
+        })),
+      );
+
+      await h.startApi(h.apiDir);
+      while (existsSync(h.idPath(gone.id))) await Bun.sleep(50);
+      const left = () =>
+        h.db
+          .select()
+          .from(schema.repositoryStorageTaskTable)
+          .where(
+            inArray(schema.repositoryStorageTaskTable.repositoryId, [
+              gone.id,
+              live.id,
+            ]),
+          );
+      while ((await left()).length > 0) await Bun.sleep(50);
+      h.roundTrip(`${owner.username}/${live.slug}`, owner);
+    }, 60_000);
 
     test("the database refuses a storage key that is not the repository's own id", async () => {
       const [mine, theirs] = [

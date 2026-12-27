@@ -56,6 +56,10 @@ import {
 import { rateLimit } from "lib/middleware/rateLimit";
 import { sweepExpiredProductTokens } from "lib/productGrant";
 import ensureVortexSubscriptions from "lib/providers/subscriptions";
+import {
+  startStoragePurgeSweep,
+  sweepStoragePurges,
+} from "lib/repository/storagePurge";
 import { initializeSearchIndexes, search } from "lib/search";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
 import applyRoutes from "routes/apply.routes";
@@ -332,6 +336,9 @@ startRepositoryReadTokenSweep(
     (await sweepExpiredProductTokens(dbPool)),
 );
 startStaleMembershipSweep();
+
+// Finish removing git storage of repositories that are gone
+startStoragePurgeSweep(() => sweepStoragePurges(dbPool));
 
 // Initialize search indexes if search is enabled
 if (search) {

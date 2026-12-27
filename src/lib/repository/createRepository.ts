@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { eq } from "drizzle-orm";
 
 import {
@@ -6,7 +8,7 @@ import {
 } from "lib/auth/organizationRoles";
 import { organizationMemberTable, repositoryTable } from "lib/db/schema";
 import { isWithinLimit } from "lib/entitlements";
-import { repositoryService, storageKeyFor } from "lib/git";
+import { idStorageKey, repositoryService } from "lib/git";
 import { isSafePathSegment, isValidRepositorySlug } from "lib/git/pathSegments";
 import {
   FEATURE_KEYS,
@@ -18,6 +20,7 @@ import {
   lockWorkspacePrivateRepositories,
   roomForPrivateRepository,
 } from "./privateRepositoryLimit";
+import { recordStoragePurge } from "./storagePurge";
 
 import type { OrganizationClaim } from "@omnidotdev/providers";
 import type { ClaimsSource } from "lib/auth/resolveUserFromToken";
@@ -110,14 +113,14 @@ export const createRepository = async ({
     organizationId,
   } = input;
 
-  // The slug builds the storage path ({owner}/{slug}.git), so a slug that is
+  // The slug builds the clone URL ({owner}/{slug}.git), so a slug that is
   // not a plain identifier (a separator, a traversal segment) is refused
   // before anything is written
   if (!isValidRepositorySlug(slug)) return failure("Invalid slug");
 
-  // The creator's username is the owner segment of the storage path, so an
-  // owner that is not a single safe path segment is refused before anything
-  // is written too (checked again on the created row below)
+  // The creator's username is the owner segment of the clone URL, so an owner
+  // that is not a single safe path segment is refused before anything is
+  // written too
   const creator = await db.query.userTable.findFirst({
     where: (table, { eq: eqOp }) => eqOp(table.id, observer.id),
     columns: { username: true },
@@ -182,6 +185,10 @@ export const createRepository = async ({
   // unlimited and are not counted. A private one is counted and inserted under
   // the workspace's lock, so racing creations (or a make-private, or a move
   // in) cannot together pass the plan
+  //
+  // Storage is kept under the repository's id, so the id is chosen here and
+  // the row says so from the start
+  const id = randomUUID();
   const repository = await db.transaction(async (tx) => {
     if (organizationId && visibility === "private") {
       await lockWorkspacePrivateRepositories(tx, organizationId);
@@ -193,6 +200,8 @@ export const createRepository = async ({
     const [row] = await tx
       .insert(repositoryTable)
       .values({
+        id,
+        storageKey: id,
         name,
         slug,
         description,
@@ -217,23 +226,19 @@ export const createRepository = async ({
 
   if (!fullRepository) return failure("Failed to fetch repository");
 
-  const storage = await storageKeyFor(fullRepository, db);
-  if (!storage) {
-    // Roll the row back: an owner with no safe storage path can never hold
-    // this repository's storage
-    await db
-      .delete(repositoryTable)
-      .where(eq(repositoryTable.id, repository.id));
-
-    return failure("Invalid owner");
-  }
-
+  // Outside the transaction above: storage may be slow to answer, and nothing
+  // may wait on its locks meanwhile
+  const storage = idStorageKey(repository.id);
   if (!(await initStorage(storage.owner, storage.name))) {
     // Roll the row back rather than leaving a repository that cannot be cloned
-    // and a slug that stays taken
-    await db
-      .delete(repositoryTable)
-      .where(eq(repositoryTable.id, repository.id));
+    // and a slug that stays taken. A failed answer does not mean nothing was
+    // set up (it may have come too late), so whatever is there gets removed
+    await db.transaction(async (tx) => {
+      await recordStoragePurge(tx, repository.id);
+      await tx
+        .delete(repositoryTable)
+        .where(eq(repositoryTable.id, repository.id));
+    });
 
     return failure("Failed to initialize git repository");
   }
