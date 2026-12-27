@@ -5,6 +5,9 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
+import { makeSchema } from "postgraphile";
+import { createWithPgClient, makePgService } from "postgraphile/adaptors/pg";
+import { grafast } from "postgraphile/grafast";
 
 import {
   generatePersonalAccessToken,
@@ -731,6 +734,40 @@ describe.skipIf(!DATABASE_URL)("account deletion", () => {
     expect(resolved?.user.id).toBe(member.id);
     expect((await findUser(member.id))?.username).toBe(member.username);
   });
+
+  test("a client cannot delete an account through GraphQL", async () => {
+    const member = await insertUser();
+    const team = await insertOrganization();
+    const repository = await insertRepository(member.id, team.id);
+
+    // The production preset, introspecting the test database. Imported here,
+    // not at the top: the unit suite mocks some of the modules it pulls in,
+    // and loads this file even when it skips it
+    const { default: graphilePreset } = await import(
+      "lib/config/graphile.config"
+    );
+    const { schema: graphqlSchema } = await makeSchema({
+      ...graphilePreset,
+      pgServices: [makePgService({ pool: pool as Pool })],
+    });
+    const result = (await grafast({
+      schema: graphqlSchema,
+      source:
+        "mutation ($id: UUID!) { deleteUser(input: { rowId: $id }) { clientMutationId } }",
+      variableValues: { id: member.id },
+      contextValue: {
+        withPgClient: createWithPgClient({ pool: pool as Pool }),
+        pgSettings: null,
+        db,
+        observer: member,
+        organizations: [],
+      },
+    })) as { errors?: ReadonlyArray<{ message: string }> };
+
+    expect(result.errors?.length).toBeGreaterThan(0);
+    expect(await findUser(member.id)).toEqual(member);
+    expect(await countRows("repository", "id", repository.id)).toBe(1);
+  }, 60_000);
 
   describe("under forced row-level security", () => {
     const ROLE = `arbor_deletion_tester_${suffix()}`;
