@@ -1,5 +1,105 @@
 # @omnidotdev/arbor-api
 
+## 0.2.0
+
+### Minor Changes
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - Builds can now read a workspace's repositories, private ones included, with a short-lived token made for one repository at a time instead of one long-lived credential. Fractal asks for a token for the repository a project builds from, bound to the project's workspace. The token only reads that repository, expires within hours, cannot push or make changes, and stops working as soon as the repository moves to another workspace. Only Fractal's own control plane can ask for these tokens, on a second port the API now listens on for in-cluster calls only (`INTERNAL_PORT`, default 4091), never with a credential a project can read, and a refused request does not reveal whether a repository exists. Expired tokens are cleaned up automatically
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Arbor now sends an event whenever a verification check is reported on a change, so connected services learn about check results without polling.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - A connected product can merge its own change once every required check passes, when a repository administrator allows it. A change with no required checks, or one the branch protection rules hold back, stays open.
+
+- [#105](https://github.com/omnidotdev/arbor-api/pull/105) [`334ad97`](https://github.com/omnidotdev/arbor-api/commit/334ad979ce8770832484b850348de6065b9b97fe) Thanks [@coopbri](https://github.com/coopbri)! - The `commit_files` MCP tool now accepts files up to 16 MiB each and 24 MiB per commit, so large lockfiles fit in one commit.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Agents can now commit files to a branch, close a pull request, and read a change with its checks over MCP, without cloning the repository.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - A repository admin can connect an Omni product such as Halcyon to an existing workspace repository. The product can then read it and push only its own branches, and an admin can remove it at any time.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - A connected product works in a repository with one-hour tokens limited to that repository and its own branches. Removing the product from the repository ends its tokens at once.
+
+- [#126](https://github.com/omnidotdev/arbor-api/pull/126) [`b868c5f`](https://github.com/omnidotdev/arbor-api/commit/b868c5f4cd07466510b0239fd37ec4631b29d8a5) Thanks [@coopbri](https://github.com/coopbri)! - The API no longer has `deleteOrganization`. A workspace leaves Arbor when it is deleted from Omni, and its search entries go with it.
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - Repository visibility now has its own mutation, `setRepositoryVisibility`, and is no longer part of `updateRepository`. Before, a request that made a workspace repository private and changed something else at the same time could fail with an error and still leave the repository private. Now the visibility change is the request's only write, so it either happens completely or not at all. Who may change visibility is unchanged: the repository's administrators and admin collaborators. Clients that set `visibility` through `updateRepository` must switch to the new mutation
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - Workspace repositories now belong to the workspace. Workspace owners and admins can manage every repository in their workspace (settings, visibility, collaborators, branch protection, and delete), and the person who created a repository keeps their owner rights only while they are still a member of the workspace. The private repository limit of a workspace's plan now applies whenever a repository is made private, not only when it is created
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - Omni products such as Keystone can now make a workspace repository they manage private or public on behalf of a workspace owner or admin, within the workspace plan's private repository limit. Existing Keystone site repositories can be made private with a one-time backfill that shows what it would change before changing anything
+
+### Patch Changes
+
+- [#124](https://github.com/omnidotdev/arbor-api/pull/124) [`25f0b90`](https://github.com/omnidotdev/arbor-api/commit/25f0b9071c432350dac113ce5cccc753350c77ea) Thanks [@coopbri](https://github.com/coopbri)! - When sign-in cannot be checked for a moment, Arbor now asks to try again instead of treating the person as signed out. A git password that cannot work is still refused, so git asks for it again.
+
+- [#125](https://github.com/omnidotdev/arbor-api/pull/125) [`e6c6b74`](https://github.com/omnidotdev/arbor-api/commit/e6c6b741b1e487068f09b5e3cfada7e7ebecaa6f) Thanks [@coopbri](https://github.com/coopbri)! - Deleting an account now frees its username, and the clone URLs of the workspace repositories it created keep working, for git and for agents.
+
+- [#123](https://github.com/omnidotdev/arbor-api/pull/123) [`4d3281b`](https://github.com/omnidotdev/arbor-api/commit/4d3281b16e07b11d912ab2c8d52ead1fd499d5c6) Thanks [@coopbri](https://github.com/coopbri)! - When an Omni account is deleted, Arbor now remembers the deletion, so the account is not created again afterwards.
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - People who leave a workspace now lose access to its private repositories in every view, not only when cloning. Before, someone who had left, including the person who created a repository, could keep seeing a workspace's private repositories in Arbor.
+
+  Leaving is picked up the next time they sign in or use an access token, and removing a member takes effect right away wherever the identity provider's removal events are delivered to Arbor. In any case, a membership stops counting within two weeks of the member's last sign-in. Access tokens keep working for their owner's workspaces for up to two weeks after the owner last signed in, and lose a workspace at their next use once the owner has left it. A token can never gain a workspace its owner was not already confirmed in at sign-in, and checking a token's workspaces never slows down the token's own requests.
+
+- [#118](https://github.com/omnidotdev/arbor-api/pull/118) [`7e1ae22`](https://github.com/omnidotdev/arbor-api/commit/7e1ae22cf816f0cba05d590cd14e88640da9a4f2) Thanks [@coopbri](https://github.com/coopbri)! - A git operation that gets no answer from storage now fails after a set time instead of hanging.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Verification checks can now record the commit they ran against. A connected product's change lands only on checks of its own commit.
+
+- [#96](https://github.com/omnidotdev/arbor-api/pull/96) [`15e92cc`](https://github.com/omnidotdev/arbor-api/commit/15e92cc7952b2ddfd856f918857c14a026f592e4) Thanks [@coopbri](https://github.com/coopbri)! - A personal access token confined to named repositories is now confined over GraphQL too, as it already was over git and MCP. Its list queries return only rows from its repositories, single-row reads and writes outside them are refused with `FORBIDDEN`, moving a ref or merging needs that ref in the token's ref patterns, and repository-wide changes need the whole repository. A confined token can no longer mint tokens or reach the wider workspace (people's other work, projects, topics, relationship edges). Separately, a pull request's author can no longer edit, delete, close, or reopen it after losing write access to the repository
+
+- [#98](https://github.com/omnidotdev/arbor-api/pull/98) [`5154c09`](https://github.com/omnidotdev/arbor-api/commit/5154c0942576ed1dd736e2d00d7be78bc64c2e18) Thanks [@coopbri](https://github.com/coopbri)! - Security: dependency update. The GraphQL server now runs GraphQL Yoga 5, the version the API is built and tested against, instead of an older copy with an unpatched dependency advisory. Errors for malformed or invalid GraphQL requests now include an error code (`extensions.code`)
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Add a Halcyon service account. A member token Halcyon relays is accepted only when it was issued to Halcyon.
+
+- [#119](https://github.com/omnidotdev/arbor-api/pull/119) [`1b22cf7`](https://github.com/omnidotdev/arbor-api/commit/1b22cf790bb258cb1e9b3af5b5b17f69f9f1da6c) Thanks [@coopbri](https://github.com/coopbri)! - A new repository keeps its git data under a permanent id, so renaming or transferring it no longer moves anything. Clone URLs stay the same.
+
+- [#116](https://github.com/omnidotdev/arbor-api/pull/116) [`98e0319`](https://github.com/omnidotdev/arbor-api/commit/98e0319209ef452589ecf06f31af88eb4c6ebd20) Thanks [@coopbri](https://github.com/coopbri)! - Deleting your Omni account no longer deletes what you created in a workspace or wrote in other people's repositories: it stays, shown as an anonymous "Deleted user", until that workspace is deleted, while your repositories and projects outside any workspace are deleted as before.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - A connected product can use only the MCP write tools its work needs, and only on its own branches, pull requests and stacks. A change can link only an open pull request from its own branch into the stack's base branch.
+
+- [#103](https://github.com/omnidotdev/arbor-api/pull/103) [`45869d1`](https://github.com/omnidotdev/arbor-api/commit/45869d1c135d5dc664ef12f1ac5227a4404e7b87) Thanks [@coopbri](https://github.com/coopbri)! - Merging a change can now name the commit it expects, and the merge is refused if the change has moved to a different commit.
+
+- [#120](https://github.com/omnidotdev/arbor-api/pull/120) [`659b6e9`](https://github.com/omnidotdev/arbor-api/commit/659b6e978437e6aba68c8cf159a1fc9590574d73) Thanks [@coopbri](https://github.com/coopbri)! - Adds a one-time script that moves existing repositories' git data under their permanent ids. Clone URLs stay the same.
+
+- [#110](https://github.com/omnidotdev/arbor-api/pull/110) [`3211b04`](https://github.com/omnidotdev/arbor-api/commit/3211b040886cd8dfc54280a93698ab906630239c) Thanks [@coopbri](https://github.com/coopbri)! - Stop API filters and sort orders from reaching into related records you cannot see, so a private repository's details can no longer be inferred through a public one.
+
+- [#104](https://github.com/omnidotdev/arbor-api/pull/104) [`9229905`](https://github.com/omnidotdev/arbor-api/commit/922990583f1bd39a2aa6be7654c870c6f16910b3) Thanks [@coopbri](https://github.com/coopbri)! - Comments and reviews now show each person's Omni account name and photo, kept current each time they sign in, instead of their handle with no photo.
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - Fix workspace role checks on organization update and delete. Arbor now asks Warden with its service key about the caller's Gatekeeper id, so owners and admins can update a workspace's organization and owners can delete it, and everyone else is refused. Setting an organization's deletion marker through an update now takes an owner, as a delete does, and a deleted organization can no longer be changed through the API.
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - A workspace can no longer end up with more private repositories than its plan allows by creating, moving in, or making private several repositories at the same time. Each of those now waits its turn and counts the ones before it
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Moving a repository to another workspace now disconnects its connected products. Only a repository admin, signed in to Arbor, can let a product land its changes.
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - A connected product's job tokens can no longer change CI, CODEOWNERS or `fractal.yaml` files, and moving a repository to another workspace ends them. Token path patterns can now exclude paths with a leading `!`.
+
+- [#109](https://github.com/omnidotdev/arbor-api/pull/109) [`69d20e5`](https://github.com/omnidotdev/arbor-api/commit/69d20e5a49043c70fc8c39ef885593aa9bacb676) Thanks [@coopbri](https://github.com/coopbri)! - Arbor now accepts only EdDSA-signed sign-in tokens, matching Omni's identity service, and rate limits use the client address the proxy recorded, so they can't be dodged by rewriting forwarded headers.
+
+- [#126](https://github.com/omnidotdev/arbor-api/pull/126) [`b868c5f`](https://github.com/omnidotdev/arbor-api/commit/b868c5f4cd07466510b0239fd37ec4631b29d8a5) Thanks [@coopbri](https://github.com/coopbri)! - Deleting a workspace now deletes everything Arbor holds for it, including its repositories and their git history.
+
+- [#127](https://github.com/omnidotdev/arbor-api/pull/127) [`a0b352e`](https://github.com/omnidotdev/arbor-api/commit/a0b352e940fde142f5a15b31e137af75ed02e5bd) Thanks [@coopbri](https://github.com/coopbri)! - Operators can now purge workspaces that were deleted before their repositories were removed with them, with `src/scripts/purgeDeletedOrganizations.ts`.
+
+- [#130](https://github.com/omnidotdev/arbor-api/pull/130) [`be7d942`](https://github.com/omnidotdev/arbor-api/commit/be7d94276b02978301c02d3f60b81b434c425ff7) Thanks [@coopbri](https://github.com/coopbri)! - The public sign-up count endpoint (`/api/apply/count`) is gone, and the `STATS_SERVICE_KEY` setting is no longer used.
+
+- [#122](https://github.com/omnidotdev/arbor-api/pull/122) [`b61dbf7`](https://github.com/omnidotdev/arbor-api/commit/b61dbf72abfe48700465987cfd07a9a63eaf6dd1) Thanks [@coopbri](https://github.com/coopbri)! - Deleting an account or a workspace now also removes the git data of the repositories deleted with it.
+
+- [#121](https://github.com/omnidotdev/arbor-api/pull/121) [`3c61c8c`](https://github.com/omnidotdev/arbor-api/commit/3c61c8c1759e578d6b2d1c95334a29755ee24ee9) Thanks [@coopbri](https://github.com/coopbri)! - Renaming a repository works again when the request also asks for the renamed repository, as the Arbor app does.
+
+- [#117](https://github.com/omnidotdev/arbor-api/pull/117) [`b13373a`](https://github.com/omnidotdev/arbor-api/commit/b13373a981be3dd67aac0d934733afd24423297b) Thanks [@coopbri](https://github.com/coopbri)! - Arbor can now keep a repository's git data under a permanent id instead of its owner and name. Nothing moves yet, and clone URLs stay the same.
+
+- [#101](https://github.com/omnidotdev/arbor-api/pull/101) [`7b38633`](https://github.com/omnidotdev/arbor-api/commit/7b3863315a2e5380ff3c492860963ba4efd3c66f) Thanks [@coopbri](https://github.com/coopbri)! - Arbor no longer creates Fractal's old shared build account (`fractal-builds`) at startup. Fractal now reads each repository it builds with a short-lived token made for that repository and workspace, so the long-lived read credential that account held is revoked and the account is no longer needed. Existing databases keep the account, which has no credential left to sign in with
+
+- [#102](https://github.com/omnidotdev/arbor-api/pull/102) [`0c5cf4b`](https://github.com/omnidotdev/arbor-api/commit/0c5cf4b56636d212558dcca111338435c64a6b20) Thanks [@coopbri](https://github.com/coopbri)! - Each pull request review now records the commit it was given on. A connected product's change lands only on approvals of its own commit.
+
+- [#99](https://github.com/omnidotdev/arbor-api/pull/99) [`714be4c`](https://github.com/omnidotdev/arbor-api/commit/714be4c8100716e3f9e7affe426314ffe3a07cec) Thanks [@coopbri](https://github.com/coopbri)! - Unexpected errors now answer with a short generic message, and server logs describe them by type and code.
+
+- [#111](https://github.com/omnidotdev/arbor-api/pull/111) [`95a7253`](https://github.com/omnidotdev/arbor-api/commit/95a72537e7f02c57127201a95bd9a0f2364565a8) Thanks [@coopbri](https://github.com/coopbri)! - Private pull requests, stacks, comments, reviews, agents, projects, topics and tester applications no longer show up through a public repository's owner or workspace, or through direct ID lookups. A workspace's billing account and deletion details are no longer part of the API.
+
+- [#128](https://github.com/omnidotdev/arbor-api/pull/128) [`fd6ba65`](https://github.com/omnidotdev/arbor-api/commit/fd6ba6545c5c9c40852b47c3ce9443485a831dad) Thanks [@coopbri](https://github.com/coopbri)! - A search server that stops answering no longer holds up deleting a repository.
+
+- [#100](https://github.com/omnidotdev/arbor-api/pull/100) [`6c610c4`](https://github.com/omnidotdev/arbor-api/commit/6c610c430188c3cf69de81c75405bf5ca350afaa) Thanks [@coopbri](https://github.com/coopbri)! - The boot seed for Arbor's own service accounts now handles each account on its own. A failure on one no longer skips the rest, and an account whose handle another user already holds is skipped with a clear log line instead of stopping the seed. The other user's account is never changed
+
+- [#108](https://github.com/omnidotdev/arbor-api/pull/108) [`98a0fb2`](https://github.com/omnidotdev/arbor-api/commit/98a0fb252c306b5ff089bf2494e411beab9a467b) Thanks [@coopbri](https://github.com/coopbri)! - Arbor now records requests made with sign-in tokens issued for other apps. Nothing is refused yet.
+
+- [#115](https://github.com/omnidotdev/arbor-api/pull/115) [`7c5050f`](https://github.com/omnidotdev/arbor-api/commit/7c5050fa4c3a956d12a1437fa1f4dc7413feca65) Thanks [@coopbri](https://github.com/coopbri)! - Repository names must now be plain identifiers (letters, digits, dots, dashes and underscores, starting with a letter or digit) when a repository is created, as they already were when one is renamed.
+
 ## 0.1.0
 
 ### Minor Changes
