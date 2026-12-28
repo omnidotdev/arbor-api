@@ -28,10 +28,6 @@ export const {
   // `log` (default) accepts a token issued for another API or client and logs
   // it; `enforce` refuses it
   AUTH_AUDIENCE_MODE,
-  // Bearer key presented to Gatekeeper's /api/stats for the public Omni
-  // userbase count shown on /apply (unset = falls back to the local applicant
-  // count)
-  STATS_SERVICE_KEY,
   GRAPHQL_MAX_COMPLEXITY_COST,
   CORS_ALLOWED_ORIGINS,
   PROTECT_ROUTES,
