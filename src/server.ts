@@ -64,7 +64,6 @@ import { sweepStoragePurges } from "lib/repository/storagePurge";
 import { initializeSearchIndexes, search } from "lib/search";
 import { startSweep } from "lib/sweep";
 import { createAccountExportRoutes } from "routes/accountExport.routes";
-import applyRoutes from "routes/apply.routes";
 import gitRoutes from "routes/git.routes";
 import {
   createInternalApp,
@@ -270,8 +269,6 @@ const app = new Elysia({
       },
     }),
   )
-  // public applicant counter (unauthenticated, outside the GraphQL beta gate)
-  .use(applyRoutes)
   .use(gitRoutes)
   .use(mcpRoutes)
   .use(
